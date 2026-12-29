@@ -21,23 +21,49 @@ neoForge {
         }
     }
     mods {
-        "tacztactical" { sourceSet sourceSets.main }
+        "${mod_id}" { sourceSet sourceSets.main }
     }
 }
 
 repositories {
     maven { url = 'https://bmclapi2.bangbang93.com/maven/' }
     maven { url = 'https://maven.aliyun.com/repository/public/' }
+    maven { url = 'https://maven.neoforged.net/releases' }
     mavenCentral()
 }
+
+// ModDevGradle 1.0.23 requests DevLaunch 1.0.1 for the local run tasks. This
+// machine only has the binary-compatible 1.0.2 cached, so pin it for offline runs.
+configurations.configureEach {
+    resolutionStrategy {
+        force 'net.neoforged:DevLaunch:1.0.2'
+    }
+}
+
+dependencies {
+    // Local development classpath only. Do not use jarJar or unpack TaCZ into our resources.
+    implementation files("libs/tacz-neoforge-${minecraft_version}-${tacz_version}.jar")
+
+    testImplementation platform('org.junit:junit-bom:5.10.2')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+}
+
+tasks.named('test', Test).configure {
+    useJUnitPlatform()
+}
+
+// Let pure-logic runtime tests (NBT codec, geometry helpers) compile against the
+// same Minecraft/NeoForge types as main. These tests do not bootstrap a server.
+sourceSets.test.compileClasspath += sourceSets.main.compileClasspath
+sourceSets.test.runtimeClasspath += sourceSets.main.runtimeClasspath
 
 sourceSets.main.resources { srcDir 'src/generated/resources' }
 
 tasks.named('processResources', ProcessResources).configure {
     var replaceProperties = [
-            minecraft_version: minecraft_version, minecraft_version_range: '[1.21.1,1.99)',
-            neo_version: neo_version, neo_version_range: '[21.1,)',
-            loader_version_range: '[21.1,)',
+            minecraft_version: minecraft_version, minecraft_version_range: "[${minecraft_version}]",
+            neo_version: neo_version, neo_version_range: "[${neo_version},21.2)",
+            loader_version_range: '[4,)', tacz_version: tacz_version,
             mod_id: mod_id, mod_name: mod_name, mod_license: mod_license,
             mod_version: mod_version, mod_authors: mod_authors, mod_description: mod_description,
     ]

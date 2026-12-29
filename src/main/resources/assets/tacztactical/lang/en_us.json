@@ -1,0 +1,16 @@
+{
+  "entity.tacztactical.role.rifleman": "Rifleman",
+  "entity.tacztactical.role.assaulter": "Skirmisher",
+  "entity.tacztactical.role.shotgunner": "Shotgunner",
+  "entity.tacztactical.role.sniper": "Sniper",
+  "entity.tacztactical.role.machine_gunner": "Machine Gunner",
+  "entity.tacztactical.role.captain": "Captain",
+  "entity.tacztactical.role.bounty_hunter": "Bounty Hunter",
+  "message.tacztactical.command.spawn.success": "Tactical units spawned: %s.",
+  "message.tacztactical.command.spawn.failure": "Could not spawn tactical units: %s",
+  "message.tacztactical.command.clear": "Tactical units removed: %s.",
+  "message.tacztactical.command.list.header": "Active tactical units: %s",
+  "message.tacztactical.notify.captain_down": "Squad %s has lost its captain.",
+  "message.tacztactical.notify.command_interrupted": "Squad %s has lost command.",
+  "message.tacztactical.notify.retreat_supplies": "Squad %s withdrew and left supplies behind."
+}

@@ -1,0 +1,33 @@
+{
+  "replace": false,
+  "values": [
+    {"id": "tacz:aa12", "required": false},
+    {"id": "tacz:b93r", "required": false},
+    {"id": "tacz:cz75", "required": false},
+    {"id": "tacz:db_long", "required": false},
+    {"id": "tacz:db_short", "required": false},
+    {"id": "tacz:deagle", "required": false},
+    {"id": "tacz:deagle_golden", "required": false},
+    {"id": "tacz:glock_17", "required": false},
+    {"id": "tacz:hk_mk23", "required": false},
+    {"id": "tacz:hk_mp5a5", "required": false},
+    {"id": "tacz:hk_mp7a1", "required": false},
+    {"id": "tacz:lonetrail", "required": false},
+    {"id": "tacz:m1014", "required": false},
+    {"id": "tacz:m1897", "required": false},
+    {"id": "tacz:m1911", "required": false},
+    {"id": "tacz:m870", "required": false},
+    {"id": "tacz:m9a4", "required": false},
+    {"id": "tacz:p320", "required": false},
+    {"id": "tacz:p90", "required": false},
+    {"id": "tacz:rhino357", "required": false},
+    {"id": "tacz:spas_12", "required": false},
+    {"id": "tacz:taurus500", "required": false},
+    {"id": "tacz:taurus943", "required": false},
+    {"id": "tacz:tec_9", "required": false},
+    {"id": "tacz:timeless50", "required": false},
+    {"id": "tacz:ump45", "required": false},
+    {"id": "tacz:uzi", "required": false},
+    {"id": "tacz:vector45", "required": false}
+  ]
+}

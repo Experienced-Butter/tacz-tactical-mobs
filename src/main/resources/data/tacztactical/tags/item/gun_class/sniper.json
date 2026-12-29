@@ -1,0 +1,19 @@
+{
+  "replace": false,
+  "values": [
+    {"id": "tacz:ai_awp", "required": false},
+    {"id": "tacz:hm50b", "required": false},
+    {"id": "tacz:kar98", "required": false},
+    {"id": "tacz:m107", "required": false},
+    {"id": "tacz:m1866", "required": false},
+    {"id": "tacz:m700", "required": false},
+    {"id": "tacz:m95", "required": false},
+    {"id": "tacz:mk14", "required": false},
+    {"id": "tacz:mrad", "required": false},
+    {"id": "tacz:scar_mk20", "required": false},
+    {"id": "tacz:sks_tactical", "required": false},
+    {"id": "tacz:spr15hb", "required": false},
+    {"id": "tacz:springfield1873", "required": false},
+    {"id": "tacz:svd", "required": false}
+  ]
+}

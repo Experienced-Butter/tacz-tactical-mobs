@@ -1,0 +1,174 @@
+package com.example.tacztactical.runtime;
+
+import com.example.tacztactical.core.BeliefField;
+import com.example.tacztactical.core.CombatState;
+import com.example.tacztactical.core.CommandState;
+import com.example.tacztactical.core.MovementState;
+import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.WithdrawalPolicy;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+
+final class SquadTactics {
+    private SquadTactics() {}
+
+    /** True only on physical arrival, never on a timeout, path failure or lost tracking. */
+    static boolean update(ServerLevel level, Encounter e, long now) {
+        if (e.withdrawing()) {
+            if (now >= e.withdrawUntil) return false;
+            int index = 0;
+            boolean arrived = true;
+            for (var m : e.members.values()) {
+                Pillager p = SquadManager.loaded(level, e, m.id);
+                if (p == null) return false;
+                if (p.position().distanceToSqr(e.rear) > 4 * 4) {
+                    arrived = false;
+                    if (WithdrawalPolicy.movementForLeg(index, e.leg) == MovementState.RUN) return false;
+                }
+                index++;
+            }
+            if (!arrived) {
+                e.leg++;
+                for (var m : e.members.values()) m.nextMove = now + m.slot;
+            }
+            return arrived && disengaged(e, now);
+        }
+        if (e.captain == null || now < e.holdUntil
+                || (e.proposedRear == null && Math.floorMod(now + e.id.hashCode(), 10) != 0)) return false;
+        Pillager leader = SquadManager.loaded(level, e, e.captain);
+        if (leader == null) return false;
+        Vec3 contact = e.lastSeen != null ? e.lastSeen : e.clue;
+        if (contact == null) return false;
+        int critical = 0;
+        for (var m : e.members.values()) {
+            Pillager p = SquadManager.loaded(level, e, m.id);
+            if (p == null) return false;
+            if (health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) critical++;
+        }
+        int losses = e.initialSize - e.members.size();
+        boolean breach = (e.lastSeen != null && now - e.seenAt < 20 && e.anchor.distanceToSqr(e.lastSeen) < 6 * 6)
+                || (e.lostSpecialist && losses >= 2);
+        // Probe demand before paying for pathfinding. No order is issued until every route is checked.
+        var potential = new WithdrawalPolicy.Situation(health(leader), e.initialSize, losses, critical,
+                true, breach, false, true, false);
+        if (WithdrawalPolicy.decide(potential) == WithdrawalPolicy.Decision.WITHDRAW) {
+            if (e.proposedRear == null) {
+                e.proposedRear = surface(level, e.anchor.add(away(e.anchor, contact).scale(14)));
+                e.checkedRoutes = 0;
+            }
+            Vec3 rear = e.proposedRear;
+            // At most one member path probe per tick; roster changes invalidate the proposal.
+            var id = e.members.keySet().stream().skip(e.checkedRoutes).findFirst().orElse(null);
+            Pillager mover = SquadManager.loaded(level, e, id);
+            boolean safe = rear != null && Math.abs(rear.y - e.anchor.y) <= 4
+                    && rear.distanceToSqr(contact) > e.anchor.distanceToSqr(contact)
+                    && mover != null && reachable(level, mover, rear);
+            if (safe && ++e.checkedRoutes < e.members.size()) return false;
+            e.proposedRear = null;
+            e.checkedRoutes = 0;
+            var actual = new WithdrawalPolicy.Situation(health(leader), e.initialSize, losses, critical,
+                    true, breach, false, safe, false);
+            if (WithdrawalPolicy.decide(actual) != WithdrawalPolicy.Decision.WITHDRAW) {
+                e.command = null;
+                e.holdUntil = now + 60;
+                for (var m : e.members.values()) m.nextMove = now;
+                return false;
+            }
+            e.state = CombatState.WITHDRAWING;
+            e.rear = rear;
+            e.leg = 0;
+            e.withdrawUntil = now + 320;
+            e.command = new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil);
+            for (var m : e.members.values()) m.nextMove = now + m.slot;
+            SquadManager.notifyParticipants(level, e, "敌方队长下令交替掩护后撤。");
+            return false;
+        }
+        e.proposedRear = null;
+        e.checkedRoutes = 0;
+        if (now < e.nextOrder) return false;
+        boolean search = e.state == CombatState.SEARCH || e.lastSeen == null;
+        OrderType order;
+        if (now < e.threatUntil) {
+            order = OrderType.SUPPRESS;
+        } else if (search) {
+            order = OrderType.SCOUT;
+            e.scoutPoint = scoutPoint(level, e, contact, now);
+        } else if (TacticAdvisor.advise(e.reports.primary(now)).denseSuppression()) {
+            order = OrderType.SUPPRESS;
+        } else {
+            order = switch (Math.floorMod(e.orderIndex++, 3)) {
+                case 0 -> OrderType.SUPPRESS;
+                case 1 -> OrderType.FLANK;
+                default -> OrderType.OVERWATCH;
+            };
+        }
+        e.nextOrder = now + 60;
+        e.command = new CommandState(order, now, now + 5, now + 65);
+        return false;
+    }
+
+    static boolean disengaged(Encounter e, long now) {
+        if (!e.withdrawing() || e.rear == null || e.paused() || now >= e.withdrawUntil || e.unloadPending) return false;
+        return e.lastSeen == null || now - e.seenAt >= 20 || e.lastSeen.distanceToSqr(e.rear) > 12 * 12;
+    }
+
+    static boolean reachable(ServerLevel level, Pillager mob, Vec3 goal) {
+        if (!Perception.loadedBetween(level, mob.position(), goal)) return false;
+        var path = mob.getNavigation().createPath(BlockPos.containing(goal), 2);
+        return path != null && path.canReach();
+    }
+
+    static double health(Pillager mob) {
+        return Math.clamp((double) mob.getHealth() / Math.max(1, mob.getMaxHealth()), 0, 1);
+    }
+
+    static Vec3 away(Vec3 from, Vec3 target) {
+        Vec3 diff = from.subtract(target);
+        return diff.horizontalDistanceSqr() < 0.001 ? new Vec3(1, 0, 0) : new Vec3(diff.x, 0, diff.z).normalize();
+    }
+
+    static Vec3 surface(ServerLevel level, Vec3 point) {
+        BlockPos column = BlockPos.containing(point);
+        if (!level.hasChunkAt(column) || !level.getWorldBorder().isWithinBounds(column)) return null;
+        BlockPos feet = level.getHeightmapPos(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, column);
+        if (!level.isPositionEntityTicking(feet) || !level.getBlockState(feet.below()).isFaceSturdy(level, feet.below(), Direction.UP)
+                || !level.getFluidState(feet).isEmpty() || !level.getBlockState(feet).getCollisionShape(level, feet).isEmpty()
+                || !level.getBlockState(feet.above()).getCollisionShape(level, feet.above()).isEmpty()) return null;
+        return Vec3.atBottomCenterOf(feet);
+    }
+
+    /** Small, bounded reconstruction around a stale report. No hidden target read. */
+    private static Vec3 scoutPoint(ServerLevel level, Encounter e, Vec3 source, long now) {
+        long observed = Math.clamp(e.seenAt, 0L, now);
+        long initial = Math.max(observed, now - 60);
+        BeliefField field = new BeliefField(5, 5, initial);
+        var positions = new ArrayList<Vec3>(e.members.size());
+        for (var m : e.members.values()) {
+            Pillager p = SquadManager.loaded(level, e, m.id);
+            if (p != null) positions.add(p.position());
+        }
+        for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) {
+            Vec3 point = source.add((x - 2) * 4, 0, (z - 2) * 4);
+            BlockPos pos = BlockPos.containing(point);
+            field.setPassable(x, z, level.hasChunkAt(pos) && level.getBlockState(pos).getCollisionShape(level, pos).isEmpty());
+            if (x == 2 && z == 2) field.setCoverage(x, z, 1);
+            else for (Vec3 position : positions) {
+                if (position.distanceToSqr(point) < 6 * 6) {
+                    field.setCoverage(x, z, 0.9);
+                    break;
+                }
+            }
+        }
+        double ageFactor = Math.pow(BeliefField.RETENTION, (double) (initial - observed) / BeliefField.STEP_TICKS);
+        field.observe(2, 2, (e.lastSeen == null ? 0.5 : 0.95) * ageFactor, initial);
+        field.advance(now, 150);
+        return field.scoutCandidate().map(c -> source.add((c.x() - 2) * 4, 0, (c.z() - 2) * 4)).orElse(source);
+    }
+}

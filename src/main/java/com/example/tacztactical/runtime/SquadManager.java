@@ -1,0 +1,255 @@
+package com.example.tacztactical.runtime;
+
+import com.example.tacztactical.config.TacticalConfig;
+import com.example.tacztactical.core.CombatState;
+import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.TimeSlicedScheduler;
+import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.integration.tacz.TaczGunAdapter;
+import com.mojang.logging.LogUtils;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.HolderLookup;
+import net.minecraft.nbt.CompoundTag;
+import net.minecraft.nbt.ListTag;
+import net.minecraft.nbt.Tag;
+import net.minecraft.network.chat.Component;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.saveddata.SavedData;
+
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** One manager per server, owned by overworld SavedData. An absent roster entry permanently
+ * retires that marked UUID, including entities which were unloaded during clear/timeout. */
+final class SquadManager extends SavedData {
+    static final String MARKER = "tacztactical.squad";
+    private static final Factory<SquadManager> FACTORY = new Factory<>(SquadManager::new, SquadManager::load);
+    final Map<UUID, Encounter> squads = new LinkedHashMap<>();
+    private final TimeSlicedScheduler senses = new TimeSlicedScheduler(12, 2);
+
+    static SquadManager get(ServerLevel level) {
+        return level.getServer().overworld().getDataStorage().computeIfAbsent(FACTORY, "tacztactical_squads");
+    }
+
+    static int limit() {
+        return TacticalConfig.SPEC.isLoaded() && TacticalConfig.ENABLE_TACTICAL_AI.get()
+                ? TacticalConfig.MAX_ACTIVE_GUNNERS.get() : 0;
+    }
+
+    int count() { return squads.values().stream().mapToInt(e -> e.members.size()).sum(); }
+
+    Encounter owner(Pillager p) {
+        CompoundTag data = p.getPersistentData();
+        if (!data.hasUUID(MARKER)) return null;
+        Encounter e = squads.get(data.getUUID(MARKER));
+        return e != null && e.members.containsKey(p.getUUID()) ? e : null;
+    }
+
+    static Pillager loaded(ServerLevel level, Encounter e, UUID id) {
+        return id != null && level.getEntity(id) instanceof Pillager p && p.isAlive()
+                && p.getPersistentData().hasUUID(MARKER) && e.id.equals(p.getPersistentData().getUUID(MARKER))
+                && level.isPositionEntityTicking(p.blockPosition()) ? p : null;
+    }
+
+    private static SquadManager load(CompoundTag root, HolderLookup.Provider registries) {
+        SquadManager manager = new SquadManager();
+        for (Tag entry : root.getList("squads", Tag.TAG_COMPOUND)) {
+            try {
+                Encounter e = EncounterCodec.read((CompoundTag) entry);
+                if (e != null) manager.squads.putIfAbsent(e.id, e);
+            } catch (IllegalArgumentException ex) {
+                LogUtils.getLogger().warn("Skipping invalid tactical encounter: {}", ex.getMessage());
+            }
+        }
+        return manager;
+    }
+
+    @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
+        ListTag list = new ListTag();
+        squads.values().forEach(e -> list.add(EncounterCodec.write(e)));
+        root.put("squads", list);
+        return root;
+    }
+
+    void retire(ServerLevel level, Encounter e) {
+        if (!squads.remove(e.id, e)) return;
+        e.state = CombatState.ENDED;
+        for (var member : e.members.values()) {
+            senses.cancel(member.perceptionTask);
+            if (level.getEntity(member.id) instanceof Pillager p && p.getPersistentData().hasUUID(MARKER)
+                    && e.id.equals(p.getPersistentData().getUUID(MARKER))) p.discard();
+        }
+        setDirty();
+    }
+
+    void unloaded(Encounter.Member member) {
+        senses.cancel(member.perceptionTask);
+        member.perceptionTask = 0;
+        member.needsDraw = true;
+        member.nextGuard = 0;
+        member.forgetContact();
+    }
+
+    void lost(ServerLevel level, Encounter e, UUID id, boolean died) {
+        var member = e.members.remove(id);
+        if (member == null) return;
+        senses.cancel(member.perceptionTask);
+        e.hits.removeMember(id);
+        e.proposedRear = null;
+        e.checkedRoutes = 0;
+        if (id.equals(e.captain)) {
+            e.captain = null;
+            e.clearOrders();
+            if (died) notifyParticipants(level, e, "队长阵亡，敌方指挥中断。");
+        } else if (member.role == Role.SHOTGUNNER || member.role.isSpecial()) {
+            e.lostSpecialist = true;
+        }
+        if (e.members.isEmpty()) retire(level, e);
+        setDirty();
+    }
+
+    static void notifyParticipants(ServerLevel level, Encounter e, String text) {
+        if (TacticalConfig.SPEC.isLoaded() && !TacticalConfig.ENABLE_NOTIFICATIONS.get()) return;
+        for (UUID id : e.participants) {
+            ServerPlayer player = level.getServer().getPlayerList().getPlayer(id);
+            if (player != null) player.sendSystemMessage(Component.literal("[" + e.code() + "] " + text));
+        }
+    }
+
+    void playerChanged(ServerLevel level, ServerPlayer player, boolean logout) {
+        long now = level.getGameTime();
+        for (Encounter e : List.copyOf(squads.values())) {
+            if (!player.getUUID().equals(e.target)) continue;
+            if (logout) e.suspend(now);
+            else reconcile(level, e, player, now);
+            setDirty();
+        }
+    }
+
+    private boolean reconcile(ServerLevel level, Encounter e, ServerPlayer player, long now) {
+        if (e.paused() && now - e.pausedAt >= Encounter.OFFLINE_RETENTION) {
+            retire(level, e);
+            return false;
+        }
+        if (player == null) {
+            if (!e.paused()) e.suspend(now);
+            return true;
+        }
+        e.resume(now);
+        if (e.waiting() && now >= e.waitUntil) {
+            retire(level, e);
+            return false;
+        }
+        if (player.level().dimension() == Level.NETHER) {
+            if (!e.waiting()) e.enterNether(now, TacticalConfig.SPEC.isLoaded()
+                    ? TacticalConfig.NETHER_WAIT_TICKS.get() : Encounter.NETHER_WAIT);
+        } else if (player.level().dimension() != Level.OVERWORLD) {
+            retire(level, e);
+            return false;
+        } else if (!Perception.valid(player)) e.patrol();
+        else e.returnHome(now);
+        return true;
+    }
+
+    void tick(ServerLevel level) {
+        if (squads.isEmpty()) return;
+        long now = level.getGameTime();
+        int budget = limit(), remaining = budget;
+        for (Encounter e : List.copyOf(squads.values())) {
+            ServerPlayer target = e.target == null ? null : level.getServer().getPlayerList().getPlayer(e.target);
+            if (e.target != null && !reconcile(level, e, target, now)) continue;
+            if (e.unloadPending && !e.paused() && !e.waiting() && e.target != null
+                    && e.members.keySet().stream().noneMatch(id -> {
+                        Pillager nearby = loaded(level, e, id);
+                        return nearby != null && nearby.distanceToSqr(target) <= 96 * 96;
+                    })) {
+                retire(level, e);
+                continue;
+            }
+            e.unloadPending = false;
+            if (e.withdrawing() && now >= e.withdrawUntil) {
+                retire(level, e); // Timed out / no usable path: no supplies.
+                continue;
+            }
+            boolean active = remaining >= e.members.size() && !e.paused() && !e.waiting();
+            if (active) remaining -= e.members.size();
+            if (active && e.target != null) {
+                e.hits.expire(now);
+                if (!e.withdrawing()) {
+                    if (now >= e.searchUntil) e.patrol();
+                    else if (now >= e.alertUntil) e.state = CombatState.SEARCH;
+                }
+                if (e.target != null && SquadTactics.update(level, e, now)) {
+                    settle(level, e);
+                    retire(level, e);
+                    continue;
+                }
+            }
+            int index = 0;
+            for (Encounter.Member member : List.copyOf(e.members.values())) {
+                Pillager p = loaded(level, e, member.id);
+                if (p == null || !active) {
+                    if (member.perceptionTask != 0) unloaded(member);
+                    if (p != null) {
+                        if (budget > 0 && (e.waiting() || e.paused())) GunnerBrain.guard(level, e, member, p, now);
+                        else GunnerBrain.halt(member, p);
+                        member.missingSince = -1;
+                    } else {
+                        var raw = level.getEntity(member.id);
+                        if (raw != null) {
+                            if (!(raw instanceof Pillager actual) || owner(actual) != e || !actual.isAlive()) {
+                                lost(level, e, member.id, false);
+                            } else member.missingSince = -1; // Loaded but outside the entity-ticking radius.
+                        } else if (!e.waiting() && !e.paused()) {
+                            if (member.missingSince < 0 || member.missingSince > now) member.missingSince = now;
+                            if (now - member.missingSince > 600) lost(level, e, member.id, false);
+                        }
+                    }
+                } else {
+                    member.missingSince = -1;
+                    if (member.nextGuard != 0) {
+                        GunnerBrain.halt(member, p);
+                        member.nextGuard = 0;
+                    }
+                    if (member.needsDraw) {
+                        if (now < member.nextDraw) { index++; continue; }
+                        member.needsDraw = !TaczGunAdapter.draw(p);
+                        if (member.needsDraw) { member.nextDraw = now + 40; index++; continue; }
+                        member.aiming = member.prone = false;
+                    }
+                    if (member.perceptionTask == 0) {
+                        member.perceptionTask = senses.periodic(e.id, now, 6, tick -> {
+                            Pillager observer = loaded(level, e, member.id);
+                            if (observer != null && !member.needsDraw && !e.paused() && !e.waiting()) {
+                                Perception.scan(level, e, member, observer, tick);
+                            }
+                        });
+                    }
+                    GunnerBrain.tick(level, e, member, p, now, index);
+                }
+                index++;
+            }
+        }
+        senses.tick(now);
+        if (now % 20 == 0) setDirty();
+    }
+
+    private static void settle(ServerLevel level, Encounter e) {
+        if (!WithdrawalPolicy.canLeaveSupplies(WithdrawalPolicy.EndReason.TACTICAL_DISENGAGEMENT,
+                e.withdrawing(), e.settled) || !level.hasChunkAt(BlockPos.containing(e.anchor))) return;
+        e.settled = true;
+        for (ItemStack stack : List.of(new ItemStack(Items.IRON_INGOT, 4), new ItemStack(Items.COOKED_BEEF, 3),
+                new ItemStack(level.random.nextInt(5) == 0 ? Items.DIAMOND : Items.GOLD_INGOT))) {
+            level.addFreshEntity(new ItemEntity(level, e.anchor.x, e.anchor.y + 0.4, e.anchor.z, stack));
+        }
+        notifyParticipants(level, e, "敌方已撤离，原阵地遗留补给。");
+    }
+}

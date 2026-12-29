@@ -1,0 +1,16 @@
+{
+  "entity.tacztactical.role.rifleman": "步枪手",
+  "entity.tacztactical.role.assaulter": "游击手",
+  "entity.tacztactical.role.shotgunner": "霰弹枪手",
+  "entity.tacztactical.role.sniper": "狙击手",
+  "entity.tacztactical.role.machine_gunner": "机枪手",
+  "entity.tacztactical.role.captain": "队长",
+  "entity.tacztactical.role.bounty_hunter": "赏金猎人",
+  "message.tacztactical.command.spawn.success": "已生成 %s 名战术队员。",
+  "message.tacztactical.command.spawn.failure": "无法生成战术队员：%s",
+  "message.tacztactical.command.clear": "已清除 %s 名战术队员。",
+  "message.tacztactical.command.list.header": "当前战术队员：%s 名",
+  "message.tacztactical.notify.captain_down": "%s 小队的队长已阵亡。",
+  "message.tacztactical.notify.command_interrupted": "%s 小队指挥中断。",
+  "message.tacztactical.notify.retreat_supplies": "%s 小队已后撤，留下了一批物资。"
+}

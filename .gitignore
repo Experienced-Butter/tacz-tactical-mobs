@@ -6,3 +6,4 @@ run-data/
 *.iml
 .mcstudio/
 libs/
+/logs/

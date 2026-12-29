@@ -22,3 +22,10 @@ modId="minecraft"
     versionRange="${minecraft_version_range}"
     ordering="NONE"
     side="BOTH"
+
+[[dependencies.${mod_id}]]
+modId="tacz"
+    type="required"
+    versionRange="[${tacz_version}]"
+    ordering="AFTER"
+    side="BOTH"

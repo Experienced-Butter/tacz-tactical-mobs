@@ -1,0 +1,10 @@
+{
+  "replace": false,
+  "values": [
+    {"id": "tacz:fn_evolys", "required": false},
+    {"id": "tacz:m249", "required": false},
+    {"id": "tacz:minigun", "required": false},
+    {"id": "tacz:pkm", "required": false},
+    {"id": "tacz:rpk", "required": false}
+  ]
+}

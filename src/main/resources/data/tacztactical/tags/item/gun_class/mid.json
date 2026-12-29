@@ -1,0 +1,26 @@
+{
+  "replace": false,
+  "values": [
+    {"id": "tacz:ak12", "required": false},
+    {"id": "tacz:ak47", "required": false},
+    {"id": "tacz:ak74m", "required": false},
+    {"id": "tacz:aug", "required": false},
+    {"id": "tacz:fn_fal", "required": false},
+    {"id": "tacz:g36k", "required": false},
+    {"id": "tacz:hcar", "required": false},
+    {"id": "tacz:hk416d", "required": false},
+    {"id": "tacz:hk_g3", "required": false},
+    {"id": "tacz:m16a1", "required": false},
+    {"id": "tacz:m16a4", "required": false},
+    {"id": "tacz:m4a1", "required": false},
+    {"id": "tacz:mcx_spear_lt", "required": false},
+    {"id": "tacz:mk18", "required": false},
+    {"id": "tacz:qbz_191", "required": false},
+    {"id": "tacz:qbz_95", "required": false},
+    {"id": "tacz:qr_24", "required": false},
+    {"id": "tacz:scar_h", "required": false},
+    {"id": "tacz:scar_l", "required": false},
+    {"id": "tacz:type_81", "required": false},
+    {"id": "tacz:urgi", "required": false}
+  ]
+}
