@@ -7,6 +7,7 @@ import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.WeaponKnowledge;
+import com.example.tacztactical.core.conflict.ForceBalancePolicy;
 import com.example.tacztactical.core.doctrine.DoctrineCatalog;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
@@ -46,6 +47,11 @@ final class Encounter {
     transient Directive directive;
     transient long engagedSince = -1, lastHitAt = -1, lastVisualAt = -1;
     transient int progressHits;
+    transient int enemyInitialSize = 1;
+    transient double inflictedDamage;
+    transient long nextForceTrace;
+    private transient UUID forceOpponent;
+    private final transient Map<UUID, Double> damageByVictim = new LinkedHashMap<>();
     UUID target, captain;
     CombatState state = CombatState.PATROL;
     Vec3 lastSeen, clue, rear;
@@ -87,6 +93,26 @@ final class Encounter {
     boolean paused() { return playerMode() && pausedAt >= 0; }
     boolean waiting() { return playerMode() && state == CombatState.WAITING; }
     boolean withdrawing() { return state == CombatState.WITHDRAWING; }
+    // The estimate follows the opposing squad, not the current target within its roster.
+    void beginForceEstimate(UUID opponent, int size) {
+        if (opponent != null && opponent.equals(forceOpponent)) return;
+        forceOpponent = opponent;
+        enemyInitialSize = size;
+        inflictedDamage = 0;
+        damageByVictim.clear();
+        nextForceTrace = 0;
+    }
+
+    /** Post-mitigation damage may include overkill; it cannot injure another member on paper. */
+    void recordDamage(UUID victim, double damage) {
+        if (!(damage > 0) || !Double.isFinite(damage)) return;
+        double before = damageByVictim.getOrDefault(victim, 0.0);
+        double after = Math.min(playerMode() ? ForceBalancePolicy.PLAYER_HP : ForceBalancePolicy.PILLAGER_HP,
+                before + damage);
+        damageByVictim.put(victim, after);
+        inflictedDamage += after - before;
+    }
+
     String code() { return id.toString().substring(0, 6); }
     int shots() { return lostShots + members.values().stream().mapToInt(m -> m.shots).sum(); }
     int reloads() { return lostReloads + members.values().stream().mapToInt(m -> m.reloads).sum(); }
@@ -126,6 +152,7 @@ final class Encounter {
     void oppose(Encounter enemy, UUID memberId, long now) {
         if (!hostile(enemy) || !enemy.members.containsKey(memberId) || paused() || waiting()
                 || state == CombatState.ENDED || (arena && rival != null && !rival.equals(enemy.id))) return;
+        beginForceEstimate(enemy.id, enemy.members.size());
         if (targetKind == TargetKind.SQUAD && enemy.id.equals(rival) && enemy.members.containsKey(target)) return;
         targetKind = TargetKind.SQUAD;
         rival = enemy.id;
@@ -136,6 +163,7 @@ final class Encounter {
 
     void engage(UUID opponent, long now) {
         if (opponent == null || paused() || waiting() || state == CombatState.ENDED) return;
+        if (playerMode()) beginForceEstimate(opponent, 1);
         if (engagedSince < 0) trackProgress(now);
         if (!opponent.equals(target)) {
             target = opponent;
@@ -158,6 +186,7 @@ final class Encounter {
 
     void patrol() {
         target = null;
+        beginForceEstimate(null, arena ? 0 : 1);
         if (!arena) {
             targetKind = TargetKind.PLAYER;
             rival = null;

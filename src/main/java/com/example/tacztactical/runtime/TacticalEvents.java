@@ -118,9 +118,14 @@ public final class TacticalEvents {
         } else if (reason != null) manager.lost(level, e, p.getUUID(), reason == Entity.RemovalReason.KILLED);
     }
 
+    private static boolean environmental(DamageSource source) {
+        return source.is(DamageTypeTags.IS_EXPLOSION) || source.is(DamageTypeTags.IS_FIRE)
+                || source.is(DamageTypeTags.IS_FALL) || source.getDirectEntity() instanceof PrimedTnt
+                || source.getDirectEntity() instanceof MinecartTNT;
+    }
+
     private static Entity attacker(DamageSource source) {
-        if (source.is(DamageTypeTags.IS_EXPLOSION) || source.is(DamageTypeTags.IS_FIRE)
-                || source.is(DamageTypeTags.IS_FALL)) return null;
+        if (environmental(source)) return null;
         if (source.getDirectEntity() instanceof Projectile projectile) {
             Entity owner = projectile.getOwner();
             return owner != null ? owner : source.getEntity();
@@ -188,6 +193,20 @@ public final class TacticalEvents {
         return victim.hostile(shooter) && (!victim.arena || shooter.id.equals(victim.rival));
     }
 
+    /** Only the currently opposed roster/player counts. A null shooter cannot earn environmental credit. */
+    static void creditDamage(Encounter shooter, Encounter victim, UUID id, double damage) {
+        if (shooter == null || id == null || shooter.waiting() || shooter.paused()) return;
+        if (shooter.playerMode()) {
+            if (victim != null || !id.equals(shooter.target)) return;
+            shooter.beginForceEstimate(id, 1);
+        } else {
+            if (victim == null || !victim.id.equals(shooter.rival) || !victim.members.containsKey(id)
+                    || !creditable(victim, shooter)) return;
+            shooter.beginForceEstimate(victim.id, victim.members.size());
+        }
+        shooter.recordDamage(id, damage);
+    }
+
     private static void traceDamage(ServerLevel level, Encounter e, Pillager p, DamageSource source, String event, float amount) {
         if (!TacticalTrace.enabled()) return;
         Entity direct = source.getDirectEntity();
@@ -227,8 +246,10 @@ public final class TacticalEvents {
         Entity attacker = attacker(event.getSource());
         Encounter shooter = owner(level, attacker);
         if (event.getEntity() instanceof ServerPlayer player) {
-            if (shooter != null && shooter.playerMode() && attacker instanceof Pillager p && opponent(p, player)
-                    && shooter.participants.add(player.getUUID())) SquadManager.get(level).setDirty();
+            if (shooter != null && shooter.playerMode() && attacker instanceof Pillager p && opponent(p, player)) {
+                creditDamage(shooter, null, player.getUUID(), event.getNewDamage());
+                if (shooter.participants.add(player.getUUID())) SquadManager.get(level).setDirty();
+            }
             return;
         }
         Pillager p = (Pillager) event.getEntity();
@@ -256,14 +277,16 @@ public final class TacticalEvents {
                 && !e.waiting() && !e.paused() && (!e.arena || manager.arena.fighting())) {
             oppose(level, e, shooter, gunner.getUUID(), now);
             oppose(level, shooter, e, p.getUUID(), now);
+            creditDamage(shooter, e, p.getUUID(), event.getNewDamage());
             if (Perception.hit(level, e, m, p, gunner, now, firedAt, gunId)) shooter.confirmedHits++;
             manager.setDirty();
         } else if (e.arena && manager.arena.fighting() && direct instanceof EntityKineticBullet bullet
-                && !event.getSource().is(DamageTypeTags.IS_EXPLOSION) && bullet.getPersistentData().hasUUID(FIRED_BY)
+                && !environmental(event.getSource()) && bullet.getPersistentData().hasUUID(FIRED_BY)
                 && bullet.getPersistentData().getBoolean(ARENA) && bullet.getPersistentData().hasUUID(FIRED_SQUAD)
                 && bullet.getPersistentData().getUUID(FIRED_SQUAD).equals(e.rival)) {
             // The shooter may already have died. Credit the launch, but do not aim at a corpse.
             Encounter team = manager.squads.get(e.rival);
+            creditDamage(team, e, p.getUUID(), event.getNewDamage());
             if (e.hostile(team) && e.hit(bullet.getPersistentData().getUUID(FIRED_BY), m,
                     Perception.classify(gunId), firedAt, now).counted()) team.confirmedHits++;
         }

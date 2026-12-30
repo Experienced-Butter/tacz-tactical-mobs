@@ -103,6 +103,8 @@ final class ArenaDirector {
             if (blue == null) return second.error();
             red.rival = blue.id;
             blue.rival = red.id;
+            red.beginForceEstimate(blue.id, blueRoles.size());
+            blue.beginForceEstimate(red.id, redRoles.size());
             red.environment = blue.environment = environment;
             long start = level.getGameTime() + TacticalConfig.ARENA_COUNTDOWN_TICKS.get();
             TacticalTrace.log(level, null, null, "TERRAIN_PLAN", "redId", red.code(), "blueId", blue.code(),

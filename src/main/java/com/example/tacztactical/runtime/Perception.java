@@ -4,6 +4,7 @@ import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.WeaponObservation;
+import com.example.tacztactical.core.situation.ImpactBearing;
 import com.example.tacztactical.runtime.catalog.GunCatalog;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.core.BlockPos;
@@ -24,9 +25,14 @@ final class Perception {
     }
 
     static boolean visible(ServerLevel level, Encounter e, Pillager mob, LivingEntity enemy, double range) {
+        return canTrace(level, e, mob, enemy, range) && mob.hasLineOfSight(enemy);
+    }
+
+    /** Preflight only. Never use this predicate as visibility or permission to fire. */
+    static boolean canTrace(ServerLevel level, Encounter e, Pillager mob, LivingEntity enemy, double range) {
         if (!CombatTarget.valid(level, e, mob, enemy) || enemy.isInvisible()
                 || mob.distanceToSqr(enemy) > range * range) return false;
-        return loadedBetween(level, mob.position(), enemy.position()) && mob.hasLineOfSight(enemy);
+        return loadedBetween(level, mob.position(), enemy.position());
     }
 
     static boolean loadedBetween(ServerLevel level, Vec3 a, Vec3 b) {
@@ -49,6 +55,7 @@ final class Perception {
             m.sight = null;
             if (!idle && (e.playerMode() || (e.lastSeen != null && now - e.seenAt < 30))) return;
             if (idle) range = m.role.needsWarningShot() ? 48 : 16;
+            LivingEntity alreadyChecked = enemy;
             enemy = null;
             double best = range * range;
             int rays = 0;
@@ -57,10 +64,12 @@ final class Perception {
             for (int i = 0; i < candidates.size() && rays < 4; i++) {
                 m.candidateCursor %= candidates.size();
                 LivingEntity candidate = candidates.get(m.candidateCursor++);
+                if (candidate == alreadyChecked) continue;
                 double d = mob.distanceToSqr(candidate);
                 if (d > best || !inView(look, candidate.getEyePosition().subtract(mob.getEyePosition()))) continue;
+                if (!canTrace(level, e, mob, candidate, range)) continue;
                 rays++;
-                if (visible(level, e, mob, candidate, range) && d <= range * range * visibility(level, candidate)) {
+                if (mob.hasLineOfSight(candidate) && d <= range * range * visibility(level, candidate)) {
                     best = d;
                     enemy = candidate;
                 }
@@ -95,6 +104,10 @@ final class Perception {
         e.lastSeen = enemy.position();
         e.seenAt = now;
         e.clue = null;
+        // Capture the actual eye at the confirmed sighting, not by resolving a live entity again later.
+        if (e.arena && enemy.getUUID().equals(e.target)) {
+            e.cover.remember(e.target, CoverCoordinator.point(enemy.getEyePosition()), now);
+        }
         Vec3 center = enemy.getBoundingBox().getCenter();
         m.targetSpeed = m.sight == null || now <= m.sightAt ? 0 : center.distanceTo(m.sight) / (now - m.sightAt);
         m.sight = center;
@@ -118,15 +131,22 @@ final class Perception {
         if (!counted || !attacker.getUUID().equals(e.target)) return counted;
         if (inView(mob.getViewVector(1F), attacker.getEyePosition().subtract(mob.getEyePosition()))
                 && visible(level, e, mob, attacker, 56)) observe(level, e, m, mob, attacker, now);
-        else if (e.lastSeen == null || now - e.seenAt > 10) {
+        else if (e.lastSeen == null || e.seenAt < 0 || e.seenAt > now || now - e.seenAt > 10) {
             // The victim learns a sector, not the hidden shooter's distance, height or coordinates.
             Vec3 diff = attacker.position().subtract(mob.position());
-            double sector = Math.round(Math.atan2(diff.z, diff.x) / (Math.PI / 4)) * (Math.PI / 4);
+            int sector = ImpactBearing.sector(Math.atan2(diff.z, diff.x));
+            e.clue = impactClue(mob.position(), sector, e.lastSeen, e.seenAt, now);
             e.lastSeen = null;
             e.seenAt = now;
-            e.clue = mob.position().add(12 * Math.cos(sector), 0, 12 * Math.sin(sector));
         }
         return counted;
+    }
+
+    static Vec3 impactClue(Vec3 victim, int sector, Vec3 lastSeen, long seenAt, long now) {
+        Vec3 old = lastSeen == null ? Vec3.ZERO : lastSeen.subtract(victim);
+        long age = seenAt < 0 || seenAt > now ? -1 : now - seenAt;
+        double angle = ImpactBearing.heading(sector, old.x, old.z, age);
+        return victim.add(12 * Math.cos(angle), 0, 12 * Math.sin(angle));
     }
 
     private static WeaponCategory weapon(ItemStack stack) {

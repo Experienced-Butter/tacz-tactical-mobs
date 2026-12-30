@@ -7,6 +7,7 @@ import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.cover.CoverTactics;
 import com.example.tacztactical.core.cover.CoverTactics.*;
+import com.example.tacztactical.core.situation.FlankSweep;
 import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.core.strategy.EnvironmentTactics;
@@ -23,6 +24,7 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.UUID;
 
 /** Transient squad reservations. Reports contain only last observed coordinates, never live entities. */
@@ -38,17 +40,26 @@ final class CoverCoordinator {
     private TerrainMap terrain;
     private int[] segments;
     private UUID observedPrimary;
+    private UUID snapshotTarget;
+    private boolean reportsChanged;
     private long snapshotAt = -1;
     List<Point> threats = List.of();
 
     void remember(UUID enemy, Point eye, long now) {
+        if (enemy == null || eye == null || now < 0 || !Double.isFinite(eye.x())
+                || !Double.isFinite(eye.y()) || !Double.isFinite(eye.z())) return;
         var previous = reports.get(enemy);
-        if (previous == null || previous.tick <= now) reports.put(enemy, new Report(eye, now));
+        if (previous != null && previous.tick > now) return;
+        boolean moved = previous == null || !previous.eye.equals(eye);
+        if (!moved && previous.tick == now) return;
+        reports.put(enemy, new Report(eye, now));
+        // A stationary primary still refreshes its real timestamp, but cannot reorder the flank list.
+        if (moved || !enemy.equals(observedPrimary)) reportsChanged = true;
     }
 
     /** A missing primary vetoes shooting, not the defensive use of newer flank reports. */
     void refreshReports(UUID target, Vec3 lastSeen, long seenAt, long now) {
-        reports.entrySet().removeIf(entry -> {
+        reportsChanged |= reports.entrySet().removeIf(entry -> {
             long tick = entry.getValue().tick;
             int ttl = entry.getKey().equals(target) ? MEMORY : FLANK_MEMORY;
             return tick < 0 || tick > now || now - tick > ttl;
@@ -59,9 +70,13 @@ final class CoverCoordinator {
                 && (last == null || last.tick < seenAt)) {
             remember(target, point(lastSeen.add(0, Stance.STANDING.eyeHeight, 0)), seenAt);
         }
+        snapshotAt = now;
+        // Expiry and feet fallback run every tick. Only reuse the immutable geometry, never a firing grant.
+        if (!reportsChanged && Objects.equals(target, snapshotTarget)) return;
         var primary = reports.get(target);
         observedPrimary = primary == null ? null : target;
-        snapshotAt = now;
+        snapshotTarget = target;
+        reportsChanged = false;
         var result = new ArrayList<Point>(reports.size());
         if (primary != null) result.add(primary.eye);
         reports.entrySet().stream().filter(r -> !r.getKey().equals(target))
@@ -86,30 +101,28 @@ final class CoverCoordinator {
     /** Called from the existing staggered sensor task. A hit grants a direction to check, not a position. */
     void observe(ServerLevel level, Encounter e, Encounter.Member m, Pillager observer, long now) {
         if (!e.arena || e.target == null) return;
-        if (m.sight != null && m.sightAt == now) {
-            var seen = CombatTarget.resolve(level, e);
-            if (seen != null) remember(e.target, point(seen.getEyePosition()), now);
-        }
         var others = CombatTarget.candidates(level, e);
-        int rays = 0;
+        int incoming = -1;
         if (m.incoming != null && !m.incoming.equals(e.target)) {
-            for (var other : others) if (other.getUUID().equals(m.incoming)) {
-                if (Perception.visible(level, e, observer, other, 56)) remember(m.incoming, point(other.getEyePosition()), now);
-                rays++;
+            for (int i = 0; i < others.size(); i++) {
+                var other = others.get(i);
+                if (!other.getUUID().equals(m.incoming)) continue;
+                if (Perception.canTrace(level, e, observer, other, 56)) incoming = i;
                 break;
             }
         }
         m.incoming = null;
-        for (int i = 0; i < others.size() && rays < 2; i++) {
-            m.coverCursor %= others.size();
-            var other = others.get(m.coverCursor++);
-            if (other.getUUID().equals(e.target) || !Perception.inView(observer.getViewVector(1),
-                    other.getEyePosition().subtract(observer.getEyePosition()))) continue;
-            rays++;
-            if (Perception.visible(level, e, observer, other, m.role.needsWarningShot() ? 80 : 56)) {
-                remember(other.getUUID(), point(other.getEyePosition()), now);
-            }
-        }
+        var look = observer.getViewVector(1);
+        var eye = observer.getEyePosition();
+        int range = m.role.needsWarningShot() ? 80 : 56;
+        m.coverCursor = FlankSweep.scan(others.size(), m.coverCursor, m.slot, incoming, i -> {
+            var other = others.get(i);
+            return !other.getUUID().equals(e.target) && Perception.inView(look, other.getEyePosition().subtract(eye))
+                    && Perception.canTrace(level, e, observer, other, range);
+        }, i -> {
+            var other = others.get(i);
+            if (observer.hasLineOfSight(other)) remember(other.getUUID(), point(other.getEyePosition()), now);
+        });
     }
 
     static Purpose purpose(Role role, OrderType order, double distance, boolean assault) {
@@ -206,7 +219,7 @@ final class CoverCoordinator {
     void update(ServerLevel level, Encounter e, TerrainMap map, long now) {
         if (!e.arena || map == null || e.target == null || e.withdrawing()) return;
         var rival = SquadManager.get(level).squads.get(e.rival);
-        if (rival != null) reports.keySet().retainAll(rival.members.keySet());
+        if (rival != null) reportsChanged |= reports.keySet().retainAll(rival.members.keySet());
         refreshReports(e.target, e.lastSeen, e.seenAt, now);
         if (e.command != null && now == e.command.deliveryTick() && e.environment.kind() != EnvironmentKind.OPEN) replan();
         if (now < e.holdUntil || !knows(e.target, now) || now < nextPlan && e.target.equals(focus)) return;

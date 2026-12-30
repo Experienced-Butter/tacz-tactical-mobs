@@ -43,6 +43,7 @@ public final class TerrainMap {
     private final int width, depth, originX, originZ;
     private final Kind[] kinds;
     private final int[] heights, cover, dryRegion;
+    private volatile int[] walkRegion;
     private final BitSet hardObstacles;
 
     public TerrainMap(int width, int depth, int originX, int originZ, Kind[] kinds, int[] heights, int[] cover) {
@@ -65,12 +66,15 @@ public final class TerrainMap {
         this.heights = Arrays.copyOf(heights, n);
         this.cover = Arrays.copyOf(cover, n);
         this.hardObstacles = obstacles == null ? new BitSet(n) : (BitSet) obstacles.clone();
+        boolean water = false;
         for (int i = 0; i < n; i++) {
             if (this.kinds[i] == null) throw new IllegalArgumentException("Missing terrain kind");
+            water |= this.kinds[i] == Kind.WATER;
             if (this.cover[i] < 0 || this.cover[i] > MAX_COVER) throw new IllegalArgumentException("Cover must be in [0,100]");
             if (obstacles == null && this.kinds[i] == Kind.BLOCKED) hardObstacles.set(i);
         }
-        dryRegion = labelDryRegions();
+        dryRegion = labelRegions(false);
+        if (!water) walkRegion = dryRegion;
     }
 
     public int width() { return width; }
@@ -96,11 +100,24 @@ public final class TerrainMap {
     /** Shared by planning and routing. A legal dry diagonal also has two legal cardinal paths. */
     public boolean dryConnected(int a, int b) { return dryRegion[a] != 0 && dryRegion[a] == dryRegion[b]; }
 
-    private int[] labelDryRegions() {
+    // Legal diagonals have cardinal alternatives even when wet. Compute the extra labels
+    // only on the first dry-disconnected request; publish the complete result to all readers.
+    boolean walkConnected(int a, int b) {
+        int[] labels = walkRegion;
+        if (labels == null) labels = initWalkRegions();
+        return labels[a] != 0 && labels[a] == labels[b];
+    }
+
+    private synchronized int[] initWalkRegions() {
+        if (walkRegion == null) walkRegion = labelRegions(true);
+        return walkRegion;
+    }
+
+    private int[] labelRegions(boolean includeWater) {
         int[] labels = new int[kinds.length], queue = new int[kinds.length];
         int next = 0;
         for (int root = 0; root < kinds.length; root++) {
-            if (labels[root] != 0 || kinds[root] != Kind.GROUND) continue;
+            if (labels[root] != 0 || !(includeWater ? kinds[root].walkable : kinds[root] == Kind.GROUND)) continue;
             labels[root] = ++next;
             queue[0] = root;
             int end = 1;
@@ -109,7 +126,7 @@ public final class TerrainMap {
                 for (int d = 0; d < 4; d++) {
                     int nx = x + (d == 0 ? 1 : d == 1 ? -1 : 0);
                     int nz = z + (d == 2 ? 1 : d == 3 ? -1 : 0);
-                    if (!ground(nx, nz)) continue;
+                    if (!(includeWater ? walkable(nx, nz) : ground(nx, nz))) continue;
                     int j = index(nx, nz);
                     if (labels[j] == 0 && Math.abs((long) heights[i] - heights[j]) <= 1) {
                         labels[j] = next;

@@ -5,6 +5,8 @@ import com.example.tacztactical.core.SquadPlanner;
 import com.example.tacztactical.core.doctrine.DoctrinePlanner;
 import com.example.tacztactical.core.doctrine.DoctrineSelection;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
+import com.example.tacztactical.core.doctrine.TerrainDoctrine;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.Difficulty;
@@ -12,7 +14,9 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.EnumSet;
+import java.util.Map;
 import java.util.Random;
+import java.util.StringJoiner;
 
 /** No per-player timers or rolls. A rejected placement consumes its interval, not any slots. */
 final class NaturalEncounterDirector {
@@ -48,25 +52,61 @@ final class NaturalEncounterDirector {
         if (size > available) return;
         // MC RandomSource does not implement java.util.random.RandomGenerator.
         var random = new Random(level.random.nextLong());
-        var doctrine = DoctrineSelection.choose(EnumSet.allOf(TacticalDoctrine.class),
-                TacticalConfig.naturalWeights(), random).orElse(null);
-        if (doctrine == null) return;
-        TacticalTrace.log(level, null, null, "DOCTRINE_SELECT", "doctrine", doctrine.id(), "tier", tier, "size", size);
+        var baseWeights = TacticalConfig.naturalWeights();
+        if (baseWeights.size() == TacticalDoctrine.values().length
+                && baseWeights.values().stream().noneMatch(w -> Double.isFinite(w) && w > 0)) return;
         var positions = SquadDeployment.formation(level, origin, size, player.getLookAngle());
         if (positions.isEmpty()) return;
         int lanes = 0;
         boolean longSight = false;
+        boolean lanesKnown = true;
         for (Vec3 pos : positions) {
             if (SquadDeployment.clearLane(level, pos, ground)) {
                 lanes++;
                 if (pos.distanceToSqr(ground) >= 28 * 28) longSight = true;
-            }
+            } else if (!Perception.loadedBetween(level, pos, ground)) lanesKnown = false;
         }
+        int clearRays = lanesKnown ? localSight(level, ground) : -1;
+        var kind = TerrainDoctrine.assess(clearRays, lanes, size, longSight);
+        var adjustedWeights = kind.map(k -> TerrainDoctrine.adjustedWeights(baseWeights, k)).orElse(baseWeights);
+        var doctrine = DoctrineSelection.choose(EnumSet.allOf(TacticalDoctrine.class), adjustedWeights, random).orElse(null);
+        if (doctrine == null) return;
+        String site = kind.map(Enum::name).orElse("UNKNOWN");
+        TacticalTrace.log(level, null, null, "DOCTRINE_SELECT", "doctrine", doctrine.id(), "tier", tier, "size", size,
+                "terrain", site, "clearRays", clearRays, "lanes", lanes, "longSight", longSight,
+                "baseWeights", summary(baseWeights), "adjustedWeights", summary(adjustedWeights));
         var terrain = new SquadPlanner.Terrain(lanes < size, longSight, lanes >= 2);
         var roles = DoctrinePlanner.plan(doctrine, tier, 0, terrain, random);
         var deployment = SquadDeployment.deploy(level, manager, roles, positions, doctrine, origin, null);
         if (deployment.squad() != null) TacticalTrace.log(level, deployment.squad(), null, "NATURAL_SPAWN",
-                "roles", roles, "lanes", lanes, "longSight", longSight);
+                "roles", roles, "lanes", lanes, "longSight", longSight, "terrain", site);
+    }
+
+    /** A missing chunk is not cover. No tickets, terrain grid or extra random rolls. */
+    private static int localSight(ServerLevel level, Vec3 ground) {
+        int radius = 20;
+        try {
+            Vec3 min = ground.add(-radius, 0, -radius), max = ground.add(radius, 0, radius);
+            if (!level.getWorldBorder().isWithinBounds(BlockPos.containing(min))
+                    || !level.getWorldBorder().isWithinBounds(BlockPos.containing(max))
+                    || !Perception.loadedBetween(level, min, max)) return -1;
+            int clear = 0;
+            for (int i = 0; i < TerrainDoctrine.LOCAL_RAYS; i++) {
+                double angle = i * 2 * Math.PI / TerrainDoctrine.LOCAL_RAYS;
+                Vec3 end = ground.add(radius * Math.cos(angle), 0, radius * Math.sin(angle));
+                if (SquadDeployment.clearLane(level, ground, end)) clear++;
+            }
+            return clear;
+        } catch (RuntimeException failure) {
+            TacticalTrace.log(level, null, null, "TERRAIN_SAMPLE_FAILED", "error", failure.getClass().getSimpleName());
+            return -1;
+        }
+    }
+
+    private static String summary(Map<TacticalDoctrine, Double> weights) {
+        var text = new StringJoiner(",");
+        for (var doctrine : TacticalDoctrine.values()) text.add(doctrine.id() + ":" + weights.get(doctrine));
+        return text.toString();
     }
 
     private static boolean nearby(ServerLevel level, SquadManager manager, ServerPlayer player) {

@@ -2,6 +2,7 @@ package com.example.tacztactical.core;
 
 import com.example.tacztactical.core.terrain.TerrainMap;
 
+import java.util.ArrayDeque;
 import java.util.Optional;
 
 /** Small local X/Z grid. All coordinates are zero-based coarse cell indices, not block positions.
@@ -16,10 +17,32 @@ public final class BeliefField {
 
     public record Candidate(int x, int z, double score) {}
 
+    // Only allocate when a second report for a *different* frame overtakes the sweep.
+    // Keep one report per cell/frame and bound overload: even 1.0 falls below MIN after 88 steps.
+    private static final int HISTORY_LIMIT = 96;
+    private record Clue(long tick, double confidence) {}
+    private static final class History {
+        final ArrayDeque<Clue> past = new ArrayDeque<>();
+
+        void save(long tick, double confidence) {
+            if (past.size() == HISTORY_LIMIT) past.removeFirst();
+            past.addLast(new Clue(tick, confidence));
+        }
+
+        double contribution(long published) {
+            // Retain the in-flight frame: a terrain change may restart this sweep.
+            while (!past.isEmpty() && past.getFirst().tick <= published) past.removeFirst();
+            Clue first = past.peekFirst();
+            long next = published + STEP_TICKS;
+            return first == null || first.tick > next ? 0 : decay(first.confidence, next - first.tick);
+        }
+    }
+
     private final int width, depth;
     private final boolean[] blocked;
     private final double[] coverage, pending, terrain;
     private final long[] observedAt;
+    private History[] history;
     private double[] visible, staging;
     private int cursor;
     private long publishedTick;
@@ -56,7 +79,10 @@ public final class BeliefField {
         int i = index(x, z);
         if (blocked[i] == !passable) return;
         blocked[i] = !passable;
-        if (!passable) visible[i] = staging[i] = pending[i] = 0;
+        if (!passable) {
+            visible[i] = staging[i] = pending[i] = 0;
+            if (history != null) history[i] = null;
+        }
         // Discard only the unfinished sweep: it may have crossed a newly closed edge.
         cursor = 0;
     }
@@ -95,8 +121,20 @@ public final class BeliefField {
         int i = index(x, z);
         if (observedTick < 0) throw new IllegalArgumentException("Invalid report tick");
         if (ratio(confidence) < MIN_POTENTIAL || blocked[i] || observedTick < observedAt[i]) return;
+        if (observedTick == observedAt[i] && confidence <= pending[i]) return;
         lastRequest = Math.max(lastRequest, observedTick);
-        pending[i] = observedTick == observedAt[i] ? Math.max(confidence, pending[i]) : confidence;
+        if (pending[i] > 0 && observedAt[i] > publishedTick && observedTick > observedAt[i]) {
+            long earlier = (observedAt[i] - publishedTick - 1) / STEP_TICKS;
+            if (earlier == (observedTick - publishedTick - 1) / STEP_TICKS) {
+                // Two reports in the same pending frame: retain the strongest at a common age.
+                confidence = Math.max(confidence, clueAt(i, observedTick));
+            } else {
+                if (history == null) history = new History[visible.length];
+                if (history[i] == null) history[i] = new History();
+                history[i].save(observedAt[i], pending[i]);
+            }
+        }
+        pending[i] = confidence;
         observedAt[i] = observedTick;
         if (observedTick <= publishedTick) {
             double value = clueAt(i, publishedTick);
@@ -115,7 +153,11 @@ public final class BeliefField {
     public double sample(int x, int z) { return current(index(x, z)); }
 
     private double clueAt(int i, long tick) {
-        double value = pending[i] * Math.pow(RETENTION, (tick - observedAt[i]) / (double) STEP_TICKS);
+        return decay(pending[i], tick - observedAt[i]);
+    }
+
+    private static double decay(double confidence, long age) {
+        double value = confidence * Math.pow(RETENTION, age / (double) STEP_TICKS);
         return value < MIN_POTENTIAL ? 0 : value;
     }
 
@@ -130,6 +172,11 @@ public final class BeliefField {
         int steps = 0;
         while (steps < budget && now - publishedTick >= STEP_TICKS) {
             staging[cursor] = diffuse(cursor);
+            if (history != null && history[cursor] != null) {
+                var older = history[cursor];
+                staging[cursor] = Math.max(staging[cursor], older.contribution(publishedTick));
+                if (older.past.isEmpty()) history[cursor] = null;
+            }
             if (observedAt[cursor] > publishedTick && observedAt[cursor] <= publishedTick + STEP_TICKS) {
                 staging[cursor] = Math.max(staging[cursor], clueAt(cursor, publishedTick + STEP_TICKS));
             }
@@ -166,10 +213,11 @@ public final class BeliefField {
         int best = -1;
         double score = 0;
         for (int i = 0; i < visible.length; i++) {
+            if (blocked[i] || coverage[i] == 1 || terrain[i] == 0) continue;
             double p = current(i);
             // Water remains possible, but a dry candidate wins unless its uncertainty advantage is larger.
             double rank = 4 * p * (1 - p) * (1 - coverage[i]) * terrain[i];
-            if (!blocked[i] && rank > score) {
+            if (rank > score) {
                 best = i;
                 score = rank;
             }

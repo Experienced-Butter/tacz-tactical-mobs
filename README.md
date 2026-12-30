@@ -2,14 +2,14 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮大组保留机枪手、TaCZ 实际枪重与 7v7 实机见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md)**；密林近距编制/战略见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)，此前自然地形/定向掩体/动作层见 [docs/LIVE_TERRAIN_SESSION.md](docs/LIVE_TERRAIN_SESSION.md)。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：相对战力撤离、自然生成地形流派倍率、寻路/态势持续优化与新十场 7v7 实机见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)**；大组保留机枪手/TaCZ枪重见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md)，密林近距编制/战略见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)。
 
 ## 当前状态
 
 | 项目 | 结果 |
 |---|---|
-| 构建 | `gradlew.bat build --offline` 成功，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（最新 **401,799 字节**，SHA-256 `6D504706242699137C7B6DE28B35F2A6B0B8ED41447FB061B449D9CD764B4115`） |
-| 自动化测试 | **44 个测试套件，374 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；大组编制/重量规则新增 29、运行时重量接线新增 12，旧 333 项全部保持 |
+| 构建 | 主代理无并发执行 `gradlew.bat test build --rerun-tasks --offline --console=plain` exit 0，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（**425,310 字节**，SHA-256 `A0186445985F82C00C980CA57F47C3F37A77E4257B99485757F3FA414A26FE9C`，220 条目，无第三方或测试类） |
+| 自动化测试 | **52 个测试套件，420 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；本轮新增 8 套件 46 项：相对战力/运行时撤令15、地形流派纯抽样12、寻路算法与隔离5、态势侧翼/回放/受击/运行时14；旧374项全部保持 |
 | 专用服务器实机加载 | 成功，日志列出 `tacztactical` 与 `tacz`，`Done (...)` 正常，无模组运行时错误 |
 | RCON 实机命令 | `squad spawn`（含 doctrine）/ `bounty spawn` / `debug state` / `clear` / `list` / `arena start/status/result/stop` 均验证成功 |
 | 存档恢复 | 生成 5 人小队 → 正常停服 → 重启 → 遭遇、成员、角色、枪械与弹量全部恢复 |
@@ -19,6 +19,10 @@ Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方
 | 自然地形、掩体与探头（本轮） | 三轮全部在自然世界实测：森林 `(80,-48)` 两场 + 湖岸 `(16,48)` 一场，无填土/人工平台。真实地形选址、密林搜索接敌、分散掩体、同掩体刷新探位、探头→开火→撤回、被包围失效/突击手 RELAY、整队撤离与换弹均出现在原始 trace；湖岸场紧邻 3703 个水格而 `TERRAIN_WADE=0`。结果与局限详见 [docs/LIVE_TERRAIN_SESSION.md](docs/LIVE_TERRAIN_SESSION.md) |
 | 密林策略适配（5人/环境） | 极密林评估为 `CLOSE`，5 人队编制含 CAPTAIN + 1 步枪 + 3 名近距枪手；`fire_support`/`overwatch` 同样有队长并交替发出 `SUPPRESS↔FLANK`，失联/160 tick 无命中进展转搜扫/施压。同场地两场 CLOSE 实机 381/556 tick 分出胜负，旧策略同场景曾 2400 tick 上限；交换流派蓝方获胜，排除固定红方脚本。湖岸评估 OPEN，保持旧教条轮转并实战 689 tick。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md) |
 | 大组保留 MG 与 TaCZ 枪重 | 6/7 人队在所有环境固定保留 1 名 MACHINE_GUNNER + 1 名 CAPTAIN；7 人 CLOSE 编成 3 人支援组（CAPTAIN/MG/RIFLEMAN）+ 4 人近距机动组。运行时从 TaCZ 主手栈读取含附件有效重量及 aim/draw/sprint 时间，记录 `LOADOUT_HANDLING`，重枪追加稳定等待且重 MG 不执行普通冲刺。**10 场 7v7 实机**（8 密林 CLOSE +2 湖岸 OPEN）全部正常结算：20/20 队保留并实装 MG，MG 在6场开火81次（占473次 FIRE的17.1%），全部 FIRE 为 WALK；红5:蓝5，但其中6场由整队撤离决定，3场撤离方结果时人数与总血都更高、另有7人全活零损失仅因 breach 撤离，暴露的阈值问题见系列报告。详见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md) 与 [docs/LIVE_7V7_SERIES.md](docs/LIVE_7V7_SERIES.md) |
+| **相对战力撤离（本轮）** | 新 `ForceBalancePolicy` 只看真实己方生命/存活与由人数、可核对存活和确认战果估计的敌方有效战力：**敌方/己方 ≥2.0** 或 **全员生命≤30%** 才可能命令全队撤；仍需队长与全员安全撤点，无路 `LAST_STAND`。breach、失专家、人数损失、两人危重不再单独触发。新十场7v7的118条 `FORCE_ASSESS` 中实际撤队仅1场（2人满血 vs 5人，比值2.50）；5次达阈值无路而固守；两条有指挥的 breach HOLD 比值0.72/1.38。详见 [docs/FORCE_WITHDRAWAL.md](docs/FORCE_WITHDRAWAL.md) 与集成报告 |
+| **自然生成地形流派（本轮）** | 只对自然新小队按站位与八向真实碰撞射线分类，配置原权重再乘地形倍率。默认纯抽样：CLOSE 突击47.99%>步兵41.35%；OPEN 警戒33.12%/火力31.22%>步兵29.69%；BROKEN均衡偏步兵47.92%。不强制单一流派、不改手动指定；UNKNOWN回原权重。12项分类/概率/边界测试；**尚未真实自然刷怪实测**。详见 [docs/TERRAIN_DOCTRINE_AFFINITY.md](docs/TERRAIN_DOCTRINE_AFFINITY.md) |
+| **寻路算法持续优化** | 有界线程隔离数组+代号标记、索引二叉堆、水陆连通/精确partial终止、正轴/45°合法干路预检，均可独立回归。离线中位数：7v7回放9.82→1.35 μs（−86.3%，约70.9KB→427B/次），5v5 −88.8%，长程森林−40.5%，窄门−52.4%，涉水−59.0%，断路partial−88.0%且展开36,792→8,219。与基线路径摘要/结果一致；是纯路由数据，不等于TPS或实机STUCK下降（新十场有1次原版拒绝后恢复）。详见 [docs/PATH_OPTIMIZATION_LOG.md](docs/PATH_OPTIMIZATION_LOG.md) |
+| **战场态势持续优化** | 侧翼扫描按受击优先与队友错峰，混合14人基准全检出13→8次任务；BeliefField跨帧回放偏差552/600格→0/600、最大误差0.258822→0；CoverCoordinator威胁列表新建600→192次（−68%），真实81/49tick窗口不延长。受击方位折中在慢漂MAE11.2444°→9.1416°、反向13.859°仍略差于中心11.2444°，只作12格搜索提示不授权开火。均为离线/合成指标。详见 [docs/SITUATION_OPTIMIZATION_LOG.md](docs/SITUATION_OPTIMIZATION_LOG.md) |
 | 自有持枪动作层 | `GunnerAnimation` 时间线、S2C 快照、客户端渲染器和 SERVER `GunFirePostEvent` 逐发后坐已编译注册并在真实客户端加载；测试 16 项相关通过。密林实机截图不足以逐帧验收站/卧探出与后坐的关节外观，仍需近景录屏。未引入 YesSteveModel/Baritone 代码或依赖 |
 | 仍需真人主观验收 | 客户端画面/模型已在本轮获得截图证据，但真人玩家亲自参战的手感、公平性、第一人称反馈与长期平衡仍未经真人试玩验收 |
 
@@ -109,9 +113,9 @@ gradlew.bat runClient --offline --console=plain
 - `core.WeaponObservation` / `WeaponKnowledge` / `TacticAdvisor`：按观察到的玩家武器类别与时效/置信度给出压制强度、探头风险、建议距离与换位倾向；未知枪型走谨慎中距。
 - `core.HitTracker`：按扳机去重、短窗口阈值、按角色/武器分类；阵亡成员清理且保留扳机墓碑防穿透重复计数。
 - `core.AccuracyModel`：统一有界角度误差模型；狙击/赏金猎人第一枪返回 `forcedMiss` 安全门。运行时不发射该发实弹，只播放无伤预警效果。
-- `core.BeliefField`：粗粒度态势势能/不确定度网格，带时间衰减、障碍传播、己方覆盖与分帧扫描；已修复部分扫描期间延迟观测导致的总势能漂移。
+- `core.BeliefField`：粗粒度态势势能/不确定度网格，带时间衰减、障碍传播、己方覆盖与分帧扫描；已修复部分扫描期间延迟观测导致的总势能漂移。本轮增加有界同格跨帧历史队列，连续多源/分片追赶时发布偏差由552/600格降至0/600，并跳过无证据/全覆盖/零通行率格。
 - `core.TimeSlicedScheduler`：按全局/小队回调预算分帧、周期/延迟/错峰、标脏合并与取消。
-- `core.WithdrawalPolicy`：重伤个体退至后沿、整体后撤阈值、无路线固守、交替走跑、仅主动战术脱离且一次性结算物资。
+- `core.WithdrawalPolicy`：保留旧整体后撤规则供兼容与旧测试；运行时个人危重退后仍沿用，整队新命令改走 `ForceBalancePolicy`，需同时比较双方有生力量。
 
 ### TaCZ 集成（`integration.tacz.TaczGunAdapter`）
 
@@ -175,17 +179,18 @@ ARENA_RESULT redDoctrine=line_infantry blueDoctrine=assault winner=BLUE_WIN tick
 ### 自然生成（`runtime.NaturalEncounterDirector`）
 
 - `ServerTickEvent` → `SquadManager.tick` 每 tick 仅做廉价间隔检查；间隔到后全世界只抽一次 `naturalSpawnChance`，无符合条件玩家、和平难度、普通枪手满 `maxActiveGunners`、已有 arena 或玩家周围 64 格内已有遭遇时不生成。
-- 选择一名非旁观有效主世界玩家，按 48 格内玩家数决定 1—4 人档位，选其背后半平面约 30 格、距任意玩家至少 24 格（普通索敌约 16 格外）的安全地表；用真实地表/射界采样生成 `SquadPlanner.Terrain`，按配置权重选流派并调用五参 `DoctrinePlanner.plan`，再经统一 `SquadDeployment.deploy` 生成初始 PATROL 的持久化小队。失败尝试消耗本次间隔但不扣其他状态；被禁用的流派（权重 0）不会被抽中。自然生成小队按普通遭遇持久化与结算。
+- 选择一名非旁观有效主世界玩家，按 48 格内玩家数决定 1—4 人档位，选其背后半平面约 30 格、距任意玩家至少 24 格（普通索敌约 16 格）的安全地表；先确认完整站位与真实射界，再由 `TerrainDoctrine` 按局部 `CLOSE/BROKEN/OPEN` 配置权重倍率（未知回原权重）抽样，调用五参 `DoctrinePlanner.plan`，经统一 `SquadDeployment.deploy` 生成初始 PATROL 的持久化小队。显式禁用权重 0 仍不会被抽中；抽签失败或站位失败无半成品。自然生成小队按普通遭遇持久化与结算。
 
 ## 尚未完成或未验证（重要）
 
-- **自然生成已接线但未做带真人玩家的实机观察**：`NaturalEncounterDirector` 的时钟/概率/禁用/配置边界由代码与单元/审查测试覆盖，专用服务器无玩家自动跳过；尚未在真实主世界长时间观察其实际刷新频率、生物群系/结构适配、与玩家建筑/普通怪物抑制的相互作用。当前生成只看地表/射界，不按生物群系或结构主题选择流派；普通敌对怪物生成抑制（避免玩家被夹击）仍未实现。`PLAN.md` 的完整遭遇导演/抑制部分仍待补齐。
+- **自然生成已接线、地形倍率已测试，但仍未做真实自然刷怪观察**：`NaturalEncounterDirector` 的时钟/概率/禁用/配置边界由代码与单元/审查测试覆盖，`TerrainDoctrine` 的12项测试是纯分类/抽样概率，不等于实机刷新率。本轮旁观 `Dev` 不满足有效玩家条件，仍缺非旁观真人长期观察各群系实际比例、刷新频率、与建筑/普通怪物抑制的相互作用。分类按局部遮挡射线而非群系/结构主题，未知时不把缺失当遮挡；普通敌对怪物生成抑制仍未实现。`PLAN.md` 的完整遭遇导演/抑制部分仍待补齐。
 - **AI 互打与真实客户端旁观已验证，但真人亲自参战未验证**：真实专用服务器与真实 NeoForge 客户端完成多场 5v5 AI-vs-AI，以真实 TaCZ 弹丸/伤害/换弹产生命中、扣血、击倒、整队撤离与结构化战果。玩家亲自参战的手感、狙击第一枪预警观感、玩家被压制/受伤/通知/后撤物资、掉线/维度切换与 pvp 外的真人平衡仍属未验收。
 - **客户端动作层只验证到加载/接线**：已有原创 `GunnerAnimation` 与 `GunnerPillagerRenderer`、S2C 同步、TaCZ 逐发后坐；真实客户端启动、进入世界、多人/旁观同步未见崩溃。但密林截图距离远、树叶遮挡，不能证明每次站/卧探头、后坐回弹、换弹过渡的骨骼外观正确，也未测其他渲染模组兼容；没有宣称 YSM 可直接用于本模组。
 - **密林策略已适配但样本仍小**：`CLOSE` 密林改用 CAPTAIN + 近距多数编制与压制↔机动交替后，两场分别 381/556 tick 分胜负，较旧版 2400 tick 上限拉锯显著改善；但只有两场 CLOSE、一场 OPEN、一场 7v7，不能据此断言平衡胜率。5 人 CLOSE 仍会移除无可靠射界 MG 以容纳第 3 名 CQB；6/7 人则保留 MG。BROKEN 均衡地形、更大规模/多队、夜景/洞穴/雨天、玩家带队与真人参战仍未实机验证。`PEEK_FIRE` 次数不再是目标；密林该计数为0但近距枪真实大量命中，胜因来自编制、距离、压制与机动授权。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)。
 - **大组重量规则是启发式且枪型覆盖有限**：6/7 人保留 MG、5 人按旧制；默认 `MACHINE_GUNNER` 仍固定 M249，尚未给 RPK/其他轻机枪独立装备池或角色。TaCZ 自身已按实际重量降低移速并按 `aim_time`/附件控制开镜；本模组只额外追加 0–5 tick 的稳定等待和重 MG 冲刺限制，没有修改 TaCZ 弹道/后坐/伤害，也不重算玩家开镜。10场 7v7 样本中 MG 在6场开火但 OPEN 两场与两场 CLOSE 镜像为0，发挥不稳定；仍需固定种子、不同枪包附件与真人手感验证，不应把“保留”理解成每场最多火力。
-- **多轮实测发现撤离触发过宽（优先修复）**：10场中6场由整队撤离直接决定胜负，其中3场撤离方结果时人数与总血都更高；另有湖岸一场红方7人全活、零损失便因敌方逼近锚点(`breach`)发 `WITHDRAW_TEAM`。当前 `WithdrawalPolicy` 把短时 breach/两人危重直接作为全队撤离充分条件，不适合近距7v7，需校准阈值；本轮只测试归档、未擅改规则。详见 [docs/LIVE_7V7_SERIES.md](docs/LIVE_7V7_SERIES.md)。
-- **水/危险/导航仍有余量**：新 `TERRAIN_RECOVER` 在两场 CLOSE 出现18/20次、每场仍有一次短暂 stuck 后恢复；强制渡河减速、深水、陡岸、实体拥堵/长时性能仍主要是单元与短时实机证据。两轮自然战场实际 `TERRAIN_WADE=0`，避水生效但未取得真实涉水正样本。
+- **新撤离规则仍需更多样本与标定**：旧十场6/10由撤离决定的问题已针对性改掉；新十场仅1次真正撤队且下令时2人满血对5人（2.50倍），5次达阈值但无安全路线改为固守。`all_disabled` 仍只有纯规则用例，无实机合格样本；敌方是可见人数/真实战果估算，不读隐藏血量，2.0与30%也不是经真人平衡确定的最终值。不能把10场结果当作统计胜率。详见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)。
+- **湖岸残局仍有2400 tick超时**：新第10场3v4到上限，仍有交火但后期低伤亡循环；该场 `TERRAIN_REPLAN=589`、`BLOCKED=101`（95为原版拒绝）、`RECOVER=68`、`COVER_COMPROMISED=321`、`STUCK=0`。寻路纯函数提速不能证明TPS/实际停滞已解决；后续优先查 `vanilla_rejected→goal_changed` 抖动、无指挥残局及静态合法但原版碰撞拒绝的路线。详见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)。
+- **水/危险/导航仍有余量**：新十场仅1次 `TERRAIN_STUCK`（密林MG，随后恢复），第10场实际 `TERRAIN_WADE=1`，浸水/陡岸/实体拥堵仍缺宽泛样本。寻路降耗只代表纯路由函数基准（森林回放为微秒级），不替代整局TPS、内存或原版寻路成本实测。
 - **隐蔽/软掩体仍不完整**：`BeliefField` 已叠加真实地形权重、对水降权并对危险/陡边阻断，运行时侦察方向会用；草丛/树叶对玩家识别/瞄准的隐蔽惩罚仍只按现有轻量实现，未完整做成可玩隐蔽系统。专用 HUD/全图动态势场仍未做。
 - **数值为起调值**：默认 2/3/4/5 名、精度误差、探测距离、射速/换弹节奏、后撤阈值、物资内容均需真人试玩调校。
 - **性能只完成小规模实机验证**：完成了多场 5v5（10 名活跃枪手）短时 arena、命令部署与存档恢复，尚无 2×7、多场并发、多玩家、长时挂机或客户端 FPS 压测；自然生成满预算后的调度压力需进一步压测。

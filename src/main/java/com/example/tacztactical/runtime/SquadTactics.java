@@ -8,6 +8,11 @@ import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.core.conflict.ForceBalancePolicy;
+import com.example.tacztactical.core.conflict.ForceBalancePolicy.Decision;
+import com.example.tacztactical.core.conflict.ForceBalancePolicy.Enemy;
+import com.example.tacztactical.core.conflict.ForceBalancePolicy.Own;
+import com.example.tacztactical.core.conflict.ForceBalancePolicy.Recommendation;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
 import com.example.tacztactical.core.strategy.StrategicAdvisor;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
@@ -32,25 +37,64 @@ final class SquadTactics {
                 || Math.floorMod(now + e.id.hashCode(), 10) == 0);
     }
 
-    /** A missing member is not a casualty: defer the decision until the whole roster is accounted for. */
     static Snapshot snapshot(Encounter e, long now, boolean leaderAlive, ToDoubleFunction<Encounter.Member> health) {
-        int critical = 0;
-        double total = 0, min = 1;
+        var review = review(e, now, leaderAlive, health);
+        return review == null ? null : review.snapshot();
+    }
+
+    record Review(Snapshot snapshot, Own own, boolean breach, boolean withdrawing) {
+        Recommendation recommend(Enemy enemy, boolean escapeRoute) {
+            return ForceBalancePolicy.decide(own, enemy, escapeRoute, withdrawing);
+        }
+    }
+
+    /** Sample each friendly once. A missing member is not a casualty: defer the whole review. */
+    static Review review(Encounter e, long now, boolean leaderAlive, ToDoubleFunction<Encounter.Member> health) {
         var roles = new ArrayList<Role>(e.members.size());
+        double[] fractions = new double[e.members.size()];
         for (var m : e.members.values()) {
             double fraction = health.applyAsDouble(m);
             if (!Double.isFinite(fraction) || fraction < 0) return null;
+            fractions[roles.size()] = Math.min(1, fraction);
             roles.add(m.role);
-            total += fraction;
-            min = Math.min(min, fraction);
-            if (fraction <= WithdrawalPolicy.CRITICAL_HEALTH) critical++;
         }
         var captain = e.members.get(e.captain);
         boolean canLead = leaderAlive && captain != null && captain.role == Role.CAPTAIN;
-        return new Snapshot(e.initialSize, roles, canLead, total / Math.max(1, roles.size()), min, critical,
+        Own own = ForceBalancePolicy.measure(e.initialSize, roles, canLead, fractions);
+        var snapshot = new Snapshot(e.initialSize, roles, canLead, own.meanHealth(), own.minHealth(), own.critical(),
                 e.command != null && e.command.canStart(now, canLead, true) ? e.command.type() : null,
                 e.orderIndex, e.state == CombatState.SEARCH || e.lastSeen == null,
                 e.sinceContact(now, e.lastVisualAt), e.sinceContact(now, e.lastHitAt), now < e.threatUntil);
+        boolean breach = e.lastSeen != null && now - e.seenAt < 20 && e.anchor.distanceToSqr(e.lastSeen) < 6 * 6;
+        return new Review(snapshot, own, breach, e.withdrawing());
+    }
+
+    /** Only the target player's presence or the locked roster's loaded headcount, never hostile HP. */
+    private static Enemy enemyForce(ServerLevel level, Encounter e) {
+        int alive = 0;
+        if (e.playerMode()) {
+            var player = CombatTarget.player(level, e);
+            if (player != null && player.level() == level && Perception.valid(player)) alive = 1;
+        } else {
+            Encounter enemy = SquadManager.get(level).squads.get(e.rival);
+            if (e.hostile(enemy)) {
+                e.beginForceEstimate(enemy.id, enemy.members.size()); // Rebuild after an ordinary save/load.
+                for (var id : enemy.members.keySet()) if (SquadManager.loaded(level, enemy, id) != null) alive++;
+            }
+        }
+        return ForceBalancePolicy.estimate(e.enemyInitialSize, alive, e.inflictedDamage, e.playerMode());
+    }
+
+    private static void traceForce(ServerLevel level, Encounter e, long now, Review review, Enemy enemy,
+                                   Recommendation result) {
+        if (!TacticalTrace.enabled() || (result.decision() == Decision.HOLD && now < e.nextForceTrace)) return;
+        e.nextForceTrace = now + 100;
+        Own own = review.own();
+        TacticalTrace.log(level, e, e.members.get(e.captain), "FORCE_ASSESS", "ownPower", own.power(),
+                "enemyPower", enemy.power(), "ratio", result.ratio(), "ownAlive", own.alive(), "enemyAlive", enemy.alive(),
+                "critical", own.critical(), "meanHealth", own.meanHealth(), "losses", own.losses(),
+                "decision", result.decision(), "reason", result.reason(), "breach", review.breach(),
+                "lostSpecialist", e.lostSpecialist, "enemyInitialSize", e.enemyInitialSize, "inflictedDamage", e.inflictedDamage);
     }
 
     /** Strategic rotation never renews or cancels the withdrawal controller's own order. */
@@ -104,19 +148,17 @@ final class SquadTactics {
         if (leader == null) return false;
         Vec3 contact = e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) return false;
-        var snapshot = snapshot(e, now, leader.isAlive(), m -> {
+        var review = review(e, now, leader.isAlive(), m -> {
             Pillager p = SquadManager.loaded(level, e, m.id);
             return p == null ? -1 : health(p);
         });
-        if (snapshot == null) return false;
-        int critical = snapshot.critical();
-        int losses = e.initialSize - e.members.size();
-        boolean breach = (e.lastSeen != null && now - e.seenAt < 20 && e.anchor.distanceToSqr(e.lastSeen) < 6 * 6)
-                || (e.lostSpecialist && losses >= 2);
+        if (review == null) return false;
+        Snapshot snapshot = review.snapshot();
+        int losses = review.own().losses();
+        Enemy enemy = enemyForce(level, e);
         // Probe demand before paying for pathfinding. No order is issued until every route is checked.
-        var potential = new WithdrawalPolicy.Situation(health(leader), e.initialSize, losses, critical,
-                true, breach, false, true, false);
-        if (WithdrawalPolicy.decide(potential) == WithdrawalPolicy.Decision.WITHDRAW) {
+        var potential = review.recommend(enemy, true);
+        if (potential.decision() == Decision.WITHDRAW_TEAM) {
             if (e.proposedRear == null) {
                 e.proposedRear = surface(level, e.anchor.add(away(e.anchor, contact).scale(14)));
                 e.checkedRoutes = 0;
@@ -131,9 +173,9 @@ final class SquadTactics {
             if (safe && ++e.checkedRoutes < e.members.size()) return false;
             e.proposedRear = null;
             e.checkedRoutes = 0;
-            var actual = new WithdrawalPolicy.Situation(health(leader), e.initialSize, losses, critical,
-                    true, breach, false, safe, false);
-            if (WithdrawalPolicy.decide(actual) != WithdrawalPolicy.Decision.WITHDRAW) {
+            var actual = review.recommend(enemy, safe);
+            traceForce(level, e, now, review, enemy, actual);
+            if (actual.decision() != Decision.WITHDRAW_TEAM) {
                 var earlier = e.command;
                 e.clearCommand();
                 TacticalTrace.commandClear(level, e, earlier, "unsafe_rear");
@@ -149,14 +191,14 @@ final class SquadTactics {
             var earlier = e.command;
             e.clearCommand();
             e.command = new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil);
-            traceOrder(level, e, earlier,
-                    breach ? "breach_or_specialist_loss" : critical >= WithdrawalPolicy.MIN_CRITICAL ? "critical_health" : "losses",
-                    losses, snapshot);
-            TacticalTrace.log(level, e, null, "RETREAT_TEAM", "rear", rear, "breach", breach, "lostSpecialist", e.lostSpecialist);
+            traceOrder(level, e, earlier, actual.reason(), losses, snapshot);
+            TacticalTrace.log(level, e, null, "RETREAT_TEAM", "rear", rear, "breach", review.breach(),
+                    "lostSpecialist", e.lostSpecialist, "reason", actual.reason());
             for (var m : e.members.values()) m.nextMove = now + m.slot;
             if (e.playerMode()) SquadManager.notifyParticipants(level, e, "敌方队长下令交替掩护后撤。");
             return false;
         }
+        traceForce(level, e, now, review, enemy, potential);
         e.proposedRear = null;
         e.checkedRoutes = 0;
         var earlier = e.command;
