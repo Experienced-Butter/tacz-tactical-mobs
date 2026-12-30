@@ -54,7 +54,10 @@ final class FireControl {
             return false;
         }
         boolean empty = state.loadedRounds() == 0;
-        if (empty || (safeWindow && state.loadedRounds() * 3 < state.capacity() && m.role != Role.MACHINE_GUNNER)) {
+        if (empty || (safeWindow && (long) state.loadedRounds() * 3 < state.capacity()
+                && (e.arena || m.role != Role.MACHINE_GUNNER))) {
+            // Both empty and tactical reloads, including the NO_AMMO and suppression paths.
+            if (e.arena && !e.phase.authorizeReload(level, e, m, p, now, empty)) return !empty && state.canFire();
             boolean started = empty ? TaczGunAdapter.requestReload(p) : TaczGunAdapter.requestTacticalReload(p);
             if (started) {
                 m.reloads++;
@@ -162,7 +165,7 @@ final class FireControl {
         return safety.contains(start) || safety.contains(end) || safety.clip(start, end).isPresent();
     }
 
-    private static boolean lane(ServerLevel level, Encounter e, Pillager p, Vec3 end) {
+    static boolean lane(ServerLevel level, Encounter e, Pillager p, Vec3 end) {
         var start = p.getEyePosition();
         if (!Perception.loadedBetween(level, start, end) || level.clip(new ClipContext(start, end,
                 ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) return false;
@@ -196,7 +199,7 @@ final class FireControl {
         if (!m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return Outcome.WAIT;
         int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
-        boolean suppress = suppressing(e, m, order);
+        boolean suppress = !e.phase.aimed(m.id) && suppressing(e, m, order);
         if (aimTicks < delay(e, m, advice, suppress)) return Outcome.WAIT;
         m.nextShot = now + 2;
         if (!service(level, e, m, p, now, false)) return Outcome.END;
@@ -233,7 +236,7 @@ final class FireControl {
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
         // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
-        if ((peek || e.environment.kind() != EnvironmentKind.OPEN)
+        if ((peek || e.phase.aimed(m.id) || e.environment.kind() != EnvironmentKind.OPEN)
                 && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
             return Outcome.WAIT;
         }
@@ -292,6 +295,7 @@ final class FireControl {
      */
     static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                    long now, OrderType order, Vec3 aimPoint, boolean walking) {
+        if (e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
         if (!m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
         m.nextShot = now + 2;

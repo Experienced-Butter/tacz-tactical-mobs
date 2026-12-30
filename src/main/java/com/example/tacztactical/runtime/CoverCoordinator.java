@@ -93,6 +93,11 @@ final class CoverCoordinator {
         return snapshotAt == now && target != null && target.equals(observedPrimary);
     }
 
+    Point observed(UUID target, long now, int maxAge) {
+        var report = reports.get(target);
+        return report != null && report.tick <= now && now - report.tick <= maxAge ? report.eye : null;
+    }
+
     /** Bounded primary-first selection view; the defensive snapshot above is never truncated. */
     List<Point> ordered(UUID target, long now) {
         refreshReports(target, null, -1, now);
@@ -234,6 +239,14 @@ final class CoverCoordinator {
 
     void replan() { nextPlan = 0; }
 
+    int[] segments(TerrainMap map) {
+        if (terrain != map) {
+            terrain = map;
+            segments = CoverField.segments(map);
+        }
+        return segments;
+    }
+
     static void release(ServerLevel level, Encounter e, Encounter.Member m, boolean exit, String reason) {
         if (!e.arena) return;
         var old = SquadManager.get(level).occupancy.release(m.id, exit);
@@ -251,7 +264,8 @@ final class CoverCoordinator {
     }
 
     void update(ServerLevel level, Encounter e, TerrainMap map, long now) {
-        if (!e.arena || map == null || e.target == null || e.withdrawing() || e.reactingToFirstContact(now)) return;
+        if (!e.arena || map == null || e.target == null || e.withdrawing() || e.reactingToFirstContact(now)
+                || !e.phase.localRecovery()) return;
         var rival = SquadManager.get(level).squads.get(e.rival);
         if (rival != null) reportsChanged |= reports.keySet().retainAll(rival.members.keySet());
         refreshReports(e.target, e.lastSeen, e.seenAt, now);
@@ -259,10 +273,6 @@ final class CoverCoordinator {
         if (now < e.holdUntil || !knows(e.target, now) || now < nextPlan && e.target.equals(focus)) return;
         nextPlan = now + 10;
         focus = e.target;
-        if (terrain != map) {
-            terrain = map;
-            segments = CoverField.segments(map);
-        }
         var primary = threats.getFirst();
         var captain = SquadManager.loaded(level, e, e.captain);
         var reserved = new HashSet<String>();
@@ -287,14 +297,9 @@ final class CoverCoordinator {
                     && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
             if (e.awaitingDirective(now, linked)) continue;
             var order = e.command != null && e.command.canStart(now, captain != null, linked) ? e.command.type() : OrderType.HOLD;
-            var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
-            boolean push = m.advancePermit && pushes(e, m.role, advice, linked, now);
-            var directive = m.advancePermit ? e.directiveFor(now, linked) : null;
-            Purpose use = purpose(m.role, order, range(feet, primary), push, e.environment, directive);
-            // A permit holder from the rifle line can cover-bound like a close element.
-            // Without a permit it is explicitly STATION: keep firing from its current cover.
-            if (m.advancePermit && directive != null && directive.advance() && use == Purpose.STATION) use = Purpose.ADVANCE;
-            if (use == null || use == Purpose.STATION && sweeping(e, m.role, directive)) continue;
+            // Recovery can expose from the current station, never travel to a different hide.
+            if (!PeekController.arrived(p.position(), feet) || !e.phase.canPeek(m.id)) continue;
+            Purpose use = Purpose.STATION;
             String id = m.id.toString();
             free.add(new Member(id, m.role, feet, use, m.role == Role.MACHINE_GUNNER && !m.noProne));
             orders.put(id, order);
@@ -306,7 +311,7 @@ final class CoverCoordinator {
         }
         if (free.isEmpty()) return;
         var field = new CoverField(level, map);
-        var candidates = field.candidates(threats, nearest, segments, reserved);
+        var candidates = field.candidates(threats, nearest, segments(map), reserved);
         var registry = SquadManager.get(level).occupancy;
         candidates.removeIf(c -> occupied.contains(c.hide()) || !registry.free(e.id, null, c.id(), c.hide(), now));
         // Never award a cover cell already occupied by the opposing squad: sharing a trunk
@@ -321,6 +326,7 @@ final class CoverCoordinator {
                     || CoverField.center(f).distanceToSqr(CoverField.center(c.hide())) < 16.0));
         }
         var plan = CoverTactics.plan(field, free, candidates, threats, (member, candidate) -> {
+            if (!member.feet().equals(candidate.hide())) return -1;
             var actor = e.members.get(UUID.fromString(member.id()));
             if (now < actor.avoidUntil && candidate.id().equals(actor.avoidCover)) return -1;
             double cost = travel(member, candidate.hide(), primary, costs.get(member.id())[field.index(candidate.hide())], e.environment);

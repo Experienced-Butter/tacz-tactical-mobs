@@ -276,10 +276,10 @@ final class SquadManager extends SavedData {
                     if (p != null && !CoverCoordinator.reserve(level, e, m, hide.id(), hide.hide(), now))
                         m.peek.cancel(level, e, m, p, now, "lease_lost", false);
                 }
-                if (e.conflict.update(level, e, arena.terrain(), now)) {
-                    e.advance.reset(e);
-                } else {
-                    e.advance.tick(level, e, now);
+                // No legacy mutual-quiet or role-based allocator alongside the phase owner.
+                e.advance.reset(e);
+                boolean emergency = e.conflict.update(level, e, arena.terrain(), now);
+                if (e.phase.update(level, e, arena.terrain(), now, emergency)) {
                     e.cover.update(level, e, arena.terrain(), now);
                 }
             }
@@ -313,7 +313,10 @@ final class SquadManager extends SavedData {
                         member.nextGuard = 0;
                     }
                     if (member.hazards.avoid(level, e, member, p, now)) {
-                        if (e.arena) e.conflict.interrupt(level, e, member, now);
+                        if (e.arena) {
+                            e.conflict.interrupt(level, e, member, now);
+                            e.phase.interrupt(level, e, member);
+                        }
                         member.coverAfter = now + 10;
                         if (member.peek != null) member.peek.cancel(level, e, member, p, now, "danger", true);
                         GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);

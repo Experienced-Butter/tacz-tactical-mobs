@@ -344,7 +344,7 @@ final class PeekController {
             else trace(level, e, m, "COVER_COMPROMISED", check.reason());
             avoid(m, now);
             cancel(level, e, m, p, now, check.reason().name(), false);
-            evacuate(level, e, m, p, now, field, enemies);
+            if (!e.phase.localRecovery()) evacuate(level, e, m, p, now, field, enemies);
             return true;
         }
         boolean relay = assignment.member().purpose() == Purpose.RELAY;
