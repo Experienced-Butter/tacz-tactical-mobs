@@ -32,6 +32,8 @@ final class CoverCoordinator {
     // Keep the primary's established contact horizon. A moving flank shouldn't veto a
     // position for four seconds without another sighting from any squad member.
     private static final int MEMORY = 80, FLANK_MEMORY = 48;
+    /** Twelve seconds without a confirmed hit is the bounded independent pressure fallback. */
+    static final long STALE_HIT_TICKS = 240;
     private static final BattleEnvironment OPEN = BattleEnvironment.of(EnvironmentKind.OPEN);
     private record Report(Point eye, long tick) {}
     private final Map<UUID, Report> reports = new HashMap<>();
@@ -137,7 +139,22 @@ final class CoverCoordinator {
     }
 
     static boolean pushes(Encounter e, Role role, TacticAdvisor.Advice advice, boolean linked) {
-        if (e.environment.kind() == EnvironmentKind.OPEN) return linked && e.profile.aggression() >= .75 && !advice.keepDistance();
+        return pushes(e, role, advice, linked, -1);
+    }
+
+    /**
+     * A linked commander still controls OPEN-ground aggression. An unlinked assault-profile
+     * ASSAULTER may break a prolonged no-hit cover loop only in an arena and only toward
+     * already observed contact; a fresh confirmed team hit withdraws the pressure fallback.
+     */
+    static boolean pushes(Encounter e, Role role, TacticAdvisor.Advice advice, boolean linked, long now) {
+        if (e.environment.kind() == EnvironmentKind.OPEN) {
+            if (linked && e.profile.aggression() >= .75 && !advice.keepDistance()) return true;
+            long quietSince = Math.max(e.lastHitAt, e.engagedSince);
+            if (now < 0 || linked || role != Role.ASSAULTER || !e.arena || e.profile.aggression() < .75
+                    || advice.keepDistance() || quietSince < 0 || now < quietSince) return false;
+            return now - quietSince >= STALE_HIT_TICKS;
+        }
         return EnvironmentTactics.shouldPush(role, e.environment, e.profile)
                 && (!advice.keepDistance() || EnvironmentTactics.acceptsCloseEnemy(role, e.environment));
     }
@@ -253,7 +270,7 @@ final class CoverCoordinator {
             if (e.awaitingDirective(now, linked)) continue;
             var order = e.command != null && e.command.canStart(now, captain != null, linked) ? e.command.type() : OrderType.HOLD;
             var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
-            boolean push = pushes(e, m.role, advice, linked);
+            boolean push = pushes(e, m.role, advice, linked, now);
             var directive = e.directiveFor(now, linked);
             Purpose use = purpose(m.role, order, range(feet, primary), push, e.environment, directive);
             if (use == null || use == Purpose.STATION && sweeping(e, m.role, directive)) continue;

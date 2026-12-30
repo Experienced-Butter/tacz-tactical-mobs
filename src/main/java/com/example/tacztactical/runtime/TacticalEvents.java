@@ -245,10 +245,17 @@ public final class TacticalEvents {
         if (!(event.getEntity() instanceof Pillager) && !(event.getEntity() instanceof ServerPlayer)) return;
         Entity attacker = attacker(event.getSource());
         Encounter shooter = owner(level, attacker);
+        SquadManager manager = SquadManager.get(level);
         if (event.getEntity() instanceof ServerPlayer player) {
+            // Stamp evidence survives a shooter dying in flight; direct hits use the owner.
+            Entity direct = event.getSource().getDirectEntity();
+            UUID arenaSquad = direct instanceof Projectile bullet && bullet.getPersistentData().getBoolean(ARENA)
+                    && bullet.getPersistentData().hasUUID(FIRED_SQUAD) ? bullet.getPersistentData().getUUID(FIRED_SQUAD)
+                    : shooter != null && shooter.arena ? shooter.id : null;
+            manager.arena.playerUnderFire(level, player, arenaSquad);
             if (shooter != null && shooter.playerMode() && attacker instanceof Pillager p && opponent(p, player)) {
                 creditDamage(shooter, null, player.getUUID(), event.getNewDamage());
-                if (shooter.participants.add(player.getUUID())) SquadManager.get(level).setDirty();
+                if (shooter.participants.add(player.getUUID())) manager.setDirty();
             }
             return;
         }
@@ -256,9 +263,13 @@ public final class TacticalEvents {
         Encounter e = owner(level, p);
         if (e == null) return;
         traceDamage(level, e, p, event.getSource(), "DAMAGE", event.getNewDamage());
-        SquadManager manager = SquadManager.get(level);
-        long now = level.getGameTime();
         Entity direct = event.getSource().getDirectEntity();
+        if (e.arena) {
+            if (attacker instanceof ServerPlayer player) manager.arena.playerHitSquad(level, player, e.id);
+            else if (direct instanceof PrimedTnt tnt && tnt.getOwner() instanceof ServerPlayer player)
+                manager.arena.playerHitSquad(level, player, e.id);
+        }
+        long now = level.getGameTime();
         long firedAt = direct instanceof Projectile && direct.getPersistentData().contains(FIRED_AT, Tag.TAG_LONG)
                 ? direct.getPersistentData().getLong(FIRED_AT) : now;
         var gun = direct instanceof EntityKineticBullet bullet ? bullet.getGunId() : null;

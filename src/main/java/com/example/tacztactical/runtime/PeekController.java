@@ -322,7 +322,7 @@ final class PeekController {
             cancel(level, e, m, p, now, "hide_exposed", false);
             return true;
         }
-        boolean push = CoverCoordinator.pushes(e, m.role, advice, linked);
+        boolean push = CoverCoordinator.pushes(e, m.role, advice, linked, now);
         boolean change = orderConflict(e, order, push, now, linked);
         if (state == null) {
             String failure = approachFailure(now, known, change);

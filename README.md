@@ -2,14 +2,14 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：相对战力撤离、自然生成地形流派倍率、寻路/态势持续优化与新十场 7v7 实机见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)**；大组保留机枪手/TaCZ枪重见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md)，密林近距编制/战略见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：竞技场怪物队10分钟上限、玩家参战免计时及残局恢复尝试见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md)**；相对战力撤离、自然生成地形流派倍率、寻路/态势持续优化与前一轮7v7见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)，大组保留机枪手/TaCZ枪重见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md)。
 
 ## 当前状态
 
 | 项目 | 结果 |
 |---|---|
-| 构建 | 主代理无并发执行 `gradlew.bat test build --rerun-tasks --offline --console=plain` exit 0，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（**425,310 字节**，SHA-256 `A0186445985F82C00C980CA57F47C3F37A77E4257B99485757F3FA414A26FE9C`，220 条目，无第三方或测试类） |
-| 自动化测试 | **52 个测试套件，420 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；本轮新增 8 套件 46 项：相对战力/运行时撤令15、地形流派纯抽样12、寻路算法与隔离5、态势侧翼/回放/受击/运行时14；旧374项全部保持 |
+| 构建 | `gradlew.bat test build --rerun-tasks --offline --console=plain` exit 0，7个任务全部重跑，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（**427,101 字节**，SHA-256 `8A3F64460772A6075DAE07FC5E01AD1C4F3317D82F00CC2C6BA0B4E363E88BFC`） |
+| 自动化测试 | **55 个测试套件，427 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；本轮新增10分钟截止/玩家免计时3、失联再接触2、有限施压回退2，旧420项全部保持 |
 | 专用服务器实机加载 | 成功，日志列出 `tacztactical` 与 `tacz`，`Done (...)` 正常，无模组运行时错误 |
 | RCON 实机命令 | `squad spawn`（含 doctrine）/ `bounty spawn` / `debug state` / `clear` / `list` / `arena start/status/result/stop` 均验证成功 |
 | 存档恢复 | 生成 5 人小队 → 正常停服 → 重启 → 遭遇、成员、角色、枪械与弹量全部恢复 |
@@ -23,6 +23,8 @@ Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方
 | **自然生成地形流派（本轮）** | 只对自然新小队按站位与八向真实碰撞射线分类，配置原权重再乘地形倍率。默认纯抽样：CLOSE 突击47.99%>步兵41.35%；OPEN 警戒33.12%/火力31.22%>步兵29.69%；BROKEN均衡偏步兵47.92%。不强制单一流派、不改手动指定；UNKNOWN回原权重。12项分类/概率/边界测试；**尚未真实自然刷怪实测**。详见 [docs/TERRAIN_DOCTRINE_AFFINITY.md](docs/TERRAIN_DOCTRINE_AFFINITY.md) |
 | **寻路算法持续优化** | 有界线程隔离数组+代号标记、索引二叉堆、水陆连通/精确partial终止、正轴/45°合法干路预检，均可独立回归。离线中位数：7v7回放9.82→1.35 μs（−86.3%，约70.9KB→427B/次），5v5 −88.8%，长程森林−40.5%，窄门−52.4%，涉水−59.0%，断路partial−88.0%且展开36,792→8,219。与基线路径摘要/结果一致；是纯路由数据，不等于TPS或实机STUCK下降（新十场有1次原版拒绝后恢复）。详见 [docs/PATH_OPTIMIZATION_LOG.md](docs/PATH_OPTIMIZATION_LOG.md) |
 | **战场态势持续优化** | 侧翼扫描按受击优先与队友错峰，混合14人基准全检出13→8次任务；BeliefField跨帧回放偏差552/600格→0/600、最大误差0.258822→0；CoverCoordinator威胁列表新建600→192次（−68%），真实81/49tick窗口不延长。受击方位折中在慢漂MAE11.2444°→9.1416°、反向13.859°仍略差于中心11.2444°，只作12格搜索提示不授权开火。均为离线/合成指标。详见 [docs/SITUATION_OPTIMIZATION_LOG.md](docs/SITUATION_OPTIMIZATION_LOG.md) |
+| **10分钟上限与玩家免计时（本轮）** | `arenaMaxMatchTicks`默认**12000 tick=10分钟**，纯怪物竞技场到点按剩余总生命；玩家对场上成员造成正伤害或场内弹丸伤到玩家后，该场锁存免计时直到正常全灭/撤离。`ARENA_PLAYER_ENGAGED deadline=none`及结果`playerInvolved=true maxTicks=none`可核对。临时200 tick对照：纯怪物恰200结束；玩家提前打中蓝Rifleman后跑到589 tick由撤离结束。旧已保存配置需把值改为12000。详见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md) |
+| **残局恢复尝试（本轮，部分缓解）** | 目标失联>80 tick无新观察/命中时，无掩体任务的成员主动再接触；仅这样做时湖岸2v3仍耗到手动停止。再增加窄范围回退：仅OPEN竞技场、未连线突击手、assault倾向≥.75、连续≥240 tick无确认命中且无近距离威胁保持建议，才从固定掩体改为向已观察接触点RELAY推进，新命中重置。最终同配对湖岸1414 tick全灭（旧2400上限），密林对照650 tick，0次STUCK；仍存在最高249次PEEK_CANCEL/167次COVER_COMPROMISED，不能宣称残局已根治。详见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md) |
 | 自有持枪动作层 | `GunnerAnimation` 时间线、S2C 快照、客户端渲染器和 SERVER `GunFirePostEvent` 逐发后坐已编译注册并在真实客户端加载；测试 16 项相关通过。密林实机截图不足以逐帧验收站/卧探出与后坐的关节外观，仍需近景录屏。未引入 YesSteveModel/Baritone 代码或依赖 |
 | 仍需真人主观验收 | 客户端画面/模型已在本轮获得截图证据，但真人玩家亲自参战的手感、公平性、第一人称反馈与长期平衡仍未经真人试玩验收 |
 
@@ -98,7 +100,7 @@ gradlew.bat runClient --offline --console=plain
 | `doctrineAssaultWeight` | `2.0` | 突击流派权重 |
 | `doctrineFireSupportWeight` | `2.0` | 火力支援流派权重 |
 | `doctrineOverwatchWeight` | `1.5` | 远距警戒流派权重 |
-| `arenaMaxMatchTicks` | `2400` | 竞技场战斗超时（不含倒计时）；到点按剩余生命总量判胜/平 |
+| `arenaMaxMatchTicks` | `12000` | 竞技场纯怪物战斗时限（不含倒计时，12000 tick=10分钟）；到点按剩余生命判胜/平。本场有玩家实际参战则锁存免计时。旧世界若保存2400需手动改为12000 |
 | `arenaCountdownTicks` | `30` | 竞技场生成后双方冻结的倒计时，期间不受伤/不开火 |
 | `enableTacticalTrace` | `true` | 把关键行为事件追加到世界目录 `tacztactical/tactical-trace.log`（UTF-8 key=value，每行含 tick/day/time/event/squad/doctrine/成员等） |
 
@@ -170,7 +172,7 @@ gradlew.bat runClient --offline --console=plain
 
 - `/tacztactical arena start ...` 生成红蓝两支 `arena=true`、互相 `rival`、`targetKind=SQUAD` 的队伍，各自持有不同 faction；默认沿 X 或 Z 轴在命令中心 ±18/16/20 格搜寻成对安全对射位（横向 ±12），需要约 45×30 的已加载、entity-ticking、无阻挡地表；倒计时内双方冻结且伤害门控关闭，倒计时后互相锁定进入 ENGAGED，使用真实 TaCZ 开火/换弹/伤害。若场地不足会回滚且不残留实体。
 - 比赛不占普通 `maxActiveGunners` 预算；成员不写普通 SavedData、不发玩家通知/物资、不掉落物品/经验，弹丸在结束时清理；活动只保留于当前服务器进程（不跨重启恢复）。
-- 每 tick 汇总双方存活与总生命，调用 `core.arena.ArenaRules`：一方全灭/撤退则另一方胜，双方同时失去或生命相等则平；达到 `arenaMaxMatchTicks` 按剩余生命总量高者胜、`<=1e-6` 差判平。结算写一行结构化日志并由 `/arena result` 返回，例如：
+- 每 tick 汇总双方存活与总生命，调用 `core.arena.ArenaRules`：一方全灭/撤退则另一方胜，双方同时失去或生命相等则平；纯怪物局达到 `arenaMaxMatchTicks`（默认12000）按剩余生命总量高者胜、`<=1e-6` 差判平。玩家造成/承受正的战斗伤害时，本场锁存免计时；玩家离开不恢复时钟，下一场重新开始。结算写结构化日志并由 `/arena result` 返回；有玩家参战时追加 `playerInvolved=true maxTicks=none`，例如：
 
 ```text
 ARENA_RESULT redDoctrine=line_infantry blueDoctrine=assault winner=BLUE_WIN ticks=156 redAlive=0 blueAlive=2 redHealth=0.00 blueHealth=6.00 redShots=59 blueShots=22 redHits=16 blueHits=12 redReloads=0 blueReloads=0 redWithdrawn=false blueWithdrawn=false redId=9ff70f blueId=e0e9dd
@@ -189,7 +191,7 @@ ARENA_RESULT redDoctrine=line_infantry blueDoctrine=assault winner=BLUE_WIN tick
 - **密林策略已适配但样本仍小**：`CLOSE` 密林改用 CAPTAIN + 近距多数编制与压制↔机动交替后，两场分别 381/556 tick 分胜负，较旧版 2400 tick 上限拉锯显著改善；但只有两场 CLOSE、一场 OPEN、一场 7v7，不能据此断言平衡胜率。5 人 CLOSE 仍会移除无可靠射界 MG 以容纳第 3 名 CQB；6/7 人则保留 MG。BROKEN 均衡地形、更大规模/多队、夜景/洞穴/雨天、玩家带队与真人参战仍未实机验证。`PEEK_FIRE` 次数不再是目标；密林该计数为0但近距枪真实大量命中，胜因来自编制、距离、压制与机动授权。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)。
 - **大组重量规则是启发式且枪型覆盖有限**：6/7 人保留 MG、5 人按旧制；默认 `MACHINE_GUNNER` 仍固定 M249，尚未给 RPK/其他轻机枪独立装备池或角色。TaCZ 自身已按实际重量降低移速并按 `aim_time`/附件控制开镜；本模组只额外追加 0–5 tick 的稳定等待和重 MG 冲刺限制，没有修改 TaCZ 弹道/后坐/伤害，也不重算玩家开镜。10场 7v7 样本中 MG 在6场开火但 OPEN 两场与两场 CLOSE 镜像为0，发挥不稳定；仍需固定种子、不同枪包附件与真人手感验证，不应把“保留”理解成每场最多火力。
 - **新撤离规则仍需更多样本与标定**：旧十场6/10由撤离决定的问题已针对性改掉；新十场仅1次真正撤队且下令时2人满血对5人（2.50倍），5次达阈值但无安全路线改为固守。`all_disabled` 仍只有纯规则用例，无实机合格样本；敌方是可见人数/真实战果估算，不读隐藏血量，2.0与30%也不是经真人平衡确定的最终值。不能把10场结果当作统计胜率。详见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)。
-- **湖岸残局仍有2400 tick超时**：新第10场3v4到上限，仍有交火但后期低伤亡循环；该场 `TERRAIN_REPLAN=589`、`BLOCKED=101`（95为原版拒绝）、`RECOVER=68`、`COVER_COMPROMISED=321`、`STUCK=0`。寻路纯函数提速不能证明TPS/实际停滞已解决；后续优先查 `vanilla_rejected→goal_changed` 抖动、无指挥残局及静态合法但原版碰撞拒绝的路线。详见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)。
+- **竞技场时限已改10分钟，残局只部分缓解**：上轮OPEN第10场2400 tick的3v4低伤亡循环是起点；延长至12000并增加失联再接触与独立突击手无命中240 tick回退后，同配对最终场1414 tick全灭、密林对照650 tick全灭且均0次STUCK。但1414 tick场仍有249次PEEK_CANCEL、167次COVER_COMPROMISED、34次TERRAIN_BLOCKED，掩体暴露重分配和原版路径拒绝仍偏高；两个最终默认样本都早于十分钟结束，默认12000 tick真正由计时判胜未实等，只用临时200 tick对照验证了运行时截止。玩家免计时实机验证了玩家打中怪物方向（服务器damage事件），反向场内核弹丸伤玩家、玩家TNT与TaCZ实际手感仍无单独真人样本。旧已保存配置保留原值，需手动将 `arenaMaxMatchTicks` 改为12000。详见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md)。
 - **水/危险/导航仍有余量**：新十场仅1次 `TERRAIN_STUCK`（密林MG，随后恢复），第10场实际 `TERRAIN_WADE=1`，浸水/陡岸/实体拥堵仍缺宽泛样本。寻路降耗只代表纯路由函数基准（森林回放为微秒级），不替代整局TPS、内存或原版寻路成本实测。
 - **隐蔽/软掩体仍不完整**：`BeliefField` 已叠加真实地形权重、对水降权并对危险/陡边阻断，运行时侦察方向会用；草丛/树叶对玩家识别/瞄准的隐蔽惩罚仍只按现有轻量实现，未完整做成可玩隐蔽系统。专用 HUD/全图动态势场仍未做。
 - **数值为起调值**：默认 2/3/4/5 名、精度误差、探测距离、射速/换弹节奏、后撤阈值、物资内容均需真人试玩调校。

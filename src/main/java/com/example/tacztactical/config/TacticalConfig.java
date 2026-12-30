@@ -1,6 +1,7 @@
 package com.example.tacztactical.config;
 
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
+import com.example.tacztactical.core.arena.ArenaRules;
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 import java.util.Map;
@@ -45,8 +46,9 @@ public final class TacticalConfig {
         DOCTRINE_ASSAULT_WEIGHT = builder.defineInRange("doctrineAssaultWeight", 2.0, 0.0, 100.0);
         DOCTRINE_FIRE_SUPPORT_WEIGHT = builder.defineInRange("doctrineFireSupportWeight", 2.0, 0.0, 100.0);
         DOCTRINE_OVERWATCH_WEIGHT = builder.defineInRange("doctrineOverwatchWeight", 1.5, 0.0, 100.0);
-        ARENA_MAX_MATCH_TICKS = builder.comment("Fighting time, excluding the start countdown.")
-                .defineInRange("arenaMaxMatchTicks", 2400, 100, 72_000);
+        ARENA_MAX_MATCH_TICKS = builder.comment("Monster-only fighting limit, excluding the countdown (12000 ticks = 10 minutes at 20 TPS).",
+                        "Any positive-combat-damage exchange with a player disables this deadline for that match; elimination/withdrawal still apply.")
+                .defineInRange("arenaMaxMatchTicks", ArenaRules.DEFAULT_MONSTER_LIMIT_TICKS, 100, 72_000);
         ARENA_COUNTDOWN_TICKS = builder.defineInRange("arenaCountdownTicks", 30, 1, 1200);
         SPEC = builder.build();
     }

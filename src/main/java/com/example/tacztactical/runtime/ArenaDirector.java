@@ -14,6 +14,7 @@ import com.mojang.logging.LogUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.server.level.TicketType;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.entity.monster.Pillager;
@@ -45,11 +46,13 @@ final class ArenaDirector {
     private record Strength(int alive, double health) {}
     private Match match;
     private boolean fighting;
+    private final Set<UUID> playerCombatants = new HashSet<>();
     private String lastResult;
     final Set<UUID> projectiles = new HashSet<>();
 
     boolean active() { return match != null; }
     boolean fighting() { return fighting; }
+    boolean playerInvolved() { return !playerCombatants.isEmpty(); }
     String lastResult() { return lastResult; }
     TerrainMap terrain() { return match == null ? null : match.terrain; }
     BattleEnvironment environment() { return match == null ? null : match.environment; }
@@ -195,6 +198,31 @@ final class ArenaDirector {
         evaluate(level, manager, now);
     }
 
+    /**
+     * Latch only on positive combat damage exchanged with a roster during the fight.
+     * Creative/spectator presence alone is not participation; active creative attacks still count.
+     * No player name or UUID is written to the trace, and leaving the area does not restart the clock.
+     */
+    private void notePlayer(ServerLevel level, ServerPlayer player, UUID squadId, String evidence) {
+        if (!fighting || match == null || player == null || player.level() != level || !player.isAlive()
+                || player.isRemoved() || player.isSpectator() || squadId == null
+                || !(squadId.equals(match.red.id) || squadId.equals(match.blue.id))) return;
+        if (!playerCombatants.add(player.getUUID())) return;
+        TacticalTrace.log(level, null, null, "ARENA_PLAYER_ENGAGED", "players", playerCombatants.size(),
+                "deadline", "none", "evidence", evidence);
+        LOGGER.info("Arena player involvement recorded ({} unique); match deadline disabled.", playerCombatants.size());
+    }
+
+    /** A connected player dealt positive, directly attributed damage (including their primed TNT). */
+    void playerHitSquad(ServerLevel level, ServerPlayer player, UUID squadId) {
+        notePlayer(level, player, squadId, "player_damage");
+    }
+
+    /** A match combatant, or its stamped projectile after death, dealt positive damage to a player. */
+    void playerUnderFire(ServerLevel level, ServerPlayer player, UUID squadId) {
+        notePlayer(level, player, squadId, "squad_damage");
+    }
+
     void finishWithdrawal(ServerLevel level, SquadManager manager, long now) {
         // Both brains must have run before either squad's successful retreat can decide the match.
         if (fighting && (out(match.red) || out(match.blue))) evaluate(level, manager, now);
@@ -222,7 +250,8 @@ final class ArenaDirector {
         var red = strength(level, match.red);
         var blue = strength(level, match.blue);
         return new ArenaRules.Snapshot(red.alive, red.health, blue.alive, blue.health,
-                out(match.red), out(match.blue), Math.max(0, now - match.start), TacticalConfig.ARENA_MAX_MATCH_TICKS.get());
+                out(match.red), out(match.blue), Math.max(0, now - match.start), TacticalConfig.ARENA_MAX_MATCH_TICKS.get(),
+                playerInvolved());
     }
 
     private void evaluate(ServerLevel level, SquadManager manager, long now) {
@@ -244,12 +273,13 @@ final class ArenaDirector {
     }
 
     static String report(Encounter red, Encounter blue, ArenaRules.Snapshot s, ArenaOutcome outcome) {
-        return String.format(Locale.ROOT, "redDoctrine=%s blueDoctrine=%s winner=%s ticks=%d redAlive=%d blueAlive=%d "
+        String report = String.format(Locale.ROOT, "redDoctrine=%s blueDoctrine=%s winner=%s ticks=%d redAlive=%d blueAlive=%d "
                         + "redHealth=%.2f blueHealth=%.2f redShots=%d blueShots=%d redHits=%d blueHits=%d "
                         + "redReloads=%d blueReloads=%d redWithdrawn=%s blueWithdrawn=%s redId=%s blueId=%s",
                 red.doctrine.id(), blue.doctrine.id(), outcome, s.elapsedTicks(), s.redAlive(), s.blueAlive(),
                 s.redHealth(), s.blueHealth(), red.shots(), blue.shots(), red.confirmedHits, blue.confirmedHits,
                 red.reloads(), blue.reloads(), red.withdrawn, blue.withdrawn, red.code(), blue.code());
+        return s.playerParticipating() ? report + " playerInvolved=true maxTicks=none" : report;
     }
 
     boolean stop(ServerLevel level, SquadManager manager) {
@@ -259,6 +289,7 @@ final class ArenaDirector {
                 "fighting", fighting, "projectiles", projectiles.size());
         match = null;
         fighting = false;
+        playerCombatants.clear();
         try {
             retireBoth(level, manager, old.red, old.blue);
             for (UUID id : Set.copyOf(projectiles)) {

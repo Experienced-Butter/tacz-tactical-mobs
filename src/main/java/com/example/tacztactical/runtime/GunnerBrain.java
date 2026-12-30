@@ -21,6 +21,8 @@ import net.minecraft.world.phys.Vec3;
 
 /** Local decisions use only a sampled sight point or a remembered clue, never the target entity. */
 final class GunnerBrain {
+    /** Four seconds without a fresh team sighting or confirmed hit makes the old locus a lead, not a target. */
+    static final long STALE_CONTACT_TICKS = 80;
     private GunnerBrain() {}
 
     static void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int index) {
@@ -30,7 +32,7 @@ final class GunnerBrain {
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
         boolean sighted = m.sight != null && now - m.sightAt <= 10;
         if (e.target == null && m.peek != null) m.peek.cancel(level, e, m, p, now, "no_target", false);
-        if (needsSearch(e, m, sighted) && SquadManager.get(level).arena.fighting()) {
+        if (needsSearch(e, m, sighted, now) && SquadManager.get(level).arena.fighting()) {
             search(level, e, m, p, now);
             return;
         }
@@ -90,6 +92,20 @@ final class GunnerBrain {
     /** A roster replacement has an ID but no coordinates. Let any outstanding peek retire first. */
     static boolean needsSearch(Encounter e, Encounter.Member m, boolean sighted) {
         return e.arena && m.peek == null && (e.target == null || !sighted && e.lastSeen == null && e.clue == null);
+    }
+
+    /**
+     * Runtime re-contact gate. A retained lastSeen/clue must not permanently pin a team to a cold spot.
+     * Only freshness of real team observations or confirmed hits counts; no hidden enemy state is read.
+     * While a cover sortie is active its controller decides when to release; the other members fan out.
+     */
+    static boolean needsSearch(Encounter e, Encounter.Member m, boolean sighted, long now) {
+        if (e.arena && m.peek == null && e.target != null && !sighted) {
+            // seenAt also covers a hidden-hit sector while lastSeen is null; it is never invented by search.
+            long fresh = Math.max(e.lastVisualAt, Math.max(e.lastHitAt, e.seenAt));
+            if (fresh >= 0 && fresh <= now && now - fresh > STALE_CONTACT_TICKS) return true;
+        }
+        return needsSearch(e, m, sighted);
     }
 
     /** Sweep from both deployments through midfield and across the opposite half, then change lanes. */
@@ -235,7 +251,7 @@ final class GunnerBrain {
             stop(m, p);
             return;
         }
-        boolean push = bound || CoverCoordinator.pushes(e, m.role, advice, linked);
+        boolean push = bound || CoverCoordinator.pushes(e, m.role, advice, linked, now);
         if (!sighted) {
             if (!open && push && e.arena) {
                 var map = SquadManager.get(level).arena.terrain();
