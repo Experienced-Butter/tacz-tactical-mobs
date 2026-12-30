@@ -2,14 +2,14 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：竞技场怪物队10分钟上限、玩家参战免计时及残局恢复尝试见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md)**；相对战力撤离、自然生成地形流派倍率、寻路/态势持续优化与前一轮7v7见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)，大组保留机枪手/TaCZ枪重见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md)。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：创造观察者分队轮廓/战术路径线、按玩家基准校准并再收一档的AI步速、0.2秒跑步转头、6格内退出掩体循环与可见目标火力优先，见 [docs/OBSERVER_OVERLAY_AND_PACE.md](docs/OBSERVER_OVERLAY_AND_PACE.md)**；竞技场10分钟/玩家免计时见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md)，相对战力撤离与自然流派见 [docs/FORCE_AND_OPTIMIZATION_LIVE.md](docs/FORCE_AND_OPTIMIZATION_LIVE.md)。
 
 ## 当前状态
 
 | 项目 | 结果 |
 |---|---|
-| 构建 | `gradlew.bat test build --rerun-tasks --offline --console=plain` exit 0，7个任务全部重跑，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（**427,101 字节**，SHA-256 `8A3F64460772A6075DAE07FC5E01AD1C4F3317D82F00CC2C6BA0B4E363E88BFC`） |
-| 自动化测试 | **55 个测试套件，427 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；本轮新增10分钟截止/玩家免计时3、失联再接触2、有限施压回退2，旧420项全部保持 |
+| 构建 | `gradlew.bat test build --rerun-tasks --offline --console=plain` exit 0，7个任务全部重跑，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（**456,228 字节**，SHA-256 `2E85CA5BC836AB06A8AC0B7298B385DDA92AB0DF58C609F6A6E9689385035FDA`） |
+| 自动化测试 | **60 个测试套件，436 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；本轮新增步速标定2、转头规则2、观察者快照线码2、6格退出循环1、直接火力优先2；上一轮427项全部保持 |
 | 专用服务器实机加载 | 成功，日志列出 `tacztactical` 与 `tacz`，`Done (...)` 正常，无模组运行时错误 |
 | RCON 实机命令 | `squad spawn`（含 doctrine）/ `bounty spawn` / `debug state` / `clear` / `list` / `arena start/status/result/stop` 均验证成功 |
 | 存档恢复 | 生成 5 人小队 → 正常停服 → 重启 → 遭遇、成员、角色、枪械与弹量全部恢复 |
@@ -25,6 +25,8 @@ Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方
 | **战场态势持续优化** | 侧翼扫描按受击优先与队友错峰，混合14人基准全检出13→8次任务；BeliefField跨帧回放偏差552/600格→0/600、最大误差0.258822→0；CoverCoordinator威胁列表新建600→192次（−68%），真实81/49tick窗口不延长。受击方位折中在慢漂MAE11.2444°→9.1416°、反向13.859°仍略差于中心11.2444°，只作12格搜索提示不授权开火。均为离线/合成指标。详见 [docs/SITUATION_OPTIMIZATION_LOG.md](docs/SITUATION_OPTIMIZATION_LOG.md) |
 | **10分钟上限与玩家免计时（本轮）** | `arenaMaxMatchTicks`默认**12000 tick=10分钟**，纯怪物竞技场到点按剩余总生命；玩家对场上成员造成正伤害或场内弹丸伤到玩家后，该场锁存免计时直到正常全灭/撤离。`ARENA_PLAYER_ENGAGED deadline=none`及结果`playerInvolved=true maxTicks=none`可核对。临时200 tick对照：纯怪物恰200结束；玩家提前打中蓝Rifleman后跑到589 tick由撤离结束。旧已保存配置需把值改为12000。详见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md) |
 | **残局恢复尝试（本轮，部分缓解）** | 目标失联>80 tick无新观察/命中时，无掩体任务的成员主动再接触；仅这样做时湖岸2v3仍耗到手动停止。再增加窄范围回退：仅OPEN竞技场、未连线突击手、assault倾向≥.75、连续≥240 tick无确认命中且无近距离威胁保持建议，才从固定掩体改为向已观察接触点RELAY推进，新命中重置。最终同配对湖岸1414 tick全灭（旧2400上限），密林对照650 tick，0次STUCK；仍存在最高249次PEEK_CANCEL/167次COVER_COMPROMISED，不能宣称残局已根治。详见 [docs/ARENA_DURATION_AND_RECOVERY.md](docs/ARENA_DURATION_AND_RECOVERY.md) |
+| **创造观察者轮廓与路径线（本轮）** | 仅创造模式非旁观本地客户端：原版Glowing后处理+客户端临时队伍色，arena红`#FF5555`/蓝`#5555FF`，其他队伍分配不同色；离开创造恢复原发光/队伍。每2 tick向创造观察者发存活可加载成员及剩余战术路径（arena实际TerrainWalker路线，普通队vanilla fallback）；世界空间无深度测试线宽3.5队伍色折线+白色终点，停步/取消路线即消失。真实1920×1080截图见[总览](docs/observer-overlay-lake-overview.png)、[近景](docs/observer-overlay-close.png)、[开火优先帧](docs/observer-overlay-fire-priority.png)；有界面/协议截图证据，无自动视觉断言。详见 [docs/OBSERVER_OVERLAY_AND_PACE.md](docs/OBSERVER_OVERLAY_AND_PACE.md) |
+| **步速、转头与可见目标优先（本轮）** | 按原版玩家地面公式标定后，用户反馈仍偏快，再取玩家同档步速的90%：最终无枪重属性0.30、步行倍率1.0/RUN倍率√1.3；实测有效属性轻突击枪0.30、常规枪0.28、重MG0.26，对应理论稳态约为玩家同档90%/78.4%/67.6%。进入RUN及≥60°急转先4 tick(0.2s)WALK windup，实测tick666885→666889转正，消除sprint属性叠乘。6格内已知主威胁退出探头循环(实机28次)；随后新增可见目标直接火力优先：成员自己真实目击、距离在角色射程内且非危重时取消掩体/RUN停步开枪。最终178 tick场FIRE105/DEATH10，首次接触671917→首发671928(11 tick)，12名获优先级成员全部在7–15 tick内开实弹；前一版本同配对840 tick/FIRE58/DEATH11，非固定种子不作稳定统计。局部清叶2,517方块只改run/world验收区。详见 [docs/OBSERVER_OVERLAY_AND_PACE.md](docs/OBSERVER_OVERLAY_AND_PACE.md) |
 | 自有持枪动作层 | `GunnerAnimation` 时间线、S2C 快照、客户端渲染器和 SERVER `GunFirePostEvent` 逐发后坐已编译注册并在真实客户端加载；测试 16 项相关通过。密林实机截图不足以逐帧验收站/卧探出与后坐的关节外观，仍需近景录屏。未引入 YesSteveModel/Baritone 代码或依赖 |
 | 仍需真人主观验收 | 客户端画面/模型已在本轮获得截图证据，但真人玩家亲自参战的手感、公平性、第一人称反馈与长期平衡仍未经真人试玩验收 |
 

@@ -53,6 +53,8 @@ final class ArenaDirector {
     boolean active() { return match != null; }
     boolean fighting() { return fighting; }
     boolean playerInvolved() { return !playerCombatants.isEmpty(); }
+    UUID redSquad() { return match == null ? null : match.red.id; }
+    UUID blueSquad() { return match == null ? null : match.blue.id; }
     String lastResult() { return lastResult; }
     TerrainMap terrain() { return match == null ? null : match.terrain; }
     BattleEnvironment environment() { return match == null ? null : match.environment; }

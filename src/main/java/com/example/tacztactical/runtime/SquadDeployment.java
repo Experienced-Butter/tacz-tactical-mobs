@@ -2,6 +2,7 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.SquadPlanner;
+import com.example.tacztactical.core.PlayerPace;
 import com.example.tacztactical.core.doctrine.DoctrinePlanner;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
@@ -13,6 +14,7 @@ import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.EquipmentSlot;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -113,6 +115,8 @@ final class SquadDeployment {
         mob.setCanPickUpLoot(false);
         mob.setPersistenceRequired();
         mob.setSprinting(false);
+        var speed = mob.getAttribute(Attributes.MOVEMENT_SPEED);
+        if (speed != null) speed.setBaseValue(PlayerPace.MOB_BASE_SPEED);
     }
 
     static boolean clearLane(ServerLevel level, Vec3 a, Vec3 b) {

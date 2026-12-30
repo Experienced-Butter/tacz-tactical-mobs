@@ -1,8 +1,8 @@
 package com.example.tacztactical.core;
 
-/** Relative navigation speeds, not blocks per tick. Standing is WALK with zero velocity. */
+/** Navigation speed modes calibrated by {@link PlayerPace}; standing is WALK with zero velocity. */
 public enum MovementState {
-    WALK(0.75, true), RUN(1.25, false);
+    WALK(PlayerPace.WALK_MULTIPLIER, true), RUN(PlayerPace.RUN_MULTIPLIER, false);
 
     private final double speedMultiplier;
     private final boolean canShoot;

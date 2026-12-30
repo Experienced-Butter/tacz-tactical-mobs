@@ -2,7 +2,9 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.PlayerPace;
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.RunTurnPolicy;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
@@ -13,8 +15,10 @@ import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.BlockPos;
+import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
@@ -23,11 +27,13 @@ import net.minecraft.world.phys.Vec3;
 final class GunnerBrain {
     /** Four seconds without a fresh team sighting or confirmed hit makes the old locus a lead, not a target. */
     static final long STALE_CONTACT_TICKS = 80;
+    private static final ResourceLocation VANILLA_SPRINT_MODIFIER = ResourceLocation.withDefaultNamespace("sprinting");
     private GunnerBrain() {}
 
     static void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int index) {
         // Restored members have no transient loadout yet. Sample before their first movement or aim.
         if (m.weapon == null) TaczGunAdapter.snapshot(p).ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
+        maintainRunGait(level, e, m, p, now);
         m.terrain.tick(level, e, m, p, now, m.peek == null && now < m.nextMove);
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
         boolean sighted = m.sight != null && now - m.sightAt <= 10;
@@ -55,12 +61,29 @@ final class GunnerBrain {
         OrderType order = e.command != null && e.command.canStart(now, captain != null, linked)
                 ? e.command.type() : OrderType.HOLD;
         var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
-        if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
+        // A real sighting inside the weapon's engagement envelope outranks choreography.
+        // Stop, expose the gun and take the shot; no RUN state or cover sortie may veto it.
+        boolean directFire = shouldStopForShot(m.role, e.environment, sighted,
+                m.sight == null ? Double.POSITIVE_INFINITY : m.sight.distanceTo(p.getEyePosition()),
+                SquadTactics.health(p));
+        if (directFire) {
+            if (m.directFireSince < 0) {
+                m.directFireSince = now;
+                TacticalTrace.log(level, e, m, "FIRE_PRIORITY", "distance", m.sight.distanceTo(p.getEyePosition()),
+                        "range", FireControl.range(m.role, e.environment), "pos", p.position(), "order", order);
+            }
+            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "clear_shot", false);
+            if (!p.getNavigation().isDone() || m.movement != MovementState.WALK || p.isSprinting()) stop(m, p);
+            m.coverAfter = now + 20;
+        } else {
+            m.directFireSince = -1;
+            if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
+        }
         Vec3 contact = sighted ? m.sight : e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) { halt(m, p); return; }
         boolean delivered = e.environment.kind() != EnvironmentKind.OPEN && linked && e.command != null
                 && now == e.command.deliveryTick() && now >= m.relocateUntil && now >= m.coverAfter;
-        if (now >= m.nextMove || delivered) {
+        if (!directFire && (now >= m.nextMove || delivered)) {
             m.nextMove = now + (e.profile.aggression() >= .75 ? 12 : 16) + m.slot % 4;
             position(level, e, m, p, contact, sighted, advice, order, linked, now, index);
         }
@@ -73,7 +96,7 @@ final class GunnerBrain {
         look(p, contact);
         boolean stationary = p.getNavigation().isDone() && p.getDeltaMovement().horizontalDistanceSqr() < 0.003;
         boolean aim = sighted && (stationary || (m.role != Role.MACHINE_GUNNER && !m.role.needsWarningShot()))
-                && now >= m.relocateUntil;
+                && (directFire || now >= m.relocateUntil);
         stance(m, p, aim, m.role.needsWarningShot() && stationary && contact.distanceToSqr(p.position()) > 12 * 12);
         if (!aim) {
             m.aimSince = -1;
@@ -87,6 +110,12 @@ final class GunnerBrain {
                     "prone", m.prone, "stationary", stationary);
         }
         if (now >= m.nextShot) FireControl.fire(level, e, m, p, now, advice, order, !stationary);
+    }
+
+    /** Own confirmed sighting plus role range; critical health still prefers survival. */
+    static boolean shouldStopForShot(Role role, BattleEnvironment environment, boolean sighted, double distance, double health) {
+        return sighted && health > WithdrawalPolicy.CRITICAL_HEALTH
+                && distance <= FireControl.range(role, environment);
     }
 
     /** A roster replacement has an ID but no coordinates. Let any outstanding peek retire first. */
@@ -358,10 +387,89 @@ final class GunnerBrain {
         if (m.movement != mode && p.level() instanceof ServerLevel level && TacticalTrace.enabled()) {
             Encounter e = SquadManager.get(level).owner(p);
             if (e != null) TacticalTrace.log(level, e, m, "MOVE_MODE", "from", m.movement, "to", mode, "pos", p.position(),
-                    "issuedOrder", e.command == null ? null : e.command.type());
+                    "issuedOrder", e.command == null ? null : e.command.type(),
+                    "speedAttr", p.getAttributeValue(Attributes.MOVEMENT_SPEED),
+                    "speedParam", p.getAttributeValue(Attributes.MOVEMENT_SPEED) * mode.speedMultiplier());
         }
         m.movement = mode;
-        if (p.isSprinting() != (mode == MovementState.RUN)) p.setSprinting(mode == MovementState.RUN);
+        if (mode == MovementState.RUN) {
+            if (!m.runGaitActive && !m.runTurning) startRunWindup(p, m);
+        } else cancelRunGait(p, m);
+    }
+
+    private static float travelYaw(Pillager p) {
+        var path = p.getNavigation().getPath();
+        if (path != null && !path.isDone() && path.getNextNodeIndex() < path.getNodeCount()) {
+            Vec3 delta = Vec3.atCenterOf(path.getNodePos(path.getNextNodeIndex())).subtract(p.position());
+            if (delta.horizontalDistanceSqr() > 1e-6)
+                return (float) Math.toDegrees(Math.atan2(-delta.x, delta.z));
+        }
+        return p.getYRot();
+    }
+
+    /** Keep RUN unsuitable for instant reversal: sprinting starts after ~0.2s of turning/walking. */
+    private static void startRunWindup(Pillager p, Encounter.Member m) {
+        long now = p.level().getGameTime();
+        m.runGaitActive = false;
+        m.runTurning = true;
+        m.runHeading = travelYaw(p);
+        m.runTurnUntil = now + RunTurnPolicy.WINDUP_TICKS;
+        p.setSprinting(false);
+        p.getNavigation().setSpeedModifier(MovementState.WALK.speedMultiplier());
+        if (TacticalTrace.enabled() && p.level() instanceof ServerLevel level) {
+            Encounter e = SquadManager.get(level).owner(p);
+            if (e != null) TacticalTrace.log(level, e, m, "RUN_WINDUP", "ticks", RunTurnPolicy.WINDUP_TICKS,
+                    "heading", m.runHeading, "pos", p.position());
+        }
+    }
+
+    private static void cancelRunGait(Pillager p, Encounter.Member m) {
+        if (p.isSprinting()) p.setSprinting(false);
+        m.runGaitActive = false;
+        m.runTurning = false;
+    }
+
+    private static void enableRun(Pillager p, Encounter.Member m, ServerLevel level, Encounter e, long now) {
+        m.runTurning = false;
+        m.runGaitActive = true;
+        p.setSprinting(true);
+        // Preserve the sprint flag (visual/gun gating) but not vanilla's extra attribute modifier.
+        var speed = p.getAttribute(Attributes.MOVEMENT_SPEED);
+        if (speed != null) speed.removeModifier(VANILLA_SPRINT_MODIFIER);
+        p.getNavigation().setSpeedModifier(MovementState.RUN.speedMultiplier());
+        if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "RUN_READY", "heading", m.runHeading,
+                "speedAttr", p.getAttributeValue(Attributes.MOVEMENT_SPEED),
+                "speedParam", p.getAttributeValue(Attributes.MOVEMENT_SPEED) * MovementState.RUN.speedMultiplier(),
+                "pos", p.position());
+    }
+
+    /** Called each AI tick before the route follower; ordinary WALK has no windup. */
+    private static void maintainRunGait(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (m.movement != MovementState.RUN) {
+            if (m.runGaitActive || m.runTurning || p.isSprinting()) {
+                if (p.isSprinting()) p.setSprinting(false);
+                m.runGaitActive = false;
+                m.runTurning = false;
+            }
+            return;
+        }
+        float desired = travelYaw(p);
+        if (m.runTurning) {
+            // A substantial retarget during windup restarts the head-turn budget.
+            if (RunTurnPolicy.sharp(m.runHeading, desired)) {
+                m.runHeading = desired;
+                m.runTurnUntil = now + RunTurnPolicy.WINDUP_TICKS;
+            }
+            if (now < m.runTurnUntil) {
+                p.setSprinting(false);
+                p.getNavigation().setSpeedModifier(MovementState.WALK.speedMultiplier());
+                return;
+            }
+            m.runHeading = desired;
+            enableRun(p, m, level, e, now);
+        } else if (m.runGaitActive && RunTurnPolicy.sharp(m.runHeading, desired)) {
+            startRunWindup(p, m);
+        }
     }
 
     static void stop(Encounter.Member m, Pillager p) {

@@ -197,7 +197,10 @@ final class SquadManager extends SavedData {
         int budget = limit(), remaining = budget;
         arena.tick(level, this, now);
         if (budget > 0) NaturalEncounterDirector.tick(level, this, now, budget);
-        if (squads.isEmpty()) return;
+        if (squads.isEmpty()) {
+            ObserverOverlayBroadcaster.tick(level, this, now);
+            return;
+        }
         for (Encounter e : List.copyOf(squads.values())) {
             if (e.arena && !arena.fighting()) {
                 for (var m : e.members.values()) {
@@ -325,6 +328,7 @@ final class SquadManager extends SavedData {
         }
         arena.finishWithdrawal(level, this, now);
         senses.tick(now);
+        ObserverOverlayBroadcaster.tick(level, this, now);
         if (now % 20 == 0) setDirty();
     }
 

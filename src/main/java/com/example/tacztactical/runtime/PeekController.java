@@ -24,6 +24,8 @@ import java.util.UUID;
 
 /** Single-owner movement and trigger gate. A null state means travelling to hide, never HIDDEN. */
 final class PeekController {
+    /** Below six blocks there is no time for out-and-back cover dancing; aim or move directly. */
+    static final double CLOSE_COVER_BREAK = 6.0;
     final Assignment assignment;
     private final UUID target;
     private final long assignedAt;
@@ -142,6 +144,11 @@ final class PeekController {
 
     static boolean settled(boolean navigationDone, Vec3 velocity) {
         return navigationDone && velocity.horizontalDistanceSqr() < .0001;
+    }
+
+    static boolean closeQuarters(Vec3 position, Point eye) {
+        double dx = position.x - eye.x(), dz = position.z - eye.z();
+        return dx * dx + dz * dz <= CLOSE_COVER_BREAK * CLOSE_COVER_BREAK;
     }
 
     boolean stalled(long now, boolean ready, boolean servicing) {
@@ -302,6 +309,14 @@ final class PeekController {
         if (!blindReturn) status = check.status();
         if (enemies.isEmpty() && state == null) {
             cancel(level, e, m, p, now, "target_lost", false);
+            return false;
+        }
+        // At knife range two squads must not orbit opposite sides of one trunk or hide indefinitely.
+        // Only cancel while approaching/hidden: a committed sortie finishes, then becomes direct fire.
+        if (known && (state == null || state.phase() == Phase.HIDDEN) && closeQuarters(p.position(), lastEye)) {
+            avoid(m, now);
+            m.coverAfter = now + 30;
+            cancel(level, e, m, p, now, "close_quarters", false);
             return false;
         }
         if (!CoverTactics.allows(m.role, status, assignment.member().purpose())) {

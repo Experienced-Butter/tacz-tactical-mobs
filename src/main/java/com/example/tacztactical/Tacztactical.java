@@ -2,8 +2,10 @@ package com.example.tacztactical;
 
 import com.example.tacztactical.config.TacticalConfig;
 import com.example.tacztactical.client.animation.ClientAnimationStore;
+import com.example.tacztactical.client.animation.ClientObserverOverlay;
 import com.example.tacztactical.integration.animation.GunnerAnimationServer;
 import com.example.tacztactical.network.GunnerAnimationPayload;
+import com.example.tacztactical.network.ObserverOverlayPayload;
 import com.mojang.logging.LogUtils;
 import net.neoforged.api.distmarker.Dist;
 import net.neoforged.bus.api.IEventBus;
@@ -24,7 +26,10 @@ public class Tacztactical {
         container.registerConfig(ModConfig.Type.SERVER, TacticalConfig.SPEC);
         modBus.addListener(Tacztactical::registerPayloads);
         GunnerAnimationServer.register(NeoForge.EVENT_BUS);
-        if (FMLEnvironment.dist == Dist.CLIENT) ClientAnimationStore.register(modBus);
+        if (FMLEnvironment.dist == Dist.CLIENT) {
+            ClientAnimationStore.register(modBus);
+            ClientObserverOverlay.register();
+        }
         LOGGER.info("[{}] loaded", MOD_ID);
     }
 
@@ -34,6 +39,12 @@ public class Tacztactical {
                 (payload, context) -> {
                     if (FMLEnvironment.dist == Dist.CLIENT && context.flow().isClientbound()) {
                         ClientAnimationStore.receive(payload);
+                    }
+                });
+        event.registrar("1").optional().playToClient(ObserverOverlayPayload.TYPE, ObserverOverlayPayload.CODEC,
+                (payload, context) -> {
+                    if (FMLEnvironment.dist == Dist.CLIENT && context.flow().isClientbound()) {
+                        ClientObserverOverlay.receive(payload);
                     }
                 });
     }

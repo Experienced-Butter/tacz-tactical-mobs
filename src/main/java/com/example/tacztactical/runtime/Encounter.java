@@ -315,6 +315,11 @@ final class Encounter {
         transient long coverAfter, unavailableAt, avoidUntil;
         transient String avoidCover;
         transient boolean noProne;
+        // Tactical sprint gait: windup resets on entry and sharp reroutes; never saved.
+        transient boolean runGaitActive, runTurning;
+        transient long runTurnUntil;
+        transient float runHeading;
+        transient long directFireSince = -1;
         // Derived from the actual main hand, never saved or inferred from the role.
         private transient WeaponHandling weaponHandling = UNKNOWN_HANDLING;
         transient String weapon;

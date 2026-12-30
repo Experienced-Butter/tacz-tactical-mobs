@@ -13,6 +13,8 @@ import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /** Server-thread, per-member route follower. No retained world, mob or mutable vanilla Path. */
@@ -43,6 +45,20 @@ final class TerrainWalker {
         escaping = partial = false;
         failures = cursor = issued = 0;
         retryAt = probeAt = 0;
+    }
+
+    /**
+     * Remaining world-space polyline for display only. Immutable copies leave the server
+     * thread immediately; nothing here feeds planning, aim or movement back into the AI.
+     */
+    List<Vec3> visualPath() {
+        if (route == null || map == null || route.steps().isEmpty()) return List.of();
+        int first = Math.max(0, Math.min(cursor, route.steps().size() - 1));
+        var points = new ArrayList<Vec3>(route.steps().size() - first);
+        for (int i = first; i < route.steps().size(); i++) {
+            points.add(Vec3.atBottomCenterOf(TerrainFollow.world(map, route.steps().get(i))));
+        }
+        return Collections.unmodifiableList(points);
     }
 
     /** Continue short legs between tactical decisions, never taking over a hazard response. */
