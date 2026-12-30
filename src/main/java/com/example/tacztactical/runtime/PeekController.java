@@ -105,6 +105,7 @@ final class PeekController {
         cease(m, p);
         if (danger) m.terrain.reset(); // HazardSensor has already dispatched its own vanilla path.
         else GunnerBrain.stop(m, p);
+        CoverCoordinator.release(level, e, m, false, reason);
         m.peek = null;
         m.nextMove = now;
         e.cover.replan();
@@ -369,6 +370,7 @@ final class PeekController {
                 trace(level, e, m, "RELAY", "consumed");
                 avoid(m, now);
                 m.coverAfter = now + 12;
+                CoverCoordinator.release(level, e, m, false, "relay_consumed");
                 m.peek = null;
                 m.nextMove = now;
                 return false; // Issue the ordinary forward/flank leg this very tick, never a peek or hold.

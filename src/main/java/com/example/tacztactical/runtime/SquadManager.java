@@ -37,6 +37,7 @@ final class SquadManager extends SavedData {
     private static final Factory<SquadManager> FACTORY = new Factory<>(SquadManager::new, SquadManager::load);
     final Map<UUID, Encounter> squads = new LinkedHashMap<>();
     final ArenaDirector arena = new ArenaDirector();
+    final CoverOccupancy occupancy = new CoverOccupancy();
     final TacticalTrace trace = new TacticalTrace();
     final NaturalEncounterDirector.Clock naturalClock = new NaturalEncounterDirector.Clock();
     final Set<UUID> trackedProjectiles = new HashSet<>();
@@ -90,6 +91,7 @@ final class SquadManager extends SavedData {
 
     void retire(ServerLevel level, Encounter e) {
         if (!squads.remove(e.id, e)) return;
+        occupancy.retire(e.id);
         e.state = CombatState.ENDED;
         for (var member : e.members.values()) {
             senses.cancel(member.perceptionTask);
@@ -100,6 +102,7 @@ final class SquadManager extends SavedData {
     }
 
     void unloaded(Encounter.Member member) {
+        occupancy.remove(member.id);
         member.peek = null;
         member.terrain.reset();
         senses.cancel(member.perceptionTask);
@@ -112,6 +115,9 @@ final class SquadManager extends SavedData {
     void lost(ServerLevel level, Encounter e, UUID id, boolean died) {
         var member = e.members.remove(id);
         if (member == null) return;
+        var released = occupancy.remove(id);
+        if (released != null && level != null) TacticalTrace.log(level, e, member, "COVER_RELEASE",
+                "cover", released.cover(), "feet", released.feet(), "exit", released.exit(), "reason", "member_lost");
         e.lostShots += member.shots;
         e.lostReloads += member.reloads;
         senses.cancel(member.perceptionTask);
@@ -200,6 +206,11 @@ final class SquadManager extends SavedData {
         long now = level.getGameTime();
         int budget = limit(), remaining = budget;
         arena.tick(level, this, now);
+        for (var expired : occupancy.expire(now)) {
+            var owner = squads.get(expired.squad());
+            if (owner != null) TacticalTrace.log(level, owner, owner.members.get(expired.member()), "COVER_RELEASE",
+                    "cover", expired.cover(), "feet", expired.feet(), "exit", expired.exit(), "reason", "ttl");
+        }
         if (budget > 0) NaturalEncounterDirector.tick(level, this, now, budget);
         if (squads.isEmpty()) {
             ObserverOverlayBroadcaster.tick(level, this, now);
@@ -258,8 +269,19 @@ final class SquadManager extends SavedData {
                 }
             }
             if (active && e.arena) {
-                e.advance.tick(level, e, now);
-                e.cover.update(level, e, arena.terrain(), now);
+                for (var m : e.members.values()) {
+                    if (m.peek == null) continue;
+                    var p = loaded(level, e, m.id);
+                    var hide = m.peek.assignment.cover();
+                    if (p != null && !CoverCoordinator.reserve(level, e, m, hide.id(), hide.hide(), now))
+                        m.peek.cancel(level, e, m, p, now, "lease_lost", false);
+                }
+                if (e.conflict.update(level, e, arena.terrain(), now)) {
+                    e.advance.reset(e);
+                } else {
+                    e.advance.tick(level, e, now);
+                    e.cover.update(level, e, arena.terrain(), now);
+                }
             }
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
@@ -291,13 +313,14 @@ final class SquadManager extends SavedData {
                         member.nextGuard = 0;
                     }
                     if (member.hazards.avoid(level, e, member, p, now)) {
+                        if (e.arena) e.conflict.interrupt(level, e, member, now);
                         member.coverAfter = now + 10;
                         if (member.peek != null) member.peek.cancel(level, e, member, p, now, "danger", true);
                         GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);
                         index++;
                         continue;
                     }
-                    if (member.needsDraw) {
+                    if (member.needsDraw && !e.conflict.evacuating(member.id)) {
                         if (member.peek != null) member.peek.cancel(level, e, member, p, now, "draw", false);
                         if (now < member.nextDraw) {
                             GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);

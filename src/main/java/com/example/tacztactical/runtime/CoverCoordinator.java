@@ -234,6 +234,22 @@ final class CoverCoordinator {
 
     void replan() { nextPlan = 0; }
 
+    static void release(ServerLevel level, Encounter e, Encounter.Member m, boolean exit, String reason) {
+        if (!e.arena) return;
+        var old = SquadManager.get(level).occupancy.release(m.id, exit);
+        if (old != null) TacticalTrace.log(level, e, m, "COVER_RELEASE", "cover", old.cover(),
+                "feet", old.feet(), "exit", exit, "reason", reason);
+    }
+
+    static boolean reserve(ServerLevel level, Encounter e, Encounter.Member m, String cover, Foot feet, long now) {
+        var registry = SquadManager.get(level).occupancy;
+        boolean renewal = registry.owns(e.id, m.id, feet, cover == null, now);
+        if (!registry.claim(e.id, m.id, cover, feet, now)) return false;
+        if (!renewal) TacticalTrace.log(level, e, m, "COVER_OCCUPY", "cover", cover,
+                "feet", feet, "exit", cover == null, "until", now + CoverOccupancy.TTL);
+        return true;
+    }
+
     void update(ServerLevel level, Encounter e, TerrainMap map, long now) {
         if (!e.arena || map == null || e.target == null || e.withdrawing() || e.reactingToFirstContact(now)) return;
         var rival = SquadManager.get(level).squads.get(e.rival);
@@ -291,7 +307,8 @@ final class CoverCoordinator {
         if (free.isEmpty()) return;
         var field = new CoverField(level, map);
         var candidates = field.candidates(threats, nearest, segments, reserved);
-        candidates.removeIf(c -> occupied.contains(c.hide()));
+        var registry = SquadManager.get(level).occupancy;
+        candidates.removeIf(c -> occupied.contains(c.hide()) || !registry.free(e.id, null, c.id(), c.hide(), now));
         // Never award a cover cell already occupied by the opposing squad: sharing a trunk
         // produced absurd face-to-face "coexistence". This is live position, not hidden intent.
         if (rival != null) {
@@ -330,7 +347,11 @@ final class CoverCoordinator {
                 }
                 continue;
             }
-            awardedCover.add(assignment.cover().id());
+            if (!reserve(level, e, m, assignment.cover().id(), assignment.cover().hide(), now)) {
+                TacticalTrace.log(level, e, m, "COVER_DUPLICATE_REJECTED", "cover", assignment.cover().id(),
+                        "reason", "foot_or_rival_reserved");
+                continue;
+            }
             m.peek = new PeekController(assignment, e.target, primary, now, orders.get(member.id()), e.environment);
             m.aimSince = -1;
             m.burst = 0;

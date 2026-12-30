@@ -1,0 +1,382 @@
+package com.example.tacztactical.runtime;
+
+import com.example.tacztactical.core.AdvancePolicy;
+import com.example.tacztactical.core.MovementState;
+import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
+import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.core.cover.CoverTactics.Foot;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
+import com.example.tacztactical.core.team.EngagementBand;
+import com.example.tacztactical.core.team.TeamPhasePlan.Assignment;
+import com.example.tacztactical.core.team.TeamPhasePlanner;
+import com.example.tacztactical.core.team.TeamSnapshot;
+import com.example.tacztactical.core.team.TeamSnapshot.*;
+import com.example.tacztactical.core.terrain.TerrainMap;
+import com.example.tacztactical.integration.tacz.TaczGunAdapter;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.pathfinder.Path;
+import net.minecraft.world.phys.HitResult;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.*;
+
+import static com.example.tacztactical.core.team.TeamPhasePlan.Duty.*;
+import static com.example.tacztactical.core.team.TeamPhasePlan.Profile.*;
+
+/** One emergency command boundary, before ordinary advance/peek. No retained world/entity or aim point. */
+final class CoverConflictDirector {
+    private static final int LEG = 12;
+    // CQB uses no engagement-band decisions. Don't simulate the rest of the team snapshot.
+    private static final EngagementBand UNUSED = new EngagementBand(1, 2);
+    private Map<String, Assignment> orders = Map.of();
+    private Map<UUID, UUID> conflicts = Map.of();
+    private UUID focus, issuer;
+    private long issued, until;
+    private final Set<UUID> interrupted = new HashSet<>();
+    private final Map<UUID, Long> liveShots = new HashMap<>();
+
+    static boolean shared(double horizontalSquared, double height, boolean contact, boolean sharedObstacle) {
+        return horizontalSquared >= 0 && horizontalSquared <= 4 && Math.abs(height) <= 1
+                && (contact || sharedObstacle);
+    }
+
+    /** Pure adapter: no substitute commander, no offensive fallback when the planner rejects the team. */
+    static Map<String, Assignment> decide(String issuer, String captain, TeamSnapshot s) {
+        if (issuer == null || !issuer.equals(captain) || s.members().stream().noneMatch(Member::closeConflict)
+                || s.members().stream().noneMatch(a -> a.id().equals(captain) && a.role() == Role.CAPTAIN))
+            return Map.of();
+        // The generic CQB planner checks global fire. Remove any flank lacking a gun on THAT contact.
+        Set<String> covered = new HashSet<>();
+        for (var m : s.members()) {
+            var c = m.contact();
+            if (m.health() > WithdrawalPolicy.CRITICAL_HEALTH && m.gun().live()
+                    && (c.aimedLane() || !m.closeConflict() && c.suppressionLane() && m.gun().rounds() >= 6))
+                covered.add(c.sector());
+        }
+        var members = new ArrayList<Member>();
+        for (var m : s.members()) {
+            if (m.routes().containsKey(Route.FLANK) && !covered.contains(m.contact().sector())) {
+                var routes = new HashMap<>(m.routes());
+                routes.remove(Route.FLANK);
+                m = new Member(m.id(), m.role(), m.health(), m.gun(), m.contact(), m.hardCover(), m.lastMoveTick(), routes);
+            }
+            members.add(m);
+        }
+        var result = TeamPhasePlanner.plan(new TeamSnapshot(s.tick(), s.commanderAlive(), s.posture(), s.pinned(),
+                members, s.window(), s.opposition(), s.feint()));
+        if (result.plan().isPresent()) return result.plan().orElseThrow().assignments();
+        if (result.status() != TeamPhasePlanner.Status.NO_ACTIVE_FIRE) return Map.of();
+        // This is NOT a TeamPhasePlan: no promise of fire, no advance, just get people out.
+        var recovery = new LinkedHashMap<String, Assignment>();
+        var used = new HashSet<Foot>();
+        for (var m : s.members()) {
+            boolean close = m.closeConflict();
+            var rear = Optional.ofNullable(m.routes().get(Route.REAR))
+                    .filter(d -> close && d.etaTicks() <= 48 && used.add(d.feet()));
+            recovery.put(m.id(), new Assignment(close ? EVACUATE : OVERWATCH, close ? SPRINT_BOUND : STATIONARY,
+                    rear, m.contact().sector(), 0));
+        }
+        return Map.copyOf(recovery);
+    }
+
+    private static Foot foot(Pillager p) { return new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ()); }
+
+    private static boolean physical(CoverField field, Encounter.Member m, Pillager p, Pillager other) {
+        double d2 = p.position().subtract(other.position()).horizontalDistanceSqr();
+        double dy = p.getY() - other.getY();
+        if (d2 > 4 || Math.abs(dy) > 1) return false;
+        var a = foot(p);
+        var b = foot(other);
+        boolean contact = a.equals(b) || p.getBoundingBox().intersects(other.getBoundingBox());
+        boolean cover = m.peek != null && a.equals(m.peek.assignment.cover().hide());
+        // A common trunk/wall remains physical evidence long after both teams' visual memory expires.
+        for (int x = Math.max(a.x(), b.x()) - 1; !cover && x <= Math.min(a.x(), b.x()) + 1; x++) {
+            for (int z = Math.max(a.z(), b.z()) - 1; !cover && z <= Math.min(a.z(), b.z()) + 1; z++) {
+                int y = Math.max(a.y(), b.y());
+                cover = field.hard(x, y, z) || field.hard(x, y + 1, z);
+            }
+        }
+        return shared(d2, dy, contact, cover);
+    }
+
+    private static Gun gun(Encounter.Member m, Pillager p, long now) {
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
+        if (g == null || g.capacity() <= 0 || g.loadedRounds() < 0 || g.loadedRounds() > (long) g.capacity() + 1)
+            return new Gun(UNUSED, 0, 0, false, false, false, false);
+        boolean ready = g.canFire() && !m.needsDraw && !g.bolting() && !g.needsBolt() && g.drawCooldownMs() <= 0
+                && g.shootCooldownMs() <= 0 && now >= m.nextShot && !p.isSprinting();
+        return new Gun(UNUSED, g.loadedRounds(), g.capacity(), ready, m.role.needsWarningShot() && !m.warned,
+                g.reloading(), false);
+    }
+
+    /** Only this method can turn a contact ID into a firing point. Secondary eyes are never published. */
+    private static Vec3 lane(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Pillager enemy, long now) {
+        if (enemy == null || e.target == null || !Perception.visible(level, e, p, enemy,
+                FireControl.range(m.role, e.environment))) return null;
+        if (enemy.getUUID().equals(e.target)) return FireControl.clearShot(level, e, m, p, now) ? m.sight : null;
+        var from = p.getEyePosition();
+        var end = enemy.getEyePosition();
+        if (!Perception.loadedBetween(level, from, end) || level.clip(new ClipContext(from, end,
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) return null;
+        for (var id : e.members.keySet()) {
+            var ally = SquadManager.loaded(level, e, id);
+            if (ally != null && ally != p && FireControl.crossesAlly(from, end, ally.getBoundingBox())) return null;
+        }
+        return end;
+    }
+
+    /** One cardinal dry step only. A path that detours around a wall isn't this order. */
+    private static Path step(ServerLevel level, Encounter e, Pillager p, Foot dest, CoverField field, long now) {
+        var pos = new BlockPos(dest.x(), dest.y(), dest.z());
+        if (pos.getY() != p.getBlockY() || pos.distManhattan(p.blockPosition()) != 1
+                || !field.walkable(dest) || !HazardSensor.cool(level, pos)
+                || !SquadManager.get(level).occupancy.free(e.id, p.getUUID(), null, dest, now)) return null;
+        Vec3 to = CoverField.center(dest);
+        if (!level.noCollision(p, p.getBoundingBox().move(to.subtract(p.position())))) return null;
+        for (var id : e.members.keySet()) {
+            Pillager other = SquadManager.loaded(level, e, id);
+            if (other != null && other != p && foot(other).equals(dest)) return null;
+        }
+        // Physical veto only. Never turn an unseen rival's position into a sight point.
+        for (var enemy : CombatTarget.candidates(level, e)) {
+            if (Math.abs(enemy.getY() - to.y) > 1) continue;
+            double before = p.position().subtract(enemy.position()).horizontalDistanceSqr();
+            double after = to.subtract(enemy.position()).horizontalDistanceSqr();
+            if (after < 1 || before <= 4 && after <= before) return null;
+        }
+        Path path = p.getNavigation().createPath(pos, 0);
+        if (path == null || !path.canReach() || path.isDone() || !path.getNodePos(path.getNodeCount() - 1).equals(pos))
+            return null;
+        for (int i = path.getNextNodeIndex(); i < path.getNodeCount(); i++) {
+            var node = path.getNodePos(i);
+            if (!node.equals(p.blockPosition()) && !node.equals(pos)) return null;
+        }
+        return path;
+    }
+
+    private static Map<Route, Destination> exits(ServerLevel level, Encounter e, Pillager p, Pillager enemy,
+                                                   CoverField field, long now) {
+        var result = new EnumMap<Route, Destination>(Route.class);
+        var away = p.position().subtract(enemy.position());
+        double best = -1;
+        for (var dir : Direction.Plane.HORIZONTAL) {
+            var dest = new Foot(p.getBlockX() + dir.getStepX(), p.getBlockY(), p.getBlockZ() + dir.getStepZ());
+            if (step(level, e, p, dest, field, now) == null) continue;
+            double remaining = CoverField.center(dest).subtract(enemy.position()).horizontalDistance();
+            var exit = new Destination(dest, remaining, LEG, false);
+            if (remaining > best) { result.put(Route.REAR, exit); best = remaining; }
+            double dot = away.x * dir.getStepX() + away.z * dir.getStepZ();
+            if (away.horizontalDistanceSqr() > .04 && Math.abs(dot) <= .5 * away.horizontalDistance())
+                result.putIfAbsent(Route.FLANK, exit);
+        }
+        return result;
+    }
+
+    private boolean stop(ServerLevel level, Encounter e, String reason) {
+        if (orders.isEmpty()) return false;
+        for (var m : e.members.values()) {
+            Assignment a = orders.get(m.id.toString());
+            if (a == null) continue;
+            CoverCoordinator.release(level, e, m, true, reason);
+            var p = SquadManager.loaded(level, e, m.id);
+            if (p != null && !interrupted.contains(m.id)) {
+                GunnerBrain.stop(m, p);
+                GunnerBrain.stance(m, p, false, false);
+                m.aimSince = -1;
+                m.burst = 0;
+                m.nextMove = level.getGameTime();
+            }
+        }
+        TacticalTrace.log(level, e, null, "CQB_END", "plan", issued, "reason", reason);
+        orders = Map.of();
+        conflicts = Map.of();
+        liveShots.clear();
+        interrupted.clear();
+        return false;
+    }
+
+    void interrupt(ServerLevel level, Encounter e, Encounter.Member m, long now) {
+        if (!orders.containsKey(m.id.toString())) return;
+        interrupted.add(m.id); // HazardSensor owns this navigation now; don't cancel it during cleanup.
+        CoverCoordinator.release(level, e, m, true, "hazard");
+        until = now;
+    }
+
+    boolean evacuating(UUID id) {
+        var a = orders.get(id.toString());
+        return a != null && a.duty() == EVACUATE;
+    }
+
+    /** True means no legacy advance, cover allocation, or second phase publisher this tick. */
+    boolean update(ServerLevel level, Encounter e, TerrainMap map, long now) {
+        var captain = SquadManager.loaded(level, e, e.captain);
+        var rival = SquadManager.get(level).squads.get(e.rival);
+        if (!e.arena || map == null || captain == null || !e.members.containsKey(e.captain)
+                || e.members.get(e.captain).role != Role.CAPTAIN || !e.hostile(rival) || e.withdrawing()
+                || e.command != null && e.command.canStart(now, true, true)
+                && (e.command.type() == OrderType.WITHDRAW_REAR || e.command.type() == OrderType.WITHDRAW_TEAM))
+            return stop(level, e, "command_lost_or_withdraw");
+        var directive = e.directiveFor(now, true);
+        boolean defensive = directive != null && directive.tempo() == Tempo.DEFENSIVE;
+        var field = new CoverField(level, map);
+        var team = new LinkedHashMap<UUID, Pillager>();
+        var enemies = new TreeMap<UUID, Pillager>();
+        var close = new LinkedHashMap<UUID, UUID>();
+        for (var id : rival.members.keySet()) {
+            var other = SquadManager.loaded(level, rival, id);
+            if (other != null) enemies.put(id, other);
+        }
+        for (var m : e.members.values()) {
+            var p = SquadManager.loaded(level, e, m.id);
+            if (p == null || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p))) continue;
+            team.put(m.id, p);
+            double nearest = Double.POSITIVE_INFINITY;
+            for (var other : enemies.values()) {
+                if (!physical(field, m, p, other)) continue;
+                double score = p.distanceToSqr(other) + (Perception.visible(level, e, p, other, 4) ? 0 : 10);
+                if (score < nearest) { close.put(m.id, other.getUUID()); nearest = score; }
+            }
+        }
+        // HazardSensor caches its answer between scans, including the later per-member call this tick.
+        // Never stop an escape path during publication or count an evading gun as support.
+        if (!close.isEmpty()) team.entrySet().removeIf(entry -> {
+            var m = e.members.get(entry.getKey());
+            if (!m.hazards.avoid(level, e, m, entry.getValue(), now)) return false;
+            interrupt(level, e, m, now);
+            close.remove(m.id);
+            return true;
+        });
+        if (close.isEmpty() || !team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM)
+            return stop(level, e, "clear_or_unlinked");
+        if (!orders.isEmpty() && now < until && Objects.equals(focus, e.target) && issuer.equals(e.captain)
+                && team.size() == orders.size() && team.keySet().stream().allMatch(id -> orders.containsKey(id.toString()))
+                && conflicts.equals(close) && !(defensive && orders.values().stream().anyMatch(a -> a.duty() == FLANK))) {
+            boolean refresh = false;
+            for (var id : close.keySet()) {
+                var a = orders.get(id.toString());
+                var m = e.members.get(id);
+                var p = team.get(id);
+                var g = gun(m, p, now);
+                boolean healthy = SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH;
+                if (a.duty() != EVACUATE && (!healthy || g.rounds() == 0 || g.reloading() || m.needsDraw)
+                        || a.duty() != CLOSE_FIRE && healthy && g.live() && lane(level, e, m, p, enemies.get(close.get(id)), now) != null
+                        || a.destination().isPresent() && foot(p).equals(a.destination().get().feet())) { refresh = true; break; }
+            }
+            if (!refresh) return true;
+        }
+        stop(level, e, "reassess");
+        var members = new ArrayList<Member>();
+        UUID main = close.containsValue(e.target) ? e.target : close.values().iterator().next();
+        for (var entry : team.entrySet()) {
+            var m = e.members.get(entry.getKey());
+            var p = entry.getValue();
+            boolean shared = close.containsKey(m.id);
+            var enemy = enemies.get(close.getOrDefault(m.id, main));
+            if (shared && p.isSprinting()) GunnerBrain.stop(m, p);
+            var g = gun(m, p, now);
+            double health = Math.clamp(SquadTactics.health(p), .0001, 1);
+            boolean clear = health > WithdrawalPolicy.CRITICAL_HEALTH && g.live() && lane(level, e, m, p, enemy, now) != null;
+            // Non-conflict guns are suppression only: require the planner's six-round floor.
+            var contact = new Contact(enemy.getUUID().toString(), shared ? p.position().subtract(enemy.position()).horizontalDistance() : 0,
+                    shared && clear, !shared && clear, shared, now < m.hurtUntil, m.nearMissStress);
+            members.add(new Member(m.id.toString(), m.role, health, g, contact, false, m.lastAdvanceAt,
+                    shared && !clear ? exits(level, e, p, enemy, field, now) : Map.of()));
+        }
+        var snapshot = new TeamSnapshot(now, true, defensive ? Posture.DEFENSIVE : Posture.FREE, false, members,
+                new Window(false, -1, -1, -1, false), Optional.empty(), Feint.DISABLED);
+        orders = decide(captain.getUUID().toString(), e.captain.toString(), snapshot);
+        if (orders.isEmpty()) return false;
+        focus = e.target;
+        issuer = e.captain;
+        conflicts = Map.copyOf(close);
+        issued = now;
+        until = now + LEG;
+        long active = orders.values().stream().filter(Assignment::activeFire).count();
+        TacticalTrace.log(level, e, e.members.get(issuer), "CQB_PLAN", "plan", issued, "until", until,
+                "status", active == 0 ? "NO_ACTIVE_FIRE" : "CQB_DISLODGE", "activeFire", active,
+                "members", team.size(), "quota", AdvancePolicy.moverQuota(team.size()), "contacts", close.size());
+        for (var id : team.keySet()) {
+            var m = e.members.get(id);
+            var p = team.get(id);
+            var a = orders.get(id.toString());
+            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "cqb_order", false);
+            else GunnerBrain.stop(m, p);
+            m.aimSince = -1;
+            m.burst = 0;
+            if (a.destination().isPresent() && !CoverCoordinator.reserve(level, e, m, null, a.destination().get().feet(), now))
+                until = now + 1; // execute checks ownership and will not walk to an unclaimed cell.
+            TacticalTrace.log(level, e, m, "CQB_" + a.duty(), "plan", issued, "stage", "assigned",
+                    "exit", a.destination().map(Destination::feet).orElse(null), "noExit", a.duty() == EVACUATE && a.destination().isEmpty());
+        }
+        return true;
+    }
+
+    private boolean supported(ServerLevel level, Encounter e, Assignment mover, Pillager enemy, long now) {
+        for (var m : e.members.values()) {
+            var a = orders.get(m.id.toString());
+            if (a == null || !a.activeFire() || !a.sector().equals(mover.sector()) || interrupted.contains(m.id)) continue;
+            var p = SquadManager.loaded(level, e, m.id);
+            if (p == null || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) continue;
+            var g = gun(m, p, now);
+            var fired = liveShots.get(m.id);
+            if (fired != null && now - fired <= 3 && g.rounds() > 0 && !g.reloading() && !m.needsDraw
+                    && lane(level, e, m, p, enemy, now) != null) return true;
+        }
+        return false;
+    }
+
+    boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        var a = orders.get(m.id.toString());
+        if (a == null) return false;
+        var rival = SquadManager.get(level).squads.get(e.rival);
+        var enemy = e.hostile(rival) ? SquadManager.loaded(level, rival, UUID.fromString(a.sector())) : null;
+        if (a.activeFire()) {
+            GunnerBrain.stop(m, p);
+            var g = gun(m, p, now);
+            if (!g.live() || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) return true;
+            var eye = lane(level, e, m, p, enemy, now);
+            if (eye == null) { until = now; return true; }
+            GunnerBrain.stance(m, p, true, false);
+            p.getLookControl().setLookAt(eye.x, eye.y, eye.z, 30, 25);
+            if (m.aimSince < 0) {
+                m.aimSince = now;
+                TacticalTrace.log(level, e, m, "AIM_WAIT", "plan", issued, "order", a.duty(), "targetDist", p.position().distanceTo(eye));
+            }
+            var result = FireControl.fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, eye, false);
+            if (result == FireControl.Outcome.SHOT || result == FireControl.Outcome.LAST_SHOT) liveShots.put(m.id, now);
+            TacticalTrace.log(level, e, m, "CQB_" + a.duty(), "plan", issued, "stage", "attempt", "result", result);
+            return true;
+        }
+        GunnerBrain.stance(m, p, false, false);
+        m.aimSince = -1;
+        m.burst = 0;
+        if (a.destination().isEmpty()) { GunnerBrain.stop(m, p); return true; }
+        var dest = a.destination().get().feet();
+        var manager = SquadManager.get(level);
+        boolean allowed = enemy != null && manager.occupancy.owns(e.id, m.id, dest, true, now);
+        if (allowed && a.duty() == FLANK && !supported(level, e, a, enemy, now)) {
+            GunnerBrain.stop(m, p);
+            // Earlier slots must also see a successful support shot, not just an assignment or WAIT.
+            if (now - issued >= 3) {
+                until = now;
+                TacticalTrace.log(level, e, m, "CQB_BLOCKED", "plan", issued, "reason", "support_lost");
+            }
+            return true;
+        }
+        Path path = allowed ? step(level, e, p, dest, new CoverField(level, manager.arena.terrain()), now) : null;
+        if (path == null || p.getNavigation().getPath() != path && !p.getNavigation().moveTo(path, MovementState.RUN.speedMultiplier())) {
+            GunnerBrain.stop(m, p);
+            until = now;
+            TacticalTrace.log(level, e, m, "CQB_BLOCKED", "plan", issued, "duty", a.duty(), "exit", dest);
+        } else {
+            GunnerBrain.movement(m, p, MovementState.RUN);
+        }
+        return true;
+    }
+}

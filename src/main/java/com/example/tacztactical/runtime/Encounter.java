@@ -44,6 +44,7 @@ final class Encounter {
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
     final transient CoverCoordinator cover = new CoverCoordinator();
+    final transient CoverConflictDirector conflict = new CoverConflictDirector();
     final transient AdvanceCoordinator advance = new AdvanceCoordinator();
     transient BattleEnvironment environment = BattleEnvironment.of(EnvironmentKind.OPEN);
     transient Directive directive;
