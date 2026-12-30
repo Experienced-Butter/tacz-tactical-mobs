@@ -104,7 +104,8 @@ final class Perception {
         }
         if (!idle && e.arena && enemy.getUUID() != null && !enemy.getUUID().equals(e.target)
                 && CombatTarget.resolve(level, e) != null
-                && !FocusPolicy.maySwitchArenaTarget(now, e.seenAt)) {
+                && !FocusPolicy.maySwitchArenaTarget(now, e.seenAt)
+                && !FocusPolicy.immediateThreat(Math.sqrt(mob.distanceToSqr(enemy)))) {
             secondary(level, e, m, mob, enemy, now);
             return;
         }

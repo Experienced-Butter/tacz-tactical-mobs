@@ -421,15 +421,20 @@ final class PeekController {
         }
         // Losing a lane mid-sortie means retreat, not forfeiting a still-safe hide.
         boolean outside = !hidden && !back;
-        boolean canSuppress = suppress && known && lastEye != null;
-        boolean rawAtPeek = outside && known && atFiringPoint(field, p.position(), peek, m.role, enemies, environment);
-        boolean lostWindow = outside && known && !committedWindow(field, enemies, check) && !(canSuppress && rawAtPeek);
-        boolean atPeek = outside && known && !lostWindow && rawAtPeek;
-        boolean prone = peek.stance() == Stance.PRONE;
+        boolean canSuppress = known && lastEye != null && !m.role.needsWarningShot();
         boolean pinned = outside && now < m.peekHoldUntil;
+        // Once the first suppressive round has left the muzzle, finish at least a two-round
+        // pressure burst even if the moving target changes the original geometric window.
+        boolean finishSuppressivePair = outside && state.phase() == Phase.EXPOSED && state.shots() > 0
+                && state.shots() < 2 && known && !releaseOnReturn && !pinned && now >= m.hurtUntil;
+        boolean rawAtPeek = outside && known && atFiringPoint(field, p.position(), peek, m.role, enemies, environment);
+        boolean lostWindow = outside && known && !committedWindow(field, enemies, check)
+                && !(canSuppress && rawAtPeek) && !finishSuppressivePair;
+        boolean atPeek = outside && known && !lostWindow && (rawAtPeek || finishSuppressivePair);
+        boolean prone = peek.stance() == Stance.PRONE;
         Signal signal = pinned ? Signal.SUPPRESSED : !known ? Signal.TARGET_LOST : releaseOnReturn || lostWindow ? Signal.CANCEL
                 : now < m.hurtUntil ? (now < m.relocateUntil ? Signal.SUPPRESSED : Signal.INJURED) : Signal.TICK;
-        boolean ready = false, clear = false, blindSuppress = false;
+        boolean ready = false, clear = false, blindSuppress = false, quickReady = false;
         if (!hidden || signal != Signal.TICK || !atHide) unreadySince = -1;
         if (!back && signal == Signal.TICK && (!hidden || atHide)) {
             if (atPeek || hidden && atHide) GunnerBrain.stop(m, p);
@@ -458,6 +463,17 @@ final class PeekController {
             ready = (hidden ? atHide : atPeek) && settled(p.getNavigation().isDone(), p.getDeltaMovement())
                     && !busy && posed && gun.canFire() && !p.isSprinting() && now >= m.nextShot && now >= m.relocateUntil
                     && m.aimSince >= 0 && now - m.aimSince >= FireControl.delay(e, m, advice, suppress);
+            // Intimidation does not wait for a marksman's settle: once the muzzle is physically
+            // out and the gun can fire, start the pressure burst. Visible targets may upgrade to
+            // aimed fire on later shots; hidden ones keep distributing suppressive fire.
+            quickReady = atPeek && state.phase() == Phase.EXPOSED && posed && !busy && gun.canFire()
+                    && !p.isSprinting() && now >= m.nextShot && now >= m.relocateUntil && now >= m.hurtUntil
+                    && settled(p.getNavigation().isDone(), p.getDeltaMovement());
+            if (quickReady && m.aimSince < 0) m.aimSince = now; // immediate pressure does not wait for settle clock
+            // Do not stand in the open merely watching. If a just-exposed muzzle cannot start
+            // any suppressive fire almost immediately, retract at once instead of spectating.
+            if (!hidden && state.phase() == Phase.EXPOSED && state.shots() == 0
+                    && now - state.sinceTick() >= 2 && !quickReady) signal = Signal.CANCEL;
             boolean servicing = now < m.nextShot || now < m.relocateUntil || m.needsDraw
                     || gun != null && (gun.reloading() || gun.bolting() || gun.drawCooldownMs() > 0);
             if (hidden && atHide && stalled(now, ready, servicing)) {
@@ -466,9 +482,14 @@ final class PeekController {
                 cancel(level, e, m, p, now, "gun_unready", false);
                 return true;
             }
-            if (atPeek && state.phase() == Phase.EXPOSED && ready) {
-                clear = FireControl.clearShot(level, e, m, p, now);
-                if (!clear && canSuppress) { blindSuppress = true; clear = true; }
+            if (atPeek && state.phase() == Phase.EXPOSED) {
+                if (ready) {
+                    clear = FireControl.clearShot(level, e, m, p, now);
+                    if (!clear && canSuppress) { blindSuppress = true; clear = true; }
+                } else if (quickReady && canSuppress) {
+                    blindSuppress = true;
+                    clear = true;
+                }
             }
         }
         var input = new PeekCycle.Input(atHide, atPeek, ready, known, clear, releaseOnReturn, false, status);
@@ -478,7 +499,7 @@ final class PeekController {
             boolean walking = !p.getNavigation().isDone() || p.getDeltaMovement().horizontalDistanceSqr() >= .003;
             Vec3 lastPoint = new Vec3(lastEye.x(), lastEye.y(), lastEye.z());
             var result = blindSuppress
-                    ? FireControl.fireSuppression(level, e, m, p, now, order, lastPoint)
+                    ? FireControl.fireSuppression(level, e, m, p, now, order, lastPoint, false)
                     : FireControl.fire(level, e, m, p, now, advice, order, walking, state.budget().maxShots());
             if (result == FireControl.Outcome.WAIT) return true;
             step = result == FireControl.Outcome.SHOT || result == FireControl.Outcome.LAST_SHOT

@@ -6,6 +6,8 @@ package com.example.tacztactical.core;
  */
 public final class FocusPolicy {
     public static final int ARENA_SWITCH_HOLD_TICKS = 60;
+    /** Never walk past a plainly visible enemy at knife/room distance just to keep an old focus. */
+    public static final double IMMEDIATE_THREAT_RANGE_BLOCKS = 12.0;
 
     private FocusPolicy() {}
 
@@ -13,5 +15,10 @@ public final class FocusPolicy {
     public static boolean maySwitchArenaTarget(long now, long lastSeenAt) {
         if (lastSeenAt < 0 || lastSeenAt > now) return true;
         return now - lastSeenAt >= ARENA_SWITCH_HOLD_TICKS;
+    }
+
+    public static boolean immediateThreat(double distanceBlocks) {
+        return Double.isFinite(distanceBlocks) && distanceBlocks >= 0
+                && distanceBlocks <= IMMEDIATE_THREAT_RANGE_BLOCKS;
     }
 }

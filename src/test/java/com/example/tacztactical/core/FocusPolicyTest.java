@@ -21,4 +21,12 @@ class FocusPolicyTest {
         assertTrue(FocusPolicy.maySwitchArenaTarget(100, -1));
         assertTrue(FocusPolicy.maySwitchArenaTarget(100, 101));
     }
+
+    @Test void closeVisibleEnemyCannotBeIgnoredAsSecondaryWhileWalkingPast() {
+        assertEquals(12.0, FocusPolicy.IMMEDIATE_THREAT_RANGE_BLOCKS);
+        assertTrue(FocusPolicy.immediateThreat(0));
+        assertTrue(FocusPolicy.immediateThreat(12));
+        assertFalse(FocusPolicy.immediateThreat(12.01));
+        assertFalse(FocusPolicy.immediateThreat(Double.NaN));
+    }
 }

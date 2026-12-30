@@ -8,6 +8,7 @@ import com.example.tacztactical.core.RunTurnPolicy;
 import com.example.tacztactical.core.ContactManeuverPolicy;
 import com.example.tacztactical.core.ContactReactionPolicy;
 import com.example.tacztactical.core.SquadCoordinationPolicy;
+import com.example.tacztactical.core.MovementThreatPolicy;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
@@ -86,6 +87,20 @@ final class GunnerBrain {
         } else {
             m.directFireSince = -1;
             if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
+        }
+        // Walking in the open is never empty transit: if this is not a moment to run to cover,
+        // the muzzle stays up and real suppressive rounds go toward the last observed enemy point.
+        boolean movingNow = inMotion(p);
+        boolean preciseMovingShot = sighted && now >= m.relocateUntil && m.role != Role.MACHINE_GUNNER
+                && !m.role.needsWarningShot();
+        if (!directFire && m.advancePermit && m.peek == null && m.movement == MovementState.WALK && movingNow
+                && armedForWalkingSuppression(e, m, p, now) && !preciseMovingShot) {
+            Vec3 point = sighted && m.sight != null ? m.sight : e.lastSeen.add(0, Math.max(.8, p.getEyeHeight() * .6), 0);
+            if (m.aimSince < 0) m.aimSince = now;
+            look(p, point);
+            stance(m, p, true, false);
+            FireControl.fireSuppression(level, e, m, p, now, order, point, true);
+            return;
         }
         Vec3 contact = sighted ? m.sight : e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) { halt(m, p); return; }
@@ -428,7 +443,24 @@ final class GunnerBrain {
         return run && !m.handling().deliberateSupport(m.role) ? MovementState.RUN : MovementState.WALK;
     }
 
+    private static boolean inMotion(Pillager p) {
+        return !p.getNavigation().isDone() || p.getDeltaMovement().horizontalDistanceSqr() >= .003;
+    }
+
+    private static boolean armedForWalkingSuppression(Encounter e, Encounter.Member m, Pillager p, long now) {
+        return e.target != null && e.lastSeen != null && e.seenAt >= 0 && e.seenAt <= now && now - e.seenAt <= 80
+                && SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH;
+    }
+
     private static void move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {
+        long now = level.getGameTime();
+        if (!run) {
+            boolean armed = armedForWalkingSuppression(e, m, p, now);
+            boolean recentlyHit = now < m.hurtUntil || e.lastIncomingHitAt >= 0 && now - e.lastIncomingHitAt <= 20;
+            double enemyDistance = e.lastSeen == null ? Double.POSITIVE_INFINITY : p.position().distanceTo(e.lastSeen);
+            if (MovementThreatPolicy.choose(armed, armed, SquadTactics.health(p), recentlyHit,
+                    m.nearMissStress, enemyDistance) == MovementThreatPolicy.Mode.RUN_TO_COVER) run = true;
+        }
         Vec3 delta = destination.subtract(p.position());
         MovementState mode = tacticalMovement(m, run);
         // Route the actual destination before the vanilla distance clamp can put it in a river.

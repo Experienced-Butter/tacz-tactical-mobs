@@ -291,9 +291,10 @@ final class FireControl {
      * even without a current sight, with deliberate extra dispersion. Friendly lanes are still protected.
      */
     static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                                   long now, OrderType order, Vec3 aimPoint) {
+                                   long now, OrderType order, Vec3 aimPoint, boolean walking) {
         if (!m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
+        m.nextShot = now + 2;
         if (!service(level, e, m, p, now, false)) return Outcome.END;
         var start = p.getEyePosition();
         Vec3 delta = aimPoint.subtract(start);
@@ -322,7 +323,7 @@ final class FireControl {
             TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                     "suppress", true, "intent", "SUPPRESSIVE", "visibleTarget", false, "spreadDegrees", spread,
                     "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
-                    "walking", false, "aimPoint", aimPoint, "pos", p.position());
+                    "walking", walking, "aimPoint", aimPoint, "pos", p.position());
             if (outcome == Outcome.LAST_SHOT) {
                 m.burst = 0;
                 m.aimSince = -1;
