@@ -309,6 +309,14 @@ final class PeekController {
         return false;
     }
 
+    static PeekCycle.Step advance(PeekCycle.State state, long now, PeekCycle.Input input, Signal signal,
+                                  boolean quickReady, boolean blindSuppress) {
+        boolean quick = state.phase() == Phase.EXPOSED && quickReady && blindSuppress;
+        var gates = new PeekCycle.Input(input.atHide(), input.atPeek(), input.ready() || quick,
+                input.targetKnown(), input.clearShot(), input.cancel(), input.danger(), input.status());
+        return PeekCycle.event(state, now, gates, signal, PeekCycle.RUNTIME_OUT_TICKS, PeekCycle.RUNTIME_STALL_TICKS);
+    }
+
     /** True consumes this brain tick, even when a shot or cancellation has just ended the order. */
     boolean tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                  TacticAdvisor.Advice advice, OrderType order, boolean linked) {
@@ -495,7 +503,10 @@ final class PeekController {
             }
         }
         var input = new PeekCycle.Input(atHide, atPeek, ready, known, clear, releaseOnReturn, false, status);
-        var step = PeekCycle.tick(state, now, input, PeekCycle.RUNTIME_OUT_TICKS, PeekCycle.RUNTIME_STALL_TICKS);
+        if (blindSuppress && !FireControl.lane(level, e, p, new Vec3(lastEye.x(), lastEye.y(), lastEye.z()))) {
+            signal = Signal.CANCEL;
+        }
+        var step = advance(state, now, input, signal, quickReady, blindSuppress);
         consume(level, e, m, step);
         if (step.action() == Action.FIRE) {
             boolean walking = !p.getNavigation().isDone() || p.getDeltaMovement().horizontalDistanceSqr() >= .003;

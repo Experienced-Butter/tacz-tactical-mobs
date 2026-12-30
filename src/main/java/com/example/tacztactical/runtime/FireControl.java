@@ -166,7 +166,10 @@ final class FireControl {
     }
 
     static boolean lane(ServerLevel level, Encounter e, Pillager p, Vec3 end) {
-        var start = p.getEyePosition();
+        return laneFrom(level, e, p, p.getEyePosition(), end);
+    }
+
+    static boolean laneFrom(ServerLevel level, Encounter e, Pillager p, Vec3 start, Vec3 end) {
         if (!Perception.loadedBetween(level, start, end) || level.clip(new ClipContext(start, end,
                 ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) return false;
         for (var id : e.members.keySet()) {
@@ -184,6 +187,7 @@ final class FireControl {
         if (m.sightAt != now || m.sight == null) Perception.scan(level, e, m, p, now);
         if (!target.getUUID().equals(e.target) || m.sight == null || m.sightAt != now) return false;
         e.cover.remember(e.target, CoverCoordinator.point(target.getEyePosition()), now);
+        if (e.arena) e.phase.observe(m, e.target, now);
         return lane(level, e, p, m.sight);
     }
 
@@ -214,7 +218,7 @@ final class FireControl {
         LivingEntity target = CombatTarget.resolve(level, e);
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
-        if (m.role == Role.MACHINE_GUNNER) {
+        if (m.role == Role.MACHINE_GUNNER && !e.phase.aimed(m.id)) {
             // Sweep the latest observed lane instead of following the victim's head every round.
             Vec3 axis = SquadTactics.away(p.position(), m.sight);
             double sweep = Math.sin(m.shots * 0.6) * 1.4;

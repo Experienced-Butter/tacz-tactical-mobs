@@ -1,0 +1,291 @@
+package com.example.tacztactical.runtime;
+
+import com.example.tacztactical.core.MovementState;
+import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.cover.CoverTactics;
+import com.example.tacztactical.core.cover.CoverTactics.*;
+import com.example.tacztactical.core.cover.PeekCycle.Phase;
+import com.example.tacztactical.core.team.TeamPhasePlan;
+import com.example.tacztactical.core.team.TeamSnapshot;
+import com.example.tacztactical.core.terrain.TerrainMap;
+import com.example.tacztactical.integration.tacz.TaczGunAdapter;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.HashMap;
+import java.util.Optional;
+import java.util.UUID;
+
+import static com.example.tacztactical.core.team.TeamPhasePlan.Duty.*;
+import static com.example.tacztactical.core.team.TeamPhasePlan.Phase.HOLD_FIRE;
+import static com.example.tacztactical.core.cover.CoverTactics.Stance.STANDING;
+
+/** One optional station sortie. Only the phase executor drives motion and consumes trigger results. */
+final class TeamExposureDirector {
+    enum Intent { SUPPRESSIVE_ENTRY, SUPPRESSIVE_BURST, AIMED_FIRE, SUPPRESSIVE_CONTINUE }
+
+    record Observation(UUID target, Vec3 point, long tick) {
+        boolean fresh(UUID focus, long now, int age) {
+            return target != null && target.equals(focus) && point != null && tick >= 0 && tick <= now && now - tick <= age;
+        }
+    }
+
+    /** No reset on a missed shot, a squad report or a blind tick. */
+    static final class Burst {
+        int shots, continued;
+        long lastShot = -1;
+        Observation lastVisible;
+
+        void seen(Observation observation) {
+            lastVisible = observation;
+            continued = 0;
+        }
+
+        boolean canContinue(UUID focus, long now) {
+            return shots > 0 && continued < 2 && lastVisible != null && lastVisible.fresh(focus, now, 6);
+        }
+
+        Intent intent(boolean visible, boolean settled, UUID focus, long now) {
+            if (shots == 0) return Intent.SUPPRESSIVE_ENTRY;
+            if (!visible) return canContinue(focus, now) ? Intent.SUPPRESSIVE_CONTINUE : null;
+            return settled ? Intent.AIMED_FIRE : Intent.SUPPRESSIVE_BURST;
+        }
+
+        boolean record(Intent intent, FireControl.Outcome result, long now) {
+            if (!TeamPhaseDirector.fired(result) || now <= lastShot) return false;
+            shots++;
+            lastShot = now;
+            if (intent == Intent.SUPPRESSIVE_CONTINUE) continued++;
+            return true;
+        }
+
+        boolean expired(long exposed, long now) {
+            return shots >= 6 || now - exposed >= 18 || shots > 0 && now - lastShot > 6;
+        }
+    }
+
+    final UUID id;
+    private final UUID focus;
+    private final Candidate cover;
+    private final Peek window;
+    private final long issued, until;
+    private final Observation entry;
+    private final Burst burst = new Burst();
+    private Phase phase = Phase.HIDDEN;
+    private long exposed = -1, back = -1;
+
+    private TeamExposureDirector(UUID id, TeamPhasePlan plan, Candidate cover, Peek window, Observation entry) {
+        this.id = id;
+        this.focus = entry.target();
+        this.cover = cover;
+        this.window = window;
+        this.entry = entry;
+        issued = plan.issuedAt();
+        until = issued + plan.leaseTicks();
+    }
+
+    Phase phase() { return phase; }
+    Side side() { return phase == Phase.PEEK_OUT || phase == Phase.EXPOSED ? window.side() : null; }
+
+    static boolean eligible(TeamPhasePlan plan, TeamSnapshot.Member member) {
+        var a = plan.assignments().get(member.id());
+        return plan.phase() == HOLD_FIRE && a != null && a.duty() == OVERWATCH && member.hardCover()
+                && member.gun().live() && member.gun().rounds() >= 6 && !member.contact().recentlyHit()
+                && member.contact().distance() > PeekController.CLOSE_COVER_BREAK
+                && FireControl.burstLimit(member.role(), true, 6) >= 2;
+    }
+
+    static TeamPhasePlan publish(TeamPhasePlan draft, String member) {
+        var old = draft.assignments().get(member);
+        if (draft.phase() != HOLD_FIRE || old == null || old.duty() != OVERWATCH) return draft;
+        var orders = new HashMap<>(draft.assignments());
+        orders.put(member, new TeamPhasePlan.Assignment(SUPPRESS, TeamPhasePlan.Profile.STATIONARY,
+                Optional.empty(), old.sector(), 6));
+        return new TeamPhasePlan(draft.phase(), draft.issuedAt(), draft.leaseTicks(), draft.minimumFire(), orders);
+    }
+
+    static boolean singleStep(Foot hide, Peek peek) {
+        var out = peek.feet();
+        return peek.stance() == STANDING && hide.y() == out.y()
+                && Math.abs(hide.x() - out.x()) + Math.abs(hide.z() - out.z()) == 1;
+    }
+
+    static TeamExposureDirector offer(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+            TerrainMap map, CoverField field, TeamPhasePlan draft, Observation own, long now) {
+        var hide = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
+        if (own == null || !own.fresh(e.target, now, 12) || TeamPhaseDirector.pinned(m, now)
+                || m.peek != null || m.needsDraw || m.reloadStarted >= 0 || now < m.coverAfter || m.prone
+                || p.isSprinting() || !PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement())
+                || !PeekController.arrived(p.position(), hide) || !PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats))
+            return null;
+        var face = CoverTactics.assess(field, hide, e.cover.threats).face().orElse(null);
+        if (face == null) return null;
+        int x = hide.x() + face.dx() - map.originX(), z = hide.z() + face.dz() - map.originZ();
+        if (!map.inside(x, z)) return null;
+        int root = e.cover.segments(map)[map.index(x, z)];
+        if (root < 0) return null;
+        // Same segmented obstacle key as CoverField.candidates; never reserve a synthetic second member.
+        var key = (map.originX() + root % map.width()) + ":" + (map.originZ() + root / map.width());
+        if (now < m.avoidUntil && key.equals(m.avoidCover)) return null;
+        for (var peek : CoverTactics.peeks(field, hide, e.cover.threats, m.role, false)) {
+            if (!singleStep(hide, peek)) continue;
+            var candidate = new TeamExposureDirector(m.id, draft, new Candidate(key, hide), peek, own);
+            if (candidate.windowOpen(level, e, field, p, m, now)
+                    && CoverCoordinator.reserve(level, e, m, key, hide, now)) return candidate;
+        }
+        return null;
+    }
+
+    private boolean walkable(ServerLevel level, CoverField field, Pillager p, Foot goal) {
+        var delta = CoverField.center(goal).subtract(p.position());
+        var swept = p.getBoundingBox().expandTowards(delta);
+        return Math.abs(delta.y) <= .2 && delta.horizontalDistanceSqr() <= 2.25 && field.walkable(goal)
+                && HazardSensor.cool(level, new BlockPos(goal.x(), goal.y(), goal.z()))
+                && level.noCollision(p, swept) && level.getEntities(p, swept,
+                other -> other instanceof LivingEntity && other.isAlive() && !other.isSpectator()).isEmpty();
+    }
+
+    private boolean windowOpen(ServerLevel level, Encounter e, CoverField field, Pillager p, Encounter.Member m, long now) {
+        var end = CoverField.center(window.feet());
+        var eye = end.add(0, p.getEyeHeight(), 0);
+        var threats = e.cover.threats;
+        return !threats.isEmpty() && !PeekController.closeQuarters(end, threats.getFirst())
+                && !PeekController.closeQuarters(p.position(), threats.getFirst())
+                && PeekController.corridor(field, cover.hide(), window, threats)
+                && PeekController.atFiringPoint(field, end, window, m.role, threats, e.environment)
+                && walkable(level, field, p, cover.hide()) && walkable(level, field, p, window.feet())
+                && SquadManager.get(level).occupancy.free(e.id, id, null, window.feet(), now)
+                && (phase == Phase.EXPOSED || entry.fresh(e.target, now, 12)
+                && eye.distanceTo(entry.point()) <= FireControl.range(m.role, e.environment)
+                && FireControl.laneFrom(level, e, p, eye, entry.point()));
+    }
+
+    private void trace(ServerLevel level, Encounter e, String stage, Object reason, long now) {
+        var m = e.members.get(id);
+        TacticalTrace.log(level, e, m, "TEAM_EXPOSURE", "plan", issued, "sector", focus, "stage", stage,
+                "reason", reason, "hide", cover.hide(), "exit", window.feet(), "shots", burst.shots,
+                "zero", burst.shots == 0, "pair", burst.shots >= 2, "continued", burst.continued,
+                "exposedTicks", exposed < 0 ? 0 : (back < 0 ? now : back) - exposed,
+                "holdUntil", m == null ? -1 : m.peekHoldUntil);
+    }
+
+    void withdraw(ServerLevel level, Encounter e, long now, String reason) {
+        if (phase == Phase.WITHDRAW) return;
+        phase = Phase.WITHDRAW;
+        back = now;
+        trace(level, e, "retreat", reason, now);
+    }
+
+    /** Also used on CQB takeover: never stop another controller's path or release its exit. */
+    void release(ServerLevel level, Encounter e, long now, String reason) {
+        var m = e.members.get(id);
+        if (m != null) {
+            if (SquadManager.get(level).occupancy.owns(e.id, id, cover.hide(), false, now))
+                CoverCoordinator.release(level, e, m, false, reason);
+            m.coverAfter = Math.max(m.coverAfter, now + 12);
+        }
+        trace(level, e, "release", reason, now);
+    }
+
+    private static void step(Pillager p, Foot foot) {
+        var goal = CoverField.center(foot);
+        p.getMoveControl().setWantedPosition(goal.x, goal.y, goal.z, MovementState.WALK.speedMultiplier());
+    }
+
+    private String expose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, CoverField field, long now) {
+        if (!focus.equals(e.target) || now >= until || e.withdrawing()) return "order_lost";
+        if (now < m.hurtUntil) return "injured";
+        if (TeamPhaseDirector.pinned(m, now)) return "near_miss_hold";
+        if (!TeamPhaseDirector.fit(p) || p.isSprinting() || m.needsDraw || now < m.relocateUntil
+                || m.reloadStarted >= 0 || !p.getNavigation().isDone()) return "unready";
+        if (!windowOpen(level, e, field, p, m, now)) return "window_lost";
+        GunnerBrain.stance(m, p, true, false);
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
+        if (!TeamPhaseDirector.operable(m, g) || g.loadedRounds() < (phase == Phase.HIDDEN ? 6 : 1)
+                || !g.gunId().toString().equals(m.weapon) || m.role.needsWarningShot() && !m.warned) return "gun_lost";
+        boolean posed = m.aiming && g.aiming() && !g.prone() && !m.prone;
+        boolean ready = g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot;
+        if (phase == Phase.HIDDEN) {
+            if (!ready || !PeekController.arrived(p.position(), cover.hide())
+                    || !PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) return "hide_or_gun_lost";
+            if (!posed) return now - issued < 3 ? null : "not_raised";
+            m.aimSince = now;
+            m.burst = 0;
+            phase = Phase.PEEK_OUT;
+            trace(level, e, "start", "ready", now);
+        }
+        if (!posed || m.aimSince < 0) return "stance_lost";
+        boolean at = PeekController.atFiringPoint(field, p.position(), window, m.role, e.cover.threats, e.environment);
+        if (phase == Phase.PEEK_OUT) {
+            if (now - issued >= 14 || !ready) return "exit_timeout_or_unready";
+            if (!at) {
+                if (!PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) return "early_exposure";
+                var aim = entry.point();
+                p.getLookControl().setLookAt(aim.x, aim.y, aim.z, 30, 25);
+                step(p, window.feet());
+                return null;
+            }
+            phase = Phase.EXPOSED;
+            exposed = now;
+            trace(level, e, "exposed", "window", now);
+        }
+        if (!at || burst.expired(exposed, now)) return "window_or_budget";
+        var advice = TacticAdvisor.advise(m.local.primary(now));
+        boolean visible = Perception.visible(level, e, p, CombatTarget.resolve(level, e), FireControl.range(m.role, e.environment));
+        if (visible) {
+            if (!FireControl.clearShot(level, e, m, p, now) || !focus.equals(e.target)) return "direct_lane_blocked";
+            burst.seen(new Observation(focus, m.sight, now));
+        }
+        boolean settled = now - m.aimSince >= FireControl.delay(e, m, advice, false)
+                && PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement());
+        // A blind entry can finish its pair on the original personal report, never on a squad refresh.
+        var intent = !visible && burst.lastVisible == null && burst.shots == 1
+                ? Intent.SUPPRESSIVE_BURST : burst.intent(visible, settled, focus, now);
+        if (intent == null) return "continuation_expired";
+        var point = burst.lastVisible == null ? entry : burst.lastVisible;
+        if (!point.fresh(focus, now, 12) || p.getEyePosition().distanceTo(point.point()) > FireControl.range(m.role, e.environment)
+                || !FireControl.lane(level, e, p, point.point())) return "no_safe_lane";
+        if (!ready) return burst.shots > 0 && (g.shootCooldownMs() > 0 || now < m.nextShot) ? null : "not_ready";
+        var result = intent == Intent.AIMED_FIRE
+                ? FireControl.fire(level, e, m, p, now, advice, OrderType.HOLD, false, 6)
+                : FireControl.fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, point.point(), false);
+        boolean fired = burst.record(intent, result, now);
+        TacticalTrace.log(level, e, m, "TEAM_EXPOSURE", "plan", issued, "sector", focus, "stage", "attempt",
+                "intent", intent, "result", result, "shots", burst.shots, "visible", visible,
+                "sampleAge", now - point.tick(), "exposedTicks", now - exposed);
+        if (!fired) return "trigger_" + result;
+        e.phase.recordShot(level, e, m, now, result, intent.name(), false);
+        if (result == FireControl.Outcome.LAST_SHOT || g.loadedRounds() <= 1 || burst.lastVisible == null && burst.shots >= 2
+                || burst.shots >= 6 || burst.continued >= 2) return "burst_end";
+        return null;
+    }
+
+    /** True means the controller has released its reservation and must be discarded. */
+    boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        var manager = SquadManager.get(level);
+        var terrain = manager.arena.terrain();
+        var field = terrain == null ? null : new CoverField(level, terrain);
+        boolean owned = field != null && manager.occupancy.owns(e.id, id, cover.hide(), false, now)
+                && CoverCoordinator.reserve(level, e, m, cover.id(), cover.hide(), now);
+        if (phase != Phase.WITHDRAW) {
+            String reason = owned ? expose(level, e, m, p, field, now) : "lease_lost";
+            if (reason == null) return false;
+            withdraw(level, e, now, reason);
+        }
+        TeamPhaseDirector.lower(m, p);
+        GunnerBrain.stop(m, p);
+        boolean safe = owned && CoverTactics.assess(field, cover.hide(), e.cover.threats).status() == Status.SAFE;
+        boolean home = safe && PeekController.arrived(p.position(), cover.hide())
+                && PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats);
+        if (!home && safe && now - back < 14 && walkable(level, field, p, cover.hide())) {
+            step(p, cover.hide());
+            return false;
+        }
+        release(level, e, now, home ? "protected_return" : "return_blocked_or_timeout");
+        return true;
+    }
+}

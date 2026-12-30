@@ -323,7 +323,7 @@ final class SquadManager extends SavedData {
                         index++;
                         continue;
                     }
-                    if (member.needsDraw && !e.conflict.evacuating(member.id)) {
+                    if (member.needsDraw && !e.conflict.evacuating(member.id) && !e.phase.exposing(member.id)) {
                         if (member.peek != null) member.peek.cancel(level, e, member, p, now, "draw", false);
                         if (now < member.nextDraw) {
                             GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);
@@ -345,6 +345,7 @@ final class SquadManager extends SavedData {
                             Pillager observer = loaded(level, e, member.id);
                             if (observer != null && !member.needsDraw && !e.paused() && !e.waiting()) {
                                 Perception.scan(level, e, member, observer, tick);
+                                if (e.arena) e.phase.observe(member, e.target, tick);
                                 if (e.arena) e.cover.observe(level, e, member, observer, tick);
                             }
                         });
@@ -353,8 +354,10 @@ final class SquadManager extends SavedData {
                 }
                 if (p != null) {
                     PeekController peek = active && e.arena ? member.peek : null;
+                    var sortie = active && e.arena ? e.phase.sortie(member.id) : null;
                     GunnerAnimationServer.tick(level, e.id, member.id, p, now,
-                            peek == null ? null : peek.animationPhase(), peek == null ? null : peek.animationSide());
+                            sortie != null ? sortie.phase() : peek == null ? null : peek.animationPhase(),
+                            sortie != null ? sortie.side() : peek == null ? null : peek.animationSide());
                 }
                 index++;
             }
