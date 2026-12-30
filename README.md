@@ -2,17 +2,18 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，本轮验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，独立审查记录见 `docs/REVIEW.md`（审查进行时生成）。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)。
 
 ## 当前状态
 
 | 项目 | 结果 |
 |---|---|
 | 构建 | `gradlew.bat build --offline` 成功，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar` |
-| 自动化测试 | 13 个测试类，66 项 JUnit 5 测试全部通过（0 失败/错误/跳过） |
+| 自动化测试 | 22 个测试类，129 项 JUnit 5 测试全部通过（0 失败/错误/跳过） |
 | 专用服务器实机加载 | 成功，日志列出 `tacztactical` 与 `tacz`，`Done (...)` 正常，无模组运行时错误 |
-| RCON 实机命令 | `squad spawn` / `bounty spawn` / `debug state` / `clear` / `list` 均验证成功；七种角色均能装备真实 TaCZ 枪型并显示真实弹匣弹量 |
+| RCON 实机命令 | `squad spawn`（含 doctrine）/ `bounty spawn` / `debug state` / `clear` / `list` / `arena start/status/result/stop` 均验证成功 |
 | 存档恢复 | 生成 5 人小队 → 正常停服 → 重启 → 遭遇、成员、角色、枪械与弹量全部恢复 |
+| 怪物小队互斗实机 | 5v5 红蓝对局实测 5 场：line_infantry vs assault 双向互换均为 BLUE_WIN（line_infantry 两场均胜，但两次都在蓝方，不能排除位置/随机偏差）；fire_support vs overwatch 为 fire_support 胜；overwatch 镜像局 RED_WIN；最终构建 line_infantry vs fire_support 为 RED_WIN。真实 TaCZ 开火/命中/扣血/换弹与自动清理均发生 |
 | 真人客户端交火/画面 | **未验证**；本轮无真人玩家连接，未完成实弹射击、命中、换弹、第一枪预警、后撤掉落与客户端持枪渲染的实机确认 |
 
 ## 需求
@@ -58,10 +59,15 @@ gradlew.bat runClient --offline --console=plain
 |---|---|
 | `/tacztactical squad spawn` | 以 1 名有效玩家、默认编制部署游荡小队 |
 | `/tacztactical squad spawn <players> [requestedSize] [captain\|sniper\|machine_gunner]` | 按有效玩家数与请求人数/特殊位生成；实际编制仍受 `SquadPlanner` 档位、特殊位上限与地形替代约束 |
+| `/tacztactical squad spawn <players> [requestedSize] [role] <doctrine>` | 指定战术流派（`line_infantry` / `assault` / `fire_support` / `overwatch`）部署普通小队；另支持 `<players> <doctrine>` 简化形式。原有不写 doctrine 的命令保持兼容，默认 `line_infantry` |
 | `/tacztactical bounty spawn` | 生成独立独狼赏金猎人（狙击手） |
 | `/tacztactical squad list` | 列出遭遇、状态、人数、阵地与命令 |
-| `/tacztactical debug state` | 列出每名成员的角色、移动状态、真实枪型/弹量/换弹与开火统计 |
-| `/tacztactical squad clear` | 静默撤销全部遭遇并移除成员（不留物资） |
+| `/tacztactical debug state` | 列出每名成员的角色、移动状态、真实枪型/弹量/换弹、开火/命中统计、doctrine、targetKind、faction/rival |
+| `/tacztactical squad clear` | 撤销普通小队并停止活动竞技场，移除成员（不留物资） |
+| `/tacztactical arena start <redDoctrine> <blueDoctrine> [players] [requestedSize]` | 在命令位置开始一场 1v1 小队对 AI 竞技场；必须位于已加载、entity-ticking、足够宽阔通视的主世界地表；可用 `execute positioned x y z run ...` 指定场地中心 |
+| `/tacztactical arena status` | 查看倒计时/交战中/最近结果、双方存活数、生命、已发射/命中弹数、换弹次数、已用 tick |
+| `/tacztactical arena result` | 查看最近一场结构化 `ARENA_RESULT ...` 战果（服务器日志同步输出） |
+| `/tacztactical arena stop` | 立即清理当前竞技场双方与弹丸，不计战果；无活动时返回提示 |
 
 默认规模/编制为：1 人档默认 2 名（1—2），2 人档 3 名（3—4），3 人档 4 名（4—5），4+ 人档 5 名（5—7）；每队至少保留一名普通步枪手，特殊位（队长/狙击手/机枪手）最多一个。`spawn` 命令允许显式请求特殊位，便于管理/测试。
 
@@ -75,6 +81,15 @@ gradlew.bat runClient --offline --console=plain
 | `maxActiveGunners` | `8` | 同时活跃的持枪怪物上限（1—64） |
 | `netherWaitTicks` | `200` | 目标进入下界后等待返回的 tick 数（20 tick = 1 秒，范围 1—72000）；超时完整撤离且不留物资 |
 | `enableNotifications` | `true` | 是否向参战玩家发送队长阵亡等通知 |
+| `enableNaturalSpawning` | `true` | 是否允许在世界中围绕符合条件的在线主世界玩家自然生成游荡小队；命令不受影响 |
+| `naturalSpawnIntervalTicks` | `1200` | 自然生成检查间隔（tick）；每个间隔全世界只抽一次概率 |
+| `naturalSpawnChance` | `0.10` | 每个间隔触发一次生成尝试的概率（0—1）；无玩家/在竞技场/满容量/和平/无空间时放弃 |
+| `doctrineLineInfantryWeight` | `4.0` | 世界自然生成各流派相对权重之一；设为 `0` 即禁用该流派 |
+| `doctrineAssaultWeight` | `2.0` | 突击流派权重 |
+| `doctrineFireSupportWeight` | `2.0` | 火力支援流派权重 |
+| `doctrineOverwatchWeight` | `1.5` | 远距警戒流派权重 |
+| `arenaMaxMatchTicks` | `2400` | 竞技场战斗超时（不含倒计时）；到点按剩余生命总量判胜/平 |
+| `arenaCountdownTicks` | `30` | 竞技场生成后双方冻结的倒计时，期间不受伤/不开火 |
 
 配置未加载时运行时不会崩溃，并按禁用/默认值安全处理。
 
@@ -109,14 +124,50 @@ gradlew.bat runClient --offline --console=plain
 - `Perception` / `SquadManager.playerChanged`：玩家掉线挂起与恢复、下界等待—返回续战—超时完整撤离（无物资）、末地/其他模组维度立即消失、在线高速逃离卸载消失、停服存档恢复。
 - 小队整体以 `SavedData` 持久化（`tacztactical_squads`）；成员以 UUID/持久化标记与遭遇绑定，重载时重新 `draw`；实体卸载/重载/幽灵实体防复制/超时清理。
 
+### 通用对手与玩家专有语义门控
+
+- `Encounter` 新增 `TargetKind {PLAYER, SQUAD}`、`faction`、`doctrine/profile`、`arena/rival/withdrawn/confirmedHits` 等字段；旧存档缺省回退到 `PLAYER`、自身 faction、`line_infantry`、非 arena，旧构造器与 API 保持兼容。
+- `CombatTarget` 统一解析玩家或敌方小队成员；感知/掩体/精度/武器知识对两种对手通用，AI 对手的主手 TaCZ gunId 同样映射到武器类别。
+- 玩家专有行为只在 `playerMode()`（targetKind==PLAYER 且非 arena）执行：掉线挂起/登录恢复、下界等待/末地及模组维度处理、玩家通知/参与者集合、玩家物资结算、玩家条目的追踪卸载；SQUAD 对手走独立搜索超时 `Encounter.expireSearch(now)` 或竞技场 `ArenaRules` 结算，不会读取玩家列表或发送玩家提示。
+- 伤害归属同时覆盖 Player↔Squad 与 Squad↔Squad：TaCZ 发射时给弹丸标记 FIRED_SQUAD/FIRED_FACTION/FIRED_BY；`TacticalEvents.incoming` 在 Pre 阶段做白名单拦截（纯函数 `allowStampedBullet` / `allowDirectDamage` 真值表已由独立审查测试）：竞技场只允许对手 roster 的有效伤害，外部 TNT/火焰/无主箭/玩家/第三队与 arena 来源外溢全部取消；同阵营取消；非 arena 不同阵营小队被攻击可反击并受独立搜索超时约束。
+
+### 战术流派（`core.doctrine`）
+
+| 流派 id | 权重 | 进攻/谨慎 | 压制/侦察 | 偏好距离 | 特殊位偏好 | 编制倾向 |
+|---|---:|---|---|---|---|---|
+| `line_infantry` | 4.0 | .45 / .55 | .60 / .35 | 22 | CAPTAIN | 均衡步枪手、游击/霰弹护卫与队长 |
+| `assault` | 2.0 | .90 / .25 | .35 / .40 | 10 | CAPTAIN | 更多 ASSAULTER/SHOTGUNNER，高前压/绕侧 |
+| `fire_support` | 2.0 | .35 / .70 | .95 / .25 | 26 | MACHINE_GUNNER | 机枪手 + 步枪手稳固火力 |
+| `overwatch` | 1.5 | .25 / .85 | .55 / .85 | 36 | SNIPER | 远距狙击/谨慎侦察屏 |
+
+- `DoctrinePlanner` 复用 SquadPlanner 的人数档位/特殊位/地形约束并做流派化加权编制；自然生成用带真实 Terrain 的五参重载，竞技场/命令用四参重载；显式特殊位参数可替换偏好但不会突破每队一个特殊位。
+- `DoctrineSelection.choose` 支持启用集合 + 权重比例抽样，0/负/非有限权重禁用，全部无效返回 empty；`TacticalConfig.naturalWeights()` 提供的四个权重直接控制自然生成比例与内容开关。
+- 流派参数已接入 `SquadTactics` 选令、`GunnerBrain` 间距/掩体/前压、`FireControl` 预瞄与点射节奏；与玩家武器 TacticAdvisor 合用时保留“已识别近战威胁必须保持距离”等安全约束。
+
+### 竞技场与结构化战果（`runtime.ArenaDirector`）
+
+- `/tacztactical arena start ...` 生成红蓝两支 `arena=true`、互相 `rival`、`targetKind=SQUAD` 的队伍，各自持有不同 faction；默认沿 X 或 Z 轴在命令中心 ±18/16/20 格搜寻成对安全对射位（横向 ±12），需要约 45×30 的已加载、entity-ticking、无阻挡地表；倒计时内双方冻结且伤害门控关闭，倒计时后互相锁定进入 ENGAGED，使用真实 TaCZ 开火/换弹/伤害。若场地不足会回滚且不残留实体。
+- 比赛不占普通 `maxActiveGunners` 预算；成员不写普通 SavedData、不发玩家通知/物资、不掉落物品/经验，弹丸在结束时清理；活动只保留于当前服务器进程（不跨重启恢复）。
+- 每 tick 汇总双方存活与总生命，调用 `core.arena.ArenaRules`：一方全灭/撤退则另一方胜，双方同时失去或生命相等则平；达到 `arenaMaxMatchTicks` 按剩余生命总量高者胜、`<=1e-6` 差判平。结算写一行结构化日志并由 `/arena result` 返回，例如：
+
+```text
+ARENA_RESULT redDoctrine=line_infantry blueDoctrine=assault winner=BLUE_WIN ticks=156 redAlive=0 blueAlive=2 redHealth=0.00 blueHealth=6.00 redShots=59 blueShots=22 redHits=16 blueHits=12 redReloads=0 blueReloads=0 redWithdrawn=false blueWithdrawn=false redId=9ff70f blueId=e0e9dd
+```
+
+### 自然生成（`runtime.NaturalEncounterDirector`）
+
+- `ServerTickEvent` → `SquadManager.tick` 每 tick 仅做廉价间隔检查；间隔到后全世界只抽一次 `naturalSpawnChance`，无符合条件玩家、和平难度、普通枪手满 `maxActiveGunners`、已有 arena 或玩家周围 64 格内已有遭遇时不生成。
+- 选择一名非旁观有效主世界玩家，按 48 格内玩家数决定 1—4 人档位，选其背后半平面约 30 格、距任意玩家至少 24 格（普通索敌约 16 格外）的安全地表；用真实地表/射界采样生成 `SquadPlanner.Terrain`，按配置权重选流派并调用五参 `DoctrinePlanner.plan`，再经统一 `SquadDeployment.deploy` 生成初始 PATROL 的持久化小队。失败尝试消耗本次间隔但不扣其他状态；被禁用的流派（权重 0）不会被抽中。自然生成小队按普通遭遇持久化与结算。
+
 ## 尚未完成或未验证（重要）
 
-- **没有自然世界生成接入**：当前小队与赏金猎人仅通过管理员命令部署，还未实现按生物群系/结构的自动刷新、玩家数量动态遭遇导演的自然触发、或普通敌对怪物生成抑制事件。`PLAN.md` 中的自然生成/抑制部分仍待实现。
-- **真人实战未验证**：本机无法无人值守连接真实客户端，故实时发现、探头瞄准、开火命中/伤害、枪声/预警表现、换弹长窗口、压制玩家、玩家武器识别、队长阵亡通知、后撤留物资、掉线/维度切换等只经过单元测试与代码审查，不等于真人实机平衡验收。
+- **自然生成已接线但未做带真人玩家的实机观察**：`NaturalEncounterDirector` 的时钟/概率/禁用/配置边界由代码与单元/审查测试覆盖，专用服务器无玩家自动跳过；尚未在真实主世界长时间观察其实际刷新频率、生物群系/结构适配、与玩家建筑/普通怪物抑制的相互作用。当前生成只看地表/射界，不按生物群系或结构主题选择流派；普通敌对怪物生成抑制（避免玩家被夹击）仍未实现。`PLAN.md` 的完整遭遇导演/抑制部分仍待补齐。
+- **AI 互打已实机验证，但真人实战未验证**：本轮在真实专用服务器完成多场 5v5 AI-vs-AI，以真实 TaCZ 弹丸/伤害/换弹产生命中、扣血、击倒与结构化战果；这验证了互斗/发现/瞄准/开火/清理链路。但没有真人客户端连接，玩家进入探测、狙击第一枪预警观感、玩家被压制/受伤/通知/后撤物资、掉线/维度切换与 pvp 外的真人平衡仍属未验收。
 - **客户端表现未验证**：无自定义模型/动画/渲染层；TaCZ 枪械在掠夺者手中的显示、换弹/匍匐姿势、钻石头盔显示、枪口火光位置、第一人称观感、音效、F3/HUD 均未验收；队长识别目前依赖可见名牌/装备槽而非专门美术。
 - **无专用 UI/粒子/高级掩体动画**：草丛/树叶隐蔽仅规划、形状退化未完整实现为可玩系统；`BeliefField` 已实现并测试但运行时只做轻量势能/覆盖决策，未接成全图动态势场。
 - **数值为起调值**：默认 2/3/4/5 名、精度误差、探测距离、射速/换弹节奏、后撤阈值、物资内容均需真人试玩调校。
-- **性能只完成单体与命令级验证**：尚无多队同时交火、多名玩家、长时挂机或客户端 FPS 压测；上限默认 8，超过时运行时降级/限流行为需进一步压测。
+- **性能只完成小规模实机验证**：完成了多场 5v5（10 名活跃枪手）短时 arena、命令部署与存档恢复，尚无 2×7、多场并发、多玩家、长时挂机或客户端 FPS 压测；自然生成满预算后的调度压力需进一步压测。
+- **自迭代只提供基础接口**：`ARENA_RESULT` 结构化日志可供外部脚本读取做批量参数搜索，但尚无内置批量系列赛/自动改参/进化循环；AI 对 AI 的结果也不能替代真人“好玩/公平/可读”的判断。
 - **TaCZ 兼容范围固定为 1.2.0-hotfix2**；其他枪包/其他模组维度/改装件/脚本枪械未做广泛兼容验证。
 - `PLAN.md` 是完整产品计划；本仓库目前是其中核心垂直切片的 alpha 实现，不应视为 79 项全部完成。
 
@@ -125,6 +176,7 @@ gradlew.bat runClient --offline --console=plain
 | 包 | 职责 |
 |---|---|
 | `com.example.tacztactical.core` | 纯 Java 确定性战术规则与模型，无 Minecraft 依赖 |
+| `com.example.tacztactical.core.doctrine` / `core.arena` | 四战术流派、权重选择/编制规划；竞技场胜负快照判定（纯 Java） |
 | `com.example.tacztactical.integration.tacz` | 官方 TaCZ 唯一耦合适配层 |
 | `com.example.tacztactical.config` | NeoForge SERVER 配置 |
 | `com.example.tacztactical.runtime.catalog` | 官方默认枪型目录与角色默认枪型（纯 Java） |

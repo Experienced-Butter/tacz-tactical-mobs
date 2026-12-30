@@ -7,6 +7,9 @@ import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.WeaponKnowledge;
+import com.example.tacztactical.core.doctrine.DoctrineCatalog;
+import com.example.tacztactical.core.doctrine.DoctrineProfile;
+import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.LinkedHashMap;
@@ -17,9 +20,18 @@ import java.util.UUID;
 
 /** Server thread only. Neither the encounter nor its members retain level/entity references. */
 final class Encounter {
+    enum TargetKind { PLAYER, SQUAD }
     static final int NETHER_WAIT = 200;
     static final int OFFLINE_RETENTION = 20 * 60 * 60 * 24;
     final UUID id;
+    final UUID faction;
+    final TacticalDoctrine doctrine;
+    final DoctrineProfile profile;
+    final boolean arena;
+    TargetKind targetKind;
+    UUID rival; // Encounter UUID, not the currently focused member UUID.
+    int confirmedHits, lostShots, lostReloads;
+    boolean withdrawn;
     final Vec3 anchor;
     final int initialSize;
     final Map<UUID, Member> members = new LinkedHashMap<>();
@@ -38,7 +50,16 @@ final class Encounter {
     int checkedRoutes;
 
     Encounter(UUID id, Vec3 anchor, int initialSize) {
+        this(id, anchor, initialSize, id, TacticalDoctrine.defaultDoctrine(), false);
+    }
+
+    Encounter(UUID id, Vec3 anchor, int initialSize, UUID faction, TacticalDoctrine doctrine, boolean arena) {
         this.id = id;
+        this.faction = faction;
+        this.doctrine = doctrine;
+        this.profile = DoctrineCatalog.profile(doctrine);
+        this.arena = arena;
+        targetKind = arena ? TargetKind.SQUAD : TargetKind.PLAYER;
         this.anchor = anchor;
         this.initialSize = initialSize;
     }
@@ -50,32 +71,57 @@ final class Encounter {
         return member;
     }
 
-    boolean paused() { return pausedAt >= 0; }
-    boolean waiting() { return state == CombatState.WAITING; }
+    boolean playerMode() { return targetKind == TargetKind.PLAYER && !arena; }
+    boolean hostile(Encounter other) {
+        return other != null && !id.equals(other.id) && !faction.equals(other.faction) && arena == other.arena;
+    }
+    boolean paused() { return playerMode() && pausedAt >= 0; }
+    boolean waiting() { return playerMode() && state == CombatState.WAITING; }
     boolean withdrawing() { return state == CombatState.WITHDRAWING; }
     String code() { return id.toString().substring(0, 6); }
+    int shots() { return lostShots + members.values().stream().mapToInt(m -> m.shots).sum(); }
+    int reloads() { return lostReloads + members.values().stream().mapToInt(m -> m.reloads).sum(); }
 
-    void engage(UUID player, long now) {
-        if (paused() || waiting() || state == CombatState.ENDED) return;
-        if (!player.equals(target)) {
-            target = player;
+    /** Lock to the opposing roster without exposing its members' positions. An impact by a
+     * second shooter must not reset every gunner's aim or cancel an order every tick. */
+    void oppose(Encounter enemy, UUID memberId, long now) {
+        if (!hostile(enemy) || !enemy.members.containsKey(memberId) || paused() || waiting()
+                || state == CombatState.ENDED || (arena && rival != null && !rival.equals(enemy.id))) return;
+        if (targetKind == TargetKind.SQUAD && enemy.id.equals(rival) && enemy.members.containsKey(target)) return;
+        targetKind = TargetKind.SQUAD;
+        rival = enemy.id;
+        participants.clear();
+        unloadPending = false;
+        engage(memberId, now);
+    }
+
+    void engage(UUID opponent, long now) {
+        if (opponent == null || paused() || waiting() || state == CombatState.ENDED) return;
+        if (!opponent.equals(target)) {
+            target = opponent;
             lastSeen = clue = null;
             seenAt = -1;
             clearOrders();
-            reports = new WeaponKnowledge(player);
+            reports = new WeaponKnowledge(opponent);
             for (Member m : members.values()) {
                 m.forgetContact();
-                m.local = new WeaponKnowledge(player);
+                m.local = new WeaponKnowledge(opponent);
             }
         }
-        participants.add(player);
+        if (playerMode()) participants.add(opponent);
         if (!withdrawing()) state = CombatState.ENGAGED;
         alertUntil = now + 20;
-        searchUntil = now + (captain == null ? 180 : 300);
+        // Both player-facing and squad-facing encounters need a bounded search window.
+        // Arena matches ignore it so their own timeout/score rules arbitrate the result.
+        if (!arena) searchUntil = now + (captain == null ? 180 : 300);
     }
 
     void patrol() {
         target = null;
+        if (!arena) {
+            targetKind = TargetKind.PLAYER;
+            rival = null;
+        }
         state = CombatState.PATROL;
         reports = null;
         clearOrders();
@@ -94,7 +140,7 @@ final class Encounter {
     }
 
     void suspend(long now) {
-        if (paused()) return;
+        if (!playerMode() || paused()) return;
         pausedAt = now;
         interrupt();
     }
@@ -112,7 +158,7 @@ final class Encounter {
     }
 
     void enterNether(long now, int waitTicks) {
-        if (waiting()) return;
+        if (!playerMode() || waiting()) return;
         interrupt();
         state = CombatState.WAITING;
         waitUntil = now + (waitTicks > 0 ? waitTicks : NETHER_WAIT);
@@ -125,6 +171,13 @@ final class Encounter {
         alertUntil = now + 20;
         searchUntil = now + 180;
         for (Member m : members.values()) m.missingSince = -1;
+    }
+
+    /** Bounded search for non-arena encounters. Arena matches keep their own timeout/score rules. */
+    boolean expireSearch(long now) {
+        if (arena || target == null || state == CombatState.PATROL || now < searchUntil) return false;
+        patrol();
+        return true;
     }
 
     void clearOrders() {
@@ -147,8 +200,12 @@ final class Encounter {
 
     /** The key is scoped to this squad and shooter. Pellets can arrive on different ticks. */
     HitTracker.Result hit(Member m, WeaponCategory category, long firedAt, long now) {
+        return hit(target, m, category, firedAt, now);
+    }
+
+    HitTracker.Result hit(UUID shooter, Member m, WeaponCategory category, long firedAt, long now) {
         long trigger = firedAt >= 0 && firedAt <= now ? firedAt : now;
-        var result = hits.recordHit(target, m.id, m.role, category, trigger, now);
+        var result = hits.recordHit(shooter, m.id, m.role, category, trigger, now);
         m.hurtUntil = now + 40;
         if (result.escalated() && !withdrawing()) {
             if (captain != null) {
@@ -171,7 +228,7 @@ final class Encounter {
         long sightAt = -1, aimSince = -1, nextShot, nextMove, hurtUntil, relocateUntil, fallbackUntil;
         long perceptionTask, missingSince = -1, nextDraw, nextGuard;
         double targetSpeed, visibility = 1;
-        int burst, shots, reloads, playerCursor;
+        int burst, shots, reloads, candidateCursor;
         boolean warned, needsDraw, aiming, prone;
 
         Member(UUID id, Role role, int slot) {

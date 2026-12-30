@@ -4,6 +4,7 @@ import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.SquadPlanner;
 import com.example.tacztactical.core.WeaponKnowledge;
+import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import net.minecraft.core.BlockPos;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.nbt.ListTag;
@@ -19,6 +20,14 @@ final class EncounterCodec {
     static CompoundTag write(Encounter e) {
         CompoundTag tag = new CompoundTag();
         tag.putUUID("id", e.id);
+        tag.putUUID("faction", e.faction);
+        tag.putString("targetKind", e.targetKind.name());
+        if (e.rival != null) tag.putUUID("rival", e.rival);
+        tag.putBoolean("arena", e.arena);
+        tag.putString("doctrine", e.doctrine.id());
+        tag.putInt("confirmedHits", e.confirmedHits);
+        tag.putInt("lostShots", e.lostShots);
+        tag.putInt("lostReloads", e.lostReloads);
         tag.putInt("size", e.initialSize);
         tag.putString("state", e.state.name());
         if (e.target != null) tag.putUUID("target", e.target);
@@ -68,13 +77,22 @@ final class EncounterCodec {
         ListTag members = tag.getList("members", Tag.TAG_COMPOUND);
         if (members.isEmpty() || members.size() > SquadPlanner.MAX_SQUAD_SIZE) return null;
         int size = Math.clamp(tag.getInt("size"), members.size(), SquadPlanner.MAX_SQUAD_SIZE);
-        Encounter e = new Encounter(tag.getUUID("id"), anchor, size);
+        UUID id = tag.getUUID("id");
+        UUID faction = tag.hasUUID("faction") ? tag.getUUID("faction") : id;
+        var doctrine = TacticalDoctrine.byId(tag.getString("doctrine")).orElse(TacticalDoctrine.defaultDoctrine());
+        Encounter e = new Encounter(id, anchor, size, faction, doctrine, tag.getBoolean("arena"));
+        e.confirmedHits = Math.max(0, tag.getInt("confirmedHits"));
+        e.lostShots = Math.max(0, tag.getInt("lostShots"));
+        e.lostReloads = Math.max(0, tag.getInt("lostReloads"));
+        if ("SQUAD".equals(tag.getString("targetKind"))) e.targetKind = Encounter.TargetKind.SQUAD;
+        if (!e.playerMode() && tag.hasUUID("rival")) e.rival = tag.getUUID("rival");
         e.state = CombatState.valueOf(tag.getString("state"));
+        if (!e.playerMode() && (e.rival == null || id.equals(e.rival) || e.state == CombatState.WAITING)) return null;
         if (e.state == CombatState.ENDED || e.state == CombatState.DEAD) return null;
         if (tag.hasUUID("target")) {
             e.target = tag.getUUID("target");
             e.reports = new WeaponKnowledge(e.target);
-            e.participants.add(e.target);
+            if (e.playerMode()) e.participants.add(e.target);
         } else if (e.state != CombatState.PATROL && e.state != CombatState.ALERT) return null;
         e.lastSeen = position(tag, "contact");
         e.clue = position(tag, "clue");
@@ -82,8 +100,8 @@ final class EncounterCodec {
         e.seenAt = tag.getLong("seenAt");
         e.alertUntil = tag.getLong("alertUntil");
         e.searchUntil = tag.getLong("searchUntil");
-        e.waitUntil = tag.getLong("waitUntil");
-        e.pausedAt = tag.contains("pausedAt") ? tag.getLong("pausedAt") : -1;
+        e.waitUntil = e.playerMode() ? tag.getLong("waitUntil") : 0;
+        e.pausedAt = e.playerMode() && tag.contains("pausedAt") ? tag.getLong("pausedAt") : -1;
         if (e.target == null && e.paused() || e.waiting() && e.waitUntil <= 0) return null;
         e.withdrawUntil = tag.getLong("withdrawUntil");
         e.threatUntil = tag.getLong("threatUntil");
@@ -93,7 +111,7 @@ final class EncounterCodec {
         e.lostSpecialist = tag.getBoolean("lostSpecialist");
         for (Tag entry : tag.getList("participants", Tag.TAG_COMPOUND)) {
             CompoundTag person = (CompoundTag) entry;
-            if (person.hasUUID("id")) e.participants.add(person.getUUID("id"));
+            if (e.playerMode() && person.hasUUID("id")) e.participants.add(person.getUUID("id"));
         }
         for (Tag entry : members) {
             CompoundTag t = (CompoundTag) entry;

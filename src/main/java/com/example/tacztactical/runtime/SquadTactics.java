@@ -7,6 +7,7 @@ import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.core.doctrine.DoctrineProfile;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -87,7 +88,7 @@ final class SquadTactics {
             e.withdrawUntil = now + 320;
             e.command = new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil);
             for (var m : e.members.values()) m.nextMove = now + m.slot;
-            SquadManager.notifyParticipants(level, e, "敌方队长下令交替掩护后撤。");
+            if (e.playerMode()) SquadManager.notifyParticipants(level, e, "敌方队长下令交替掩护后撤。");
             return false;
         }
         e.proposedRear = null;
@@ -103,15 +104,25 @@ final class SquadTactics {
         } else if (TacticAdvisor.advise(e.reports.primary(now)).denseSuppression()) {
             order = OrderType.SUPPRESS;
         } else {
-            order = switch (Math.floorMod(e.orderIndex++, 3)) {
-                case 0 -> OrderType.SUPPRESS;
-                case 1 -> OrderType.FLANK;
-                default -> OrderType.OVERWATCH;
-            };
+            order = doctrineOrder(e.profile, e.orderIndex++);
         }
-        e.nextOrder = now + 60;
-        e.command = new CommandState(order, now, now + 5, now + 65);
+        int cadence = e.profile.aggression() >= .75 ? 40 : e.profile.caution() >= .8 ? 70 : 60;
+        e.nextOrder = now + cadence;
+        e.command = new CommandState(order, now, now + 5, e.nextOrder + 5);
         return false;
+    }
+
+    /** Threat response, weapon-specific advice and search take precedence over this rotation. */
+    static OrderType doctrineOrder(DoctrineProfile profile, int index) {
+        int phase = Math.floorMod(index, 3);
+        if (profile.aggression() >= .75) return phase == 1 ? OrderType.SUPPRESS : OrderType.FLANK;
+        if (profile.suppressionBias() >= .8) return phase == 2 ? OrderType.OVERWATCH : OrderType.SUPPRESS;
+        if (profile.reconBias() >= .75) return phase == 1 ? OrderType.SUPPRESS : OrderType.OVERWATCH;
+        return switch (phase) {
+            case 0 -> OrderType.SUPPRESS;
+            case 1 -> OrderType.FLANK;
+            default -> OrderType.OVERWATCH;
+        };
     }
 
     static boolean disengaged(Encounter e, long now) {

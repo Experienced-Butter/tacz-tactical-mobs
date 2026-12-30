@@ -33,6 +33,8 @@ final class SquadManager extends SavedData {
     static final String MARKER = "tacztactical.squad";
     private static final Factory<SquadManager> FACTORY = new Factory<>(SquadManager::new, SquadManager::load);
     final Map<UUID, Encounter> squads = new LinkedHashMap<>();
+    final ArenaDirector arena = new ArenaDirector();
+    final NaturalEncounterDirector.Clock naturalClock = new NaturalEncounterDirector.Clock();
     private final TimeSlicedScheduler senses = new TimeSlicedScheduler(12, 2);
 
     static SquadManager get(ServerLevel level) {
@@ -44,7 +46,7 @@ final class SquadManager extends SavedData {
                 ? TacticalConfig.MAX_ACTIVE_GUNNERS.get() : 0;
     }
 
-    int count() { return squads.values().stream().mapToInt(e -> e.members.size()).sum(); }
+    int count() { return squads.values().stream().filter(e -> !e.arena).mapToInt(e -> e.members.size()).sum(); }
 
     Encounter owner(Pillager p) {
         CompoundTag data = p.getPersistentData();
@@ -64,7 +66,7 @@ final class SquadManager extends SavedData {
         for (Tag entry : root.getList("squads", Tag.TAG_COMPOUND)) {
             try {
                 Encounter e = EncounterCodec.read((CompoundTag) entry);
-                if (e != null) manager.squads.putIfAbsent(e.id, e);
+                if (e != null && !e.arena) manager.squads.putIfAbsent(e.id, e);
             } catch (IllegalArgumentException ex) {
                 LogUtils.getLogger().warn("Skipping invalid tactical encounter: {}", ex.getMessage());
             }
@@ -74,7 +76,8 @@ final class SquadManager extends SavedData {
 
     @Override public CompoundTag save(CompoundTag root, HolderLookup.Provider registries) {
         ListTag list = new ListTag();
-        squads.values().forEach(e -> list.add(EncounterCodec.write(e)));
+        // Matches and their region tickets are session-only. Join rejects any orphaned marked UUID.
+        for (Encounter e : squads.values()) if (!e.arena) list.add(EncounterCodec.write(e));
         root.put("squads", list);
         return root;
     }
@@ -101,6 +104,8 @@ final class SquadManager extends SavedData {
     void lost(ServerLevel level, Encounter e, UUID id, boolean died) {
         var member = e.members.remove(id);
         if (member == null) return;
+        e.lostShots += member.shots;
+        e.lostReloads += member.reloads;
         senses.cancel(member.perceptionTask);
         e.hits.removeMember(id);
         e.proposedRear = null;
@@ -112,11 +117,12 @@ final class SquadManager extends SavedData {
         } else if (member.role == Role.SHOTGUNNER || member.role.isSpecial()) {
             e.lostSpecialist = true;
         }
-        if (e.members.isEmpty()) retire(level, e);
+        if (e.members.isEmpty() && !e.arena) retire(level, e);
         setDirty();
     }
 
     static void notifyParticipants(ServerLevel level, Encounter e, String text) {
+        if (!e.playerMode()) return;
         if (TacticalConfig.SPEC.isLoaded() && !TacticalConfig.ENABLE_NOTIFICATIONS.get()) return;
         for (UUID id : e.participants) {
             ServerPlayer player = level.getServer().getPlayerList().getPlayer(id);
@@ -127,7 +133,7 @@ final class SquadManager extends SavedData {
     void playerChanged(ServerLevel level, ServerPlayer player, boolean logout) {
         long now = level.getGameTime();
         for (Encounter e : List.copyOf(squads.values())) {
-            if (!player.getUUID().equals(e.target)) continue;
+            if (!e.playerMode() || !player.getUUID().equals(e.target)) continue;
             if (logout) e.suspend(now);
             else reconcile(level, e, player, now);
             setDirty();
@@ -135,6 +141,7 @@ final class SquadManager extends SavedData {
     }
 
     private boolean reconcile(ServerLevel level, Encounter e, ServerPlayer player, long now) {
+        if (!e.playerMode()) return true;
         if (e.paused() && now - e.pausedAt >= Encounter.OFFLINE_RETENTION) {
             retire(level, e);
             return false;
@@ -160,13 +167,23 @@ final class SquadManager extends SavedData {
     }
 
     void tick(ServerLevel level) {
-        if (squads.isEmpty()) return;
         long now = level.getGameTime();
         int budget = limit(), remaining = budget;
+        arena.tick(level, this, now);
+        if (budget > 0) NaturalEncounterDirector.tick(level, this, now, budget);
+        if (squads.isEmpty()) return;
         for (Encounter e : List.copyOf(squads.values())) {
-            ServerPlayer target = e.target == null ? null : level.getServer().getPlayerList().getPlayer(e.target);
-            if (e.target != null && !reconcile(level, e, target, now)) continue;
-            if (e.unloadPending && !e.paused() && !e.waiting() && e.target != null
+            if (e.arena && !arena.fighting()) {
+                for (var m : e.members.values()) {
+                    Pillager p = loaded(level, e, m.id);
+                    if (p != null) GunnerBrain.halt(m, p);
+                }
+                continue;
+            }
+            if (!e.playerMode()) CombatTarget.refresh(level, e, now);
+            ServerPlayer target = CombatTarget.player(level, e);
+            if (e.playerMode() && e.target != null && !reconcile(level, e, target, now)) continue;
+            if (e.playerMode() && e.unloadPending && !e.paused() && !e.waiting() && e.target != null
                     && e.members.keySet().stream().noneMatch(id -> {
                         Pillager nearby = loaded(level, e, id);
                         return nearby != null && nearby.distanceToSqr(target) <= 96 * 96;
@@ -176,19 +193,23 @@ final class SquadManager extends SavedData {
             }
             e.unloadPending = false;
             if (e.withdrawing() && now >= e.withdrawUntil) {
+                if (e.arena) { e.withdrawn = true; continue; }
                 retire(level, e); // Timed out / no usable path: no supplies.
                 continue;
             }
-            boolean active = remaining >= e.members.size() && !e.paused() && !e.waiting();
-            if (active) remaining -= e.members.size();
+            boolean active = e.arena || remaining >= e.members.size() && !e.paused() && !e.waiting();
+            if (active && !e.arena) remaining -= e.members.size();
             if (active && e.target != null) {
                 e.hits.expire(now);
                 if (!e.withdrawing()) {
-                    if (now >= e.searchUntil) e.patrol();
+                    if (e.expireSearch(now)) {
+                        // patrol() cleared target/orders; member ticks below see an idle squad.
+                    }
                     else if (now >= e.alertUntil) e.state = CombatState.SEARCH;
                 }
                 if (e.target != null && SquadTactics.update(level, e, now)) {
-                    settle(level, e);
+                    if (e.arena) { e.withdrawn = true; continue; }
+                    if (e.playerMode()) settle(level, e);
                     retire(level, e);
                     continue;
                 }
@@ -226,7 +247,8 @@ final class SquadManager extends SavedData {
                         member.aiming = member.prone = false;
                     }
                     if (member.perceptionTask == 0) {
-                        member.perceptionTask = senses.periodic(e.id, now, 6, tick -> {
+                        int interval = e.profile.reconBias() >= 0.75 ? 5 : 6;
+                        member.perceptionTask = senses.periodic(e.id, now, interval, tick -> {
                             Pillager observer = loaded(level, e, member.id);
                             if (observer != null && !member.needsDraw && !e.paused() && !e.waiting()) {
                                 Perception.scan(level, e, member, observer, tick);
@@ -238,12 +260,13 @@ final class SquadManager extends SavedData {
                 index++;
             }
         }
+        arena.finishWithdrawal(level, this, now);
         senses.tick(now);
         if (now % 20 == 0) setDirty();
     }
 
     private static void settle(ServerLevel level, Encounter e) {
-        if (!WithdrawalPolicy.canLeaveSupplies(WithdrawalPolicy.EndReason.TACTICAL_DISENGAGEMENT,
+        if (!e.playerMode() || !WithdrawalPolicy.canLeaveSupplies(WithdrawalPolicy.EndReason.TACTICAL_DISENGAGEMENT,
                 e.withdrawing(), e.settled) || !level.hasChunkAt(BlockPos.containing(e.anchor))) return;
         e.settled = true;
         for (ItemStack stack : List.of(new ItemStack(Items.IRON_INGOT, 4), new ItemStack(Items.COOKED_BEEF, 3),

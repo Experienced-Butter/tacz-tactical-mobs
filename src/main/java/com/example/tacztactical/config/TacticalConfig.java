@@ -1,6 +1,9 @@
 package com.example.tacztactical.config;
 
+import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import net.neoforged.neoforge.common.ModConfigSpec;
+
+import java.util.Map;
 
 /** Read the values from the server scheduler after the world config has loaded. */
 public final class TacticalConfig {
@@ -9,18 +12,48 @@ public final class TacticalConfig {
     public static final ModConfigSpec.IntValue MAX_ACTIVE_GUNNERS;
     public static final ModConfigSpec.IntValue NETHER_WAIT_TICKS;
     public static final ModConfigSpec.BooleanValue ENABLE_NOTIFICATIONS;
+    public static final ModConfigSpec.BooleanValue ENABLE_NATURAL_SPAWNING;
+    public static final ModConfigSpec.IntValue NATURAL_SPAWN_INTERVAL_TICKS;
+    public static final ModConfigSpec.DoubleValue NATURAL_SPAWN_CHANCE;
+    public static final ModConfigSpec.DoubleValue DOCTRINE_LINE_INFANTRY_WEIGHT;
+    public static final ModConfigSpec.DoubleValue DOCTRINE_ASSAULT_WEIGHT;
+    public static final ModConfigSpec.DoubleValue DOCTRINE_FIRE_SUPPORT_WEIGHT;
+    public static final ModConfigSpec.DoubleValue DOCTRINE_OVERWATCH_WEIGHT;
+    public static final ModConfigSpec.IntValue ARENA_MAX_MATCH_TICKS;
+    public static final ModConfigSpec.IntValue ARENA_COUNTDOWN_TICKS;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
         ENABLE_TACTICAL_AI = builder.comment("Enable tactical AI for designated squad members.")
                 .define("enableTacticalAI", true);
-        MAX_ACTIVE_GUNNERS = builder.comment("Maximum gunners running tactical AI at once per server level.")
+        MAX_ACTIVE_GUNNERS = builder.comment("Maximum regular gunners. The arena has a separate 2 x 7 budget.")
                 .defineInRange("maxActiveGunners", 8, 1, 64);
         NETHER_WAIT_TICKS = builder.comment("Ticks to wait for a target to return from the Nether (20 ticks per second).")
                 .defineInRange("netherWaitTicks", 200, 1, 72_000);
         ENABLE_NOTIFICATIONS = builder.comment("Send squad event notifications to encounter participants.")
                 .define("enableNotifications", true);
+        ENABLE_NATURAL_SPAWNING = builder.comment("Spawn patrols around eligible Overworld players. Commands are unaffected.")
+                .define("enableNaturalSpawning", true);
+        NATURAL_SPAWN_INTERVAL_TICKS = builder.defineInRange("naturalSpawnIntervalTicks", 1200, 100, 72_000);
+        NATURAL_SPAWN_CHANCE = builder.comment("Chance per interval, once per world, not per player.")
+                .defineInRange("naturalSpawnChance", 0.10, 0.0, 1.0);
+        DOCTRINE_LINE_INFANTRY_WEIGHT = builder.comment("Relative natural patrol weights. Zero disables that doctrine.")
+                .defineInRange("doctrineLineInfantryWeight", 4.0, 0.0, 100.0);
+        DOCTRINE_ASSAULT_WEIGHT = builder.defineInRange("doctrineAssaultWeight", 2.0, 0.0, 100.0);
+        DOCTRINE_FIRE_SUPPORT_WEIGHT = builder.defineInRange("doctrineFireSupportWeight", 2.0, 0.0, 100.0);
+        DOCTRINE_OVERWATCH_WEIGHT = builder.defineInRange("doctrineOverwatchWeight", 1.5, 0.0, 100.0);
+        ARENA_MAX_MATCH_TICKS = builder.comment("Fighting time, excluding the start countdown.")
+                .defineInRange("arenaMaxMatchTicks", 2400, 100, 72_000);
+        ARENA_COUNTDOWN_TICKS = builder.defineInRange("arenaCountdownTicks", 30, 1, 1200);
         SPEC = builder.build();
+    }
+
+    public static Map<TacticalDoctrine, Double> naturalWeights() {
+        if (!SPEC.isLoaded()) return Map.of();
+        return Map.of(TacticalDoctrine.LINE_INFANTRY, DOCTRINE_LINE_INFANTRY_WEIGHT.get(),
+                TacticalDoctrine.ASSAULT, DOCTRINE_ASSAULT_WEIGHT.get(),
+                TacticalDoctrine.FIRE_SUPPORT, DOCTRINE_FIRE_SUPPORT_WEIGHT.get(),
+                TacticalDoctrine.OVERWATCH, DOCTRINE_OVERWATCH_WEIGHT.get());
     }
 
     private TacticalConfig() {}

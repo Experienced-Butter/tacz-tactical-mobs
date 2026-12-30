@@ -139,3 +139,83 @@ Timeless & Classics Guns: Zero 1.2.0-hotfix2 (tacz)
   - 客户端渲染、第一人称/第三人称枪械模型、换弹/匍匐动画、钻石头盔外观、声音、性能 FPS。
 - 自然生成与普通敌对怪物生成抑制尚未实现；当前只有管理员命令部署。
 - 专用服务器 RCON 使用本地临时端口与密码，仅为本次验证，不写入仓库。
+
+---
+
+# 第二轮验证：怪物互斗、竞技场与战术流派（2026-12-30 中午）
+
+## 7. 构建与自动化测试
+
+最终执行 `gradlew.bat test --offline --console=plain` 与 `gradlew.bat build --offline --console=plain`：**BUILD SUCCESSFUL，EXIT=0**。
+
+- **22 个测试类、129 项 JUnit 5 测试，0 failures / 0 errors / 0 skipped**。
+- 新增 63 项相对上一轮 66 项：
+  - `core.doctrine`：DoctrineCatalog 5、DoctrineSelection 6、DoctrinePlanner 7，共 18；
+  - `core.arena`：ArenaRules 7；
+  - `runtime.DoctrineRuntimeTest`：12（含命令树、配置、旧存档回退、NBT 持久化、arena 隔离、自然时钟、流派选令/间距）；
+  - 独立审查 `review.pvp`：CommandGrammar 4、DamageGate 7、MatchAndRosterBoundary 8、SquadSaveIsolation 7，共 26。
+- 产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`，165,304 字节、98 条目；`jar tf` 检查 `com/tacz/`、`assets/tacz/`、`data/tacz/`、`META-INF/jarjar` 条目为 **0**，测试 class 条目为 0。TaCZ 仍是外部前置。
+- 审查期间主代理修复了：
+  - `GunnerBrain.preferredRange` 流派偏好距离与玩家武器建议融合时的 double→int 编译错误（四舍五入）；
+  - review 发现①：arena incoming 严格白名单化，外部 TNT/火/无主箭/玩家/第三队及 arena 来源外溢全部取消；`allowStampedBullet` 追加不同阵营检查、`allowDirectDamage` 要求 victimRival 非空且等于 shooterId、新增 rawOwner arena 外溢防护；
+  - review 发现②：非 arena SQUAD 对手加入独立搜索超时 `Encounter.expireSearch(now)`（无队长 180 / 有队长 300 tick，可见/命中的 engage 刷新，超时回 patrol 并恢复 PLAYER 模式）；arena 的 `searchUntil` 保持 0、不使用该超时，由 ArenaRules 计时/生命规则结算。
+- 抽取 `TacticalEvents.allowStampedBullet` / `allowDirectDamage` 包内纯函数后，独立 `DamageGateTest` 7 项真值表测试通过；`CommandGrammarTest` 4 项、`MatchAndRosterBoundaryTest` 8 项、`SquadSaveIsolationTest` 7 项亦全部通过。
+
+## 8. 真实专用服务器上的 AI-vs-AI 实机对局
+
+运行环境：真实 NeoForge 21.1.228 专用服务器（`runServer --offline`），官方 TaCZ 1.2.0-hotfix2，无真人玩家连接。通过 RCON 用 `fill` 在 (0,101,0) 附近铺设 49×33 的石头对射平台并 `forceload` 周围区块，然后执行：
+
+```text
+execute positioned 0 101 0 run tacztactical arena start <redDoctrine> <blueDoctrine> 4 4|5
+```
+
+每次均观察到 `Arena deployed: arena=countdown remaining=30 ... redAlive=5 blueAlive=5`，随后 `arena status` 进入 `arena=fighting`，双方真实 TaCZ 枪械自动开火、命中、扣血；结束后自动 `arena=idle`、`tacztactical squad list` 显示 `遭遇 0，普通枪手 0/8`（无残留、无玩家物资）。
+
+### 8.1 实机战果（均为 5v5，4 有效玩家档/请求 5 或 4 人；实际生成每队 5 名）
+
+| 轮次 | 红方 | 蓝方 | winner | ticks | 红/蓝存活 | 红/蓝生命 | 红/蓝开火 | 红/蓝命中 | 红/蓝换弹 | 备注 |
+|---|---|---|---|---:|---|---|---|---|---|---|
+| 1 | line_infantry | assault | BLUE_WIN | 156 | 0 / 2 | 0 / 6 | 59 / 22 | 16 / 12 | 0 / 0 | 换弹 0；真实战斗 |
+| 2 | assault | line_infantry | BLUE_WIN | 160 | 0 / 2 | 0 / 16.5 | 30 / 83 | 14 / 19 | 0 / 0 | 互换阵营/位置后蓝方仍胜 |
+| 3 | fire_support | overwatch | RED_WIN | 91 | 5 / 0 | 102.5 / 0 | 69 / 12 | 14 / 2 | 1 / 0 | 红方出现真实换弹 |
+| 4 | overwatch | overwatch | RED_WIN | 358 | 1 / 0 | 13.5 / 0 | 44 / 34 | 18 / 12 | 1 / 0 | 同流派镜像，蓝方全灭红方残 1；红方出现换弹 |
+| 5（最终构建） | line_infantry | fire_support | RED_WIN | 152 | 3 / 0 | 51 / 0 | 71 / 68 | 19 / 9 | 1 / 0 | 最终包含全部审查修复的构建；日志见下 |
+
+最终构建实机日志原文：
+
+```text
+[3012月2026 12:24:24.412] [Server thread/INFO] [com.example.tacztactical.runtime.ArenaDirector/]: ARENA_RESULT redDoctrine=line_infantry blueDoctrine=fire_support winner=RED_WIN ticks=152 redAlive=3 blueAlive=0 redHealth=51.00 blueHealth=0.00 redShots=71 blueShots=68 redHits=19 blueHits=9 redReloads=1 blueReloads=0 redWithdrawn=false blueWithdrawn=false redId=4576f4 blueId=075fc3
+```
+
+`tacztactical arena result` 返回同一行；`debug state` 在赛前可见红方 `[RIFLEMAN, ASSAULTER, CAPTAIN, RIFLEMAN, SHOTGUNNER]`、蓝方 `[RIFLEMAN, ASSAULTER, CAPTAIN, SHOTGUNNER, ASSAULTER]` 及真实枪械/弹量（含 `hk_mp5a5`、`m1014`、`m4a1`、`glock_17`）。
+
+### 8.2 流派/命令实机
+
+`execute positioned -40 70 -40 run tacztactical squad spawn 4 5 fire_support` 实际返回：
+
+```text
+已部署 409f7f [RIFLEMAN, ASSAULTER, RIFLEMAN, SHOTGUNNER, MACHINE_GUNNER]，阵地 -17, 66, -48 doctrine=fire_support
+```
+
+`debug state` 显示 `targetKind=PLAYER arena=false`、`MACHINE_GUNNER WALK tacz:m249 弹量 75`、`SHOTGUNNER m1014 弹量 6` 等；`squad clear` 后 `list` 为 0。`arena` 结束后 `squad list` 为 `遭遇 0，普通枪手 0/8`，确认 arena 不占普通容量且清理完整。服务器日志无相关 `ERROR/Exception`，正常 `stop` 退出。
+
+## 9. 本轮子代理实际计数
+
+| 子代理 | 助手回复 | 工具调用 | 结果 |
+|---|---:|---:|---|
+| astra-doctrine-core（战术流派与竞技场规则核心） | 26 | 25 | 完整交付 7 主类 + 4 测试类（25 项新核心测试） |
+| astra-runtime-pvp（运行时重构） | 16 | 42 | 中途平台失败；已落盘目标抽象/事件/部署/方向骨架，主代理与替代代理续完 |
+| astra-runtime-pvp-finish（替代补完） | 20 | 29 | 落盘 ArenaDirector/NaturalEncounterDirector/命令/流派行为/DoctrineRuntimeTest；最终编译前平台中断，主代理修 1 行类型错误并完成构建 |
+| astra-pvp-review（独立审查） | 21 | 34 | 落盘 4 测试类 26 项与实质缺陷发现；最终报告前平台中断，主代理应用其审查建议并整理文档 |
+
+均满足至少 15 条有内容助手回复与至少 15 次工具调用。
+
+## 10. 本轮未验证 / 已知限制
+
+- 未进行真人客户端对局或画面验收；AI 互打已实机确认开火/命中/扣血/换弹/结算/清理，但以下仍只经过单元/审查测试，不声称实机通过：
+  - 自然生成在真实玩家周边的实际刷新频率、群系/结构适配及长时间稳定性（专用服务器本轮无玩家，自然生成自动跳过）；
+  - 玩家与小队互动的完整回归（虽然代码路径保留且有旧测试/静态审查，但本轮实机重点是 AI 互打）；
+  - 客户端持枪/卧姿/头盔渲染、音画预警与 FPS。
+- 普通敌对怪物生成抑制仍未实现；自然生成流派只按权重、玩家数/地形约束，不按生物群系主题选择。
+- `ARENA_RESULT` 只提供单场结构化结果与最近结果查询；没有内置批量循环、自动换边（需外部脚本多次 RCON 命令）或自动调参；AI 互打结果不足以单独证明玩家体验更好。
+- 5 场只是功能与自迭代接口验证，不是平衡统计（样本太小，line_infantry/assault 双向均 BLUE_WIN，提示可能有位置/先后手/随机偏差，值得后续用批量自动化做换边对照）。

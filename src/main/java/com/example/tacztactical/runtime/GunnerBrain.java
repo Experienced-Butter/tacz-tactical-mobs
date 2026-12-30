@@ -5,6 +5,7 @@ import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.core.doctrine.DoctrineProfile;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.monster.Pillager;
@@ -41,7 +42,7 @@ final class GunnerBrain {
         Vec3 contact = sighted ? m.sight : e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) { halt(m, p); return; }
         if (now >= m.nextMove) {
-            m.nextMove = now + 16 + m.slot % 4;
+            m.nextMove = now + (e.profile.aggression() >= .75 ? 12 : 16) + m.slot % 4;
             position(level, e, m, p, contact, sighted, advice, order, now, index);
         }
         if (!m.movement.canShoot() || p.isSprinting()) {
@@ -110,7 +111,9 @@ final class GunnerBrain {
                 else stop(m, p);
             }
             case ASSAULTER -> {
-                Vec3 goal = contact.add(away.scale(7)).add(flank.scale(order == OrderType.FLANK ? 9 : 5));
+                boolean push = e.profile.aggression() >= .75 && !advice.keepDistance();
+                int spacing = push ? 5 : e.profile.caution() >= .8 ? 13 : 7;
+                Vec3 goal = contact.add(away.scale(spacing)).add(flank.scale(order == OrderType.FLANK || push ? 9 : 5));
                 move(level, m, p, goal, distance > 15);
             }
             case MACHINE_GUNNER -> stop(m, p);
@@ -119,15 +122,25 @@ final class GunnerBrain {
                 else stop(m, p);
             }
             case RIFLEMAN, CAPTAIN -> {
-                if (advice.keepDistance() && distance < 13 && here.distanceToSqr(e.anchor) < 12 * 12) {
+                int preferred = preferredRange(e.profile, advice);
+                boolean stepBack = advice.keepDistance() && distance < 13 || e.profile.caution() >= .8 && distance < 18;
+                if (stepBack && here.distanceToSqr(e.anchor) < 12 * 12) {
                     move(level, m, p, here.add(away.scale(4)).add(flank.scale(2)), false);
-                } else if (distance > advice.preferredRangeBlocks() + 8) {
-                    move(level, m, p, contact.add(away.scale(advice.preferredRangeBlocks())), distance > 40);
-                } else if (m.role == Role.CAPTAIN && here.distanceToSqr(e.anchor) > 7 * 7) {
+                } else if (distance > preferred + 8) {
+                    Vec3 goal = contact.add(away.scale(preferred));
+                    if (order == OrderType.FLANK) goal = goal.add(flank.scale(5));
+                    move(level, m, p, goal, distance > 40);
+                } else if (m.role == Role.CAPTAIN && e.profile.aggression() < .75 && here.distanceToSqr(e.anchor) > 7 * 7) {
                     move(level, m, p, e.anchor, false);
                 } else stop(m, p);
             }
         }
+    }
+
+    /** Even an assault team respects a positively identified close-range threat. */
+    static int preferredRange(DoctrineProfile profile, TacticAdvisor.Advice advice) {
+        int range = (int) Math.round((2.0 * profile.preferredRangeBlocks() + advice.preferredRangeBlocks()) / 3.0);
+        return advice.keepDistance() ? Math.max(range, advice.preferredRangeBlocks()) : range;
     }
 
     /** Two candidate rays at most per reposition. Prefer hard cover; otherwise retain a lateral move. */

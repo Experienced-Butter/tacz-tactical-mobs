@@ -10,6 +10,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.BlockTags;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
@@ -22,10 +23,10 @@ final class Perception {
         return p != null && p.isAlive() && !p.isRemoved() && !p.isSpectator() && !p.isCreative();
     }
 
-    static boolean visible(ServerLevel level, Pillager mob, ServerPlayer player, double range) {
-        if (!valid(player) || player.level() != level || player.isInvisible() || mob.isAlliedTo(player)
-                || mob.distanceToSqr(player) > range * range) return false;
-        return loadedBetween(level, mob.position(), player.position()) && mob.hasLineOfSight(player);
+    static boolean visible(ServerLevel level, Encounter e, Pillager mob, LivingEntity enemy, double range) {
+        if (!CombatTarget.valid(level, e, mob, enemy) || enemy.isInvisible()
+                || mob.distanceToSqr(enemy) > range * range) return false;
+        return loadedBetween(level, mob.position(), enemy.position()) && mob.hasLineOfSight(enemy);
     }
 
     static boolean loadedBetween(ServerLevel level, Vec3 a, Vec3 b) {
@@ -41,69 +42,69 @@ final class Perception {
     }
 
     static void scan(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, long now) {
-        ServerPlayer player;
-        if (e.target == null) {
-            double range = m.role.needsWarningShot() ? 48 : 16;
-            player = null;
+        boolean idle = e.target == null;
+        LivingEntity enemy = CombatTarget.resolve(level, e);
+        double range = m.role.needsWarningShot() ? 80 : 56;
+        if (idle || !visible(level, e, mob, enemy, range)) {
+            m.sight = null;
+            if (!idle && (e.playerMode() || (e.lastSeen != null && now - e.seenAt < 30))) return;
+            if (idle) range = m.role.needsWarningShot() ? 48 : 16;
+            enemy = null;
             double best = range * range;
             int rays = 0;
-            var players = level.players();
+            var candidates = CombatTarget.candidates(level, e);
             Vec3 look = mob.getViewVector(1F);
-            for (int i = 0; i < players.size() && rays < 4; i++) {
-                m.playerCursor %= players.size();
-                ServerPlayer candidate = players.get(m.playerCursor++);
+            for (int i = 0; i < candidates.size() && rays < 4; i++) {
+                m.candidateCursor %= candidates.size();
+                LivingEntity candidate = candidates.get(m.candidateCursor++);
                 double d = mob.distanceToSqr(candidate);
-                if (d > best || !valid(candidate) || !inView(look, candidate.getEyePosition().subtract(mob.getEyePosition()))) continue;
+                if (d > best || !inView(look, candidate.getEyePosition().subtract(mob.getEyePosition()))) continue;
                 rays++;
-                if (visible(level, mob, candidate, range) && d <= range * range * visibility(level, candidate)) {
+                if (visible(level, e, mob, candidate, range) && d <= range * range * visibility(level, candidate)) {
                     best = d;
-                    player = candidate;
+                    enemy = candidate;
                 }
             }
-            if (player == null) {
-                m.sight = null;
+            if (enemy == null) {
                 if (e.state == CombatState.ALERT && now >= e.alertUntil) e.state = CombatState.PATROL;
                 return;
             }
-            if (m.role == Role.SNIPER && best > 16 * 16) {
+            if (idle && m.role == Role.SNIPER && best > 16 * 16) {
                 // Only this observer may pre-aim; no squad target, participant or fire authority.
-                m.sight = player.getBoundingBox().getCenter();
+                m.sight = enemy.getBoundingBox().getCenter();
                 m.sightAt = now;
                 e.state = CombatState.ALERT;
                 e.alertUntil = now + 20;
                 return;
             }
-        } else {
-            player = level.getServer().getPlayerList().getPlayer(e.target);
-            if (!visible(level, mob, player, m.role.needsWarningShot() ? 80 : 56)) {
-                m.sight = null;
-                return;
-            }
+            if (enemy instanceof Pillager p) e.rival = SquadManager.get(level).owner(p).id;
         }
-        observe(level, e, m, mob, player, now);
+        observe(level, e, m, mob, enemy, now);
     }
 
-    private static void observe(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, ServerPlayer player, long now) {
-        e.engage(player.getUUID(), now);
-        e.lastSeen = player.position();
+    private static void observe(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, LivingEntity enemy, long now) {
+        e.engage(enemy.getUUID(), now);
+        e.lastSeen = enemy.position();
         e.seenAt = now;
         e.clue = null;
-        Vec3 center = player.getBoundingBox().getCenter();
+        Vec3 center = enemy.getBoundingBox().getCenter();
         m.targetSpeed = m.sight == null || now <= m.sightAt ? 0 : center.distanceTo(m.sight) / (now - m.sightAt);
         m.sight = center;
         m.sightAt = now;
-        m.visibility = visibility(level, player);
-        WeaponObservation report = new WeaponObservation(player.getUUID(), weapon(player.getMainHandItem()), now, m.visibility);
+        m.visibility = visibility(level, enemy);
+        WeaponObservation report = new WeaponObservation(enemy.getUUID(), weapon(enemy.getMainHandItem()), now, m.visibility);
         m.local.observe(report);
         Pillager captain = SquadManager.loaded(level, e, e.captain);
         if (captain != null && captain.distanceToSqr(mob) < 40 * 40) e.reports.observe(report);
     }
 
-    static void hit(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, ServerPlayer attacker,
+    static boolean hit(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, LivingEntity attacker,
                     long now, long firedAt, String gunId) {
-        e.engage(attacker.getUUID(), now);
+        if (e.playerMode()) e.engage(attacker.getUUID(), now);
+        boolean counted = e.hit(attacker.getUUID(), m, classify(gunId), firedAt, now).counted();
+        if (!counted || !attacker.getUUID().equals(e.target)) return counted;
         if (inView(mob.getViewVector(1F), attacker.getEyePosition().subtract(mob.getEyePosition()))
-                && visible(level, mob, attacker, 56)) observe(level, e, m, mob, attacker, now);
+                && visible(level, e, mob, attacker, 56)) observe(level, e, m, mob, attacker, now);
         else if (e.lastSeen == null || now - e.seenAt > 10) {
             // The victim learns a sector, not the hidden shooter's distance, height or coordinates.
             Vec3 diff = attacker.position().subtract(mob.position());
@@ -112,7 +113,7 @@ final class Perception {
             e.seenAt = now;
             e.clue = mob.position().add(12 * Math.cos(sector), 0, 12 * Math.sin(sector));
         }
-        e.hit(m, classify(gunId), firedAt, now);
+        return counted;
     }
 
     private static WeaponCategory weapon(ItemStack stack) {
@@ -125,10 +126,10 @@ final class Perception {
         return WeaponCategory.valueOf(GunCatalog.classify(gunId).name());
     }
 
-    private static double visibility(ServerLevel level, ServerPlayer player) {
-        double visibility = player.isCrouching() ? 0.85 : 1;
+    private static double visibility(ServerLevel level, LivingEntity enemy) {
+        double visibility = enemy.isCrouching() ? 0.85 : 1;
         for (int dy = 0; dy <= 1; dy++) {
-            var state = level.getBlockState(player.blockPosition().above(dy));
+            var state = level.getBlockState(enemy.blockPosition().above(dy));
             if (state.is(Blocks.TALL_GRASS) || state.is(Blocks.FERN) || state.is(Blocks.LARGE_FERN)
                     || state.is(Blocks.VINE) || state.is(BlockTags.CROPS) || state.is(BlockTags.LEAVES)) visibility -= 0.28;
         }

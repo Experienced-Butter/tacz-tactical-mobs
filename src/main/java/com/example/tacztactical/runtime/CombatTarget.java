@@ -1,0 +1,65 @@
+package com.example.tacztactical.runtime;
+
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
+import net.minecraft.world.entity.monster.Pillager;
+
+import java.util.ArrayList;
+import java.util.List;
+import java.util.UUID;
+
+/** Resolve a contact afresh. Never hand a player's UUID to the mob lookup (or vice versa).
+ * A roster lock alone grants neither coordinates to the brain nor permission to shoot. */
+final class CombatTarget {
+    private CombatTarget() {}
+
+    static ServerPlayer player(ServerLevel level, Encounter e) {
+        return e.playerMode() && e.target != null ? level.getServer().getPlayerList().getPlayer(e.target) : null;
+    }
+
+    static LivingEntity resolve(ServerLevel level, Encounter e) {
+        if (e.target == null) return null;
+        if (e.playerMode()) return player(level, e);
+        Encounter enemy = SquadManager.get(level).squads.get(e.rival);
+        return e.hostile(enemy) && enemy.members.containsKey(e.target) ? SquadManager.loaded(level, enemy, e.target) : null;
+    }
+
+    static List<? extends LivingEntity> candidates(ServerLevel level, Encounter e) {
+        if (e.playerMode()) return level.players();
+        var result = new ArrayList<Pillager>();
+        for (Encounter enemy : SquadManager.get(level).squads.values()) {
+            if (!e.hostile(enemy) || (e.rival != null && !e.rival.equals(enemy.id))) continue;
+            for (UUID id : enemy.members.keySet()) {
+                Pillager p = SquadManager.loaded(level, enemy, id);
+                if (p != null) result.add(p);
+            }
+        }
+        return result;
+    }
+
+    static boolean valid(ServerLevel level, Encounter e, Pillager observer, LivingEntity enemy) {
+        if (enemy == null || enemy.level() != level || !enemy.isAlive() || enemy.isRemoved()) return false;
+        if (e.playerMode()) return enemy instanceof ServerPlayer p && Perception.valid(p) && !observer.isAlliedTo(p);
+        // Vanilla considers unteamed illagers allied. Only the validated encounter roster decides here.
+        if (!(enemy instanceof Pillager p)) return false;
+        Encounter owner = SquadManager.get(level).owner(p);
+        return e.hostile(owner) && (e.rival == null || owner.id.equals(e.rival))
+                && level.isPositionEntityTicking(p.blockPosition());
+    }
+
+    /** When a target is lost, bind another live member by roster order, not by hidden position. */
+    static void refresh(ServerLevel level, Encounter e, long now) {
+        if (e.playerMode() || e.rival == null || resolve(level, e) != null) return;
+        Encounter enemy = SquadManager.get(level).squads.get(e.rival);
+        if (e.hostile(enemy)) {
+            for (UUID id : enemy.members.keySet()) {
+                if (SquadManager.loaded(level, enemy, id) != null) {
+                    e.engage(id, now);
+                    return;
+                }
+            }
+        }
+        if (!e.arena) e.patrol(); // ArenaDirector arbitrates elimination before running the brains.
+    }
+}

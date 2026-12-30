@@ -2,60 +2,135 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.SquadPlanner;
+import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
-import com.example.tacztactical.runtime.catalog.GunCatalog;
 import com.mojang.brigadier.CommandDispatcher;
 import com.mojang.brigadier.arguments.IntegerArgumentType;
-import net.minecraft.ChatFormatting;
+import com.mojang.brigadier.arguments.StringArgumentType;
+import com.mojang.brigadier.builder.RequiredArgumentBuilder;
+import com.mojang.brigadier.context.CommandContext;
 import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.SharedSuggestionProvider;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.chat.Component;
-import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.Difficulty;
-import net.minecraft.world.entity.EntityType;
-import net.minecraft.world.entity.EquipmentSlot;
 import net.minecraft.world.entity.monster.Pillager;
-import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
-import net.minecraft.world.phys.Vec3;
 
-import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
-import java.util.UUID;
+import java.util.Random;
 
 import static com.mojang.brigadier.arguments.IntegerArgumentType.getInteger;
+import static com.mojang.brigadier.arguments.StringArgumentType.getString;
 import static net.minecraft.commands.Commands.argument;
 import static net.minecraft.commands.Commands.literal;
 
 final class SquadCommands {
-    private static final int RADIUS = 26;
+    private static final List<String> IDS = Arrays.stream(TacticalDoctrine.values()).map(TacticalDoctrine::id).toList();
+    private static final TacticalDoctrine DEFAULT = TacticalDoctrine.defaultDoctrine();
     private SquadCommands() {}
+
+    private static RequiredArgumentBuilder<CommandSourceStack, String> doctrine(String name) {
+        return argument(name, StringArgumentType.word()).suggests((c, b) -> SharedSuggestionProvider.suggest(IDS, b));
+    }
+
+    private static TacticalDoctrine parse(CommandContext<CommandSourceStack> c, String name) {
+        return TacticalDoctrine.byId(getString(c, name)).orElse(null);
+    }
 
     static void register(CommandDispatcher<CommandSourceStack> dispatcher) {
         var size = argument("requestedSize", IntegerArgumentType.integer(1, SquadPlanner.MAX_SQUAD_SIZE))
-                .executes(c -> spawn(c.getSource(), getInteger(c, "players"), getInteger(c, "requestedSize"), Role.CAPTAIN));
+                .executes(c -> sized(c, null, DEFAULT));
         for (Role role : List.of(Role.CAPTAIN, Role.SNIPER, Role.MACHINE_GUNNER)) {
             size.then(literal(role.name().toLowerCase(Locale.ROOT))
-                    .executes(c -> spawn(c.getSource(), getInteger(c, "players"), getInteger(c, "requestedSize"), role)));
+                    .executes(c -> sized(c, role, DEFAULT))
+                    .then(doctrine("doctrine").executes(c -> sized(c, role, parse(c, "doctrine")))));
         }
-        var spawn = literal("spawn").executes(c -> spawn(c.getSource(), 1, 0, Role.CAPTAIN))
+        size.then(doctrine("doctrine").executes(c -> sized(c, null, parse(c, "doctrine"))));
+        var players = argument("players", IntegerArgumentType.integer(1, 64))
+                .executes(c -> spawn(c.getSource(), getInteger(c, "players"), 0, null, DEFAULT)).then(size);
+        // Use literals next to a numeric argument: a word argument would also accept numbers.
+        for (var d : TacticalDoctrine.values()) {
+            players.then(literal(d.id()).executes(c -> spawn(c.getSource(), getInteger(c, "players"), 0, null, d)));
+        }
+        var spawn = literal("spawn").executes(c -> spawn(c.getSource(), 1, 0, null, DEFAULT)).then(players);
+        var blue = doctrine("blueDoctrine").executes(c -> start(c, 4, 0))
                 .then(argument("players", IntegerArgumentType.integer(1, 64))
-                        .executes(c -> spawn(c.getSource(), getInteger(c, "players"), 0, Role.CAPTAIN)).then(size));
+                        .executes(c -> start(c, getInteger(c, "players"), 0))
+                        .then(argument("requestedSize", IntegerArgumentType.integer(1, SquadPlanner.MAX_SQUAD_SIZE))
+                                .executes(c -> start(c, getInteger(c, "players"), getInteger(c, "requestedSize")))));
         dispatcher.register(literal("tacztactical").requires(s -> s.hasPermission(2))
                 .then(literal("squad").then(spawn)
                         .then(literal("list").executes(c -> list(c.getSource(), false)))
                         .then(literal("clear").executes(c -> clear(c.getSource()))))
-                .then(literal("bounty").then(literal("spawn").executes(c -> spawn(c.getSource(), 1, 1, Role.BOUNTY_HUNTER))))
+                .then(literal("bounty").then(literal("spawn").executes(c -> spawn(c.getSource(), 1, 1, Role.BOUNTY_HUNTER, DEFAULT))))
+                .then(literal("arena")
+                        .then(literal("start").then(doctrine("redDoctrine").then(blue)))
+                        .then(literal("status").executes(c -> arenaInfo(c.getSource(), false)))
+                        .then(literal("result").executes(c -> arenaInfo(c.getSource(), true)))
+                        .then(literal("stop").executes(c -> stop(c.getSource()))))
                 .then(literal("debug").then(literal("state").executes(c -> list(c.getSource(), true)))));
+    }
+
+    private static int sized(CommandContext<CommandSourceStack> c, Role special, TacticalDoctrine doctrine) {
+        return spawn(c.getSource(), getInteger(c, "players"), getInteger(c, "requestedSize"), special, doctrine);
+    }
+
+    private static int start(CommandContext<CommandSourceStack> c, int players, int requested) {
+        CommandSourceStack source = c.getSource();
+        var red = parse(c, "redDoctrine");
+        var blue = parse(c, "blueDoctrine");
+        if (red == null || blue == null) return invalidDoctrine(source);
+        ServerLevel level = source.getLevel();
+        SquadManager manager = SquadManager.get(level);
+        String error = manager.arena.start(level, manager, source.getPosition(), red, blue, players, requested);
+        if (error != null) return arenaError(source, "failure", "无法启动竞技场：%s", error);
+        source.sendSuccess(() -> arenaText("start", "竞技场已部署：%s", manager.arena.status(level)), true);
+        return 1;
+    }
+
+    private static int arenaInfo(CommandSourceStack source, boolean result) {
+        ServerLevel level = source.getServer().overworld();
+        ArenaDirector arena = SquadManager.get(level).arena;
+        String last = arena.lastResult();
+        if (result && last == null) return arenaError(source, "no_result", "尚无已结算的竞技场对局。");
+        String text = result ? last : arena.status(level) + (!arena.active() && last != null ? " 最近结果：" + last : "");
+        source.sendSuccess(() -> result ? arenaText("result", "最近战果：%s", text)
+                : arenaText("status", "竞技场状态：%s", text), false);
+        return 1;
+    }
+
+    private static int stop(CommandSourceStack source) {
+        ServerLevel level = source.getServer().overworld();
+        SquadManager manager = SquadManager.get(level);
+        if (!manager.arena.stop(level, manager)) return arenaError(source, "inactive", "当前没有进行中的竞技场对局。");
+        source.sendSuccess(() -> arenaText("stop", "竞技场已停止，两队已清理，不计战果。"), true);
+        return 1;
+    }
+
+    private static Component arenaText(String key, String fallback, Object... args) {
+        return Component.translatableWithFallback("message.tacztactical.command.arena." + key, fallback, args);
+    }
+
+    private static int arenaError(CommandSourceStack source, String key, String fallback, Object... args) {
+        source.sendFailure(arenaText(key, fallback, args));
+        return 0;
+    }
+
+    private static int invalidDoctrine(CommandSourceStack source) {
+        source.sendFailure(Component.translatableWithFallback("message.tacztactical.command.doctrine.invalid",
+                "未知流派，可用：%s", String.join(", ", IDS)));
+        return 0;
     }
 
     private static int clear(CommandSourceStack source) {
         ServerLevel level = source.getServer().overworld();
         SquadManager manager = SquadManager.get(level);
         int count = manager.squads.size();
+        manager.arena.stop(level, manager);
         for (Encounter squad : List.copyOf(manager.squads.values())) manager.retire(level, squad);
         source.sendSuccess(() -> Component.literal("已撤销 " + count + " 场遭遇。"), true);
         return count;
@@ -64,14 +139,21 @@ final class SquadCommands {
     private static int list(CommandSourceStack source, boolean detail) {
         ServerLevel level = source.getServer().overworld();
         SquadManager manager = SquadManager.get(level);
-        source.sendSuccess(() -> Component.literal("遭遇 " + manager.squads.size() + "，枪手 " + manager.count()
+        source.sendSuccess(() -> Component.literal("遭遇 " + manager.squads.size() + "，普通枪手 " + manager.count()
                 + "/" + SquadManager.limit()), false);
+        if (detail) {
+            arenaInfo(source, false);
+            if (manager.arena.active() && manager.arena.lastResult() != null) arenaInfo(source, true);
+        }
         for (Encounter e : manager.squads.values()) {
             source.sendSuccess(() -> Component.literal(e.code() + " " + e.state + (e.paused() ? " 离线挂起" : "")
                     + " 成员 " + e.members.size() + "/" + e.initialSize + " 阵地 " + BlockPos.containing(e.anchor).toShortString()
+                    + " doctrine=" + e.doctrine.id() + " targetKind=" + e.targetKind + " arena=" + e.arena
                     + (e.waiting() ? " 等待余刻 " + Math.max(0, e.waitUntil - (e.paused() ? e.pausedAt : level.getGameTime())) : "")
                     + (e.command == null ? "" : " 指令 " + e.command.type())), false);
             if (!detail) continue;
+            source.sendSuccess(() -> Component.literal("  faction=" + e.faction + " rival=" + e.rival + " target=" + e.target
+                    + " shots=" + e.shots() + " hits=" + e.confirmedHits + " reloads=" + e.reloads()), false);
             for (var m : e.members.values()) {
                 String gun = level.getEntity(m.id) instanceof Pillager p ? TaczGunAdapter.snapshot(p)
                         .map(g -> g.gunId() + " 弹量 " + g.loadedRounds() + (g.reloading() ? " 换弹" : ""))
@@ -88,97 +170,23 @@ final class SquadCommands {
         return 0;
     }
 
-    private static int spawn(CommandSourceStack source, int players, int requested, Role special) {
+    private static int spawn(CommandSourceStack source, int players, int requested, Role special, TacticalDoctrine doctrine) {
+        if (doctrine == null) return invalidDoctrine(source);
         ServerLevel level = source.getLevel();
         if (level.dimension() != Level.OVERWORLD) return fail(source, "战术遭遇仅在主世界生成。");
-        // Operator/console scenarios may pre-deploy a patrol with `/execute positioned ...` before
-        // anyone joins. Normal encounter discovery still requires a player to enter its awareness.
         if (level.getDifficulty() == Difficulty.PEACEFUL) return fail(source, "和平难度无法保留掠夺者。");
         if (SquadManager.limit() == 0) return fail(source, "战术 AI 未启用或配置尚未加载。");
         SquadManager manager = SquadManager.get(level);
-        // Admin scenarios explicitly request a terrain template; the planner still enforces tier/elite caps.
-        List<Role> roles = special == Role.BOUNTY_HUNTER ? List.of(special)
-                : SquadPlanner.plan(players, requested == 0 ? SquadPlanner.plan(players).size() : requested,
-                        new SquadPlanner.Terrain(true, true, true), special);
+        // An operator may pre-deploy via execute positioned, even with no players online.
+        var roles = SquadDeployment.roles(doctrine, players, requested, special, new Random(level.random.nextLong()));
         if (roles.size() + manager.count() > SquadManager.limit()) return fail(source, "超过枪手上限，请先清理已有遭遇。");
-        List<Vec3> positions = formation(level, source.getPosition(), roles.size());
-        if (positions.isEmpty()) return fail(source, "附近已加载区块没有足够的安全地表，请换一个位置。");
-        Encounter e = new Encounter(UUID.randomUUID(), positions.getFirst(), roles.size());
-        List<Pillager> prepared = new ArrayList<>();
-        for (int i = 0; i < roles.size(); i++) {
-            Role role = roles.get(i);
-            Pillager mob = EntityType.PILLAGER.create(level);
-            if (mob == null) return fail(source, "无法创建掠夺者。");
-            Vec3 pos = positions.get(i);
-            float yaw = level.random.nextFloat() * 360;
-            if (role == Role.BOUNTY_HUNTER) {
-                // Face the requested ambush lane; no live player position or target is assigned.
-                Vec3 lane = source.getPosition().subtract(pos);
-                yaw = (float) Math.toDegrees(Math.atan2(-lane.x, lane.z));
-            }
-            mob.moveTo(pos.x, pos.y, pos.z, yaw, 0);
-            if (!level.noCollision(mob)) return fail(source, "编队位置被占用，请重试。");
-            prepare(mob);
-            mob.getPersistentData().putUUID(SquadManager.MARKER, e.id);
-            mob.setCustomName(Component.translatable("entity.tacztactical.role." + role.name().toLowerCase(Locale.ROOT))
-                    .withStyle(role == Role.CAPTAIN ? ChatFormatting.GOLD : ChatFormatting.GRAY));
-            if (role == Role.CAPTAIN) {
-                mob.setCustomNameVisible(true);
-                mob.setItemSlot(EquipmentSlot.HEAD, new ItemStack(Items.DIAMOND_HELMET));
-                mob.setDropChance(EquipmentSlot.HEAD, 0);
-            }
-            var guns = GunCatalog.defaultsForRole(role.name());
-            String gun = guns.get(level.random.nextInt(guns.size()));
-            if (!TaczGunAdapter.equip(mob, TaczGunAdapter.createLoadedGun(ResourceLocation.parse(gun)))) {
-                return fail(source, "无法装备 TaCZ 枪型 " + gun + "，请检查枪包与前置版本。");
-            }
-            prepared.add(mob);
-            e.add(mob.getUUID(), role);
-        }
-        manager.squads.put(e.id, e); // Synchronous join events must be able to validate the entire roster.
-        boolean committed = false;
-        try {
-            for (Pillager p : prepared) {
-                if (!level.addFreshEntity(p)) return fail(source, "生成被拦截，已撤销整队。");
-            }
-            committed = true;
-            manager.setDirty();
-        } finally {
-            if (!committed) manager.retire(level, e);
-        }
+        var positions = SquadDeployment.formation(level, source.getPosition(), roles.size(), null);
+        var result = SquadDeployment.deploy(level, manager, roles, positions, doctrine, source.getPosition(), null);
+        if (result.squad() == null) return fail(source, result.error());
+        Encounter e = result.squad();
         String adjusted = requested > 0 && roles.size() != requested ? "（人数档位调整为 " + roles.size() + " 人）" : "";
         source.sendSuccess(() -> Component.literal("已部署 " + e.code() + " " + roles + adjusted + "，阵地 "
-                + BlockPos.containing(e.anchor).toShortString()), true);
+                + BlockPos.containing(e.anchor).toShortString() + " doctrine=" + doctrine.id()), true);
         return roles.size();
-    }
-
-    static void prepare(Pillager mob) {
-        mob.goalSelector.removeAllGoals(g -> true);
-        mob.targetSelector.removeAllGoals(g -> true);
-        mob.setTarget(null);
-        mob.setCanJoinRaid(false);
-        mob.setCanPickUpLoot(false);
-        mob.setPersistenceRequired();
-        mob.setSprinting(false);
-    }
-
-    private static List<Vec3> formation(ServerLevel level, Vec3 origin, int count) {
-        double start = level.random.nextDouble() * Math.PI * 2;
-        for (int attempt = 0; attempt < 16; attempt++) {
-            double angle = start + attempt * Math.PI / 8;
-            BlockPos center = BlockPos.containing(origin.add(RADIUS * Math.cos(angle), 0, RADIUS * Math.sin(angle)));
-            List<Vec3> spots = new ArrayList<>();
-            for (int i = 0; i < 25; i++) {
-                int slot = (12 + i * 7) % 25;
-                BlockPos column = center.offset((slot % 5 - 2) * 2, 0, (slot / 5 - 2) * 2);
-                Vec3 pos = SquadTactics.surface(level, Vec3.atBottomCenterOf(column));
-                if (pos == null) continue;
-                if (!spots.isEmpty() && Math.abs(pos.y - spots.getFirst().y) > 3) continue;
-                if (level.players().stream().anyMatch(p -> p.position().subtract(pos).horizontalDistanceSqr() <= 18 * 18)) continue;
-                spots.add(pos);
-                if (spots.size() == count) return spots;
-            }
-        }
-        return List.of();
     }
 }

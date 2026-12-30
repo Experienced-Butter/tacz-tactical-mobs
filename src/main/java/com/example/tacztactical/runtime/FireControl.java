@@ -7,7 +7,7 @@ import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.monster.Pillager;
@@ -53,19 +53,21 @@ final class FireControl {
         if (!m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return;
         int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
-        boolean suppress = order == OrderType.SUPPRESS || e.withdrawing() || m.role == Role.MACHINE_GUNNER;
+        boolean suppress = order == OrderType.SUPPRESS || e.withdrawing() || m.role == Role.MACHINE_GUNNER
+                || order == OrderType.HOLD && m.role == Role.RIFLEMAN && e.profile.suppressionBias() >= .8;
         int delay = m.role.needsWarningShot() ? 24 : suppress ? 7 : advice.cautiousPeek() ? 14 : 10;
+        if (!suppress && !m.role.needsWarningShot() && e.profile.caution() >= .8) delay += 3;
         if (aimTicks < delay) return;
         m.nextShot = now + 2;
         if (!service(m, p, now, false)) return;
-        ServerPlayer target = level.getServer().getPlayerList().getPlayer(e.target);
+        LivingEntity target = CombatTarget.resolve(level, e);
         double range = switch (m.role) {
             case SHOTGUNNER -> 12;
             case ASSAULTER -> 21;
             case SNIPER, BOUNTY_HUNTER -> 80;
             default -> 52;
         };
-        if (!Perception.visible(level, p, target, range)) return;
+        if (!Perception.visible(level, e, p, target, range)) return;
         Vec3 point = target.getBoundingBox().getCenter();
         if (m.role == Role.MACHINE_GUNNER) {
             // Sweep the latest observed lane instead of following the victim's head every round.
