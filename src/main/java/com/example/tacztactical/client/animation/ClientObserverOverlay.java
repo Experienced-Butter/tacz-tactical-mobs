@@ -24,6 +24,7 @@ import net.neoforged.neoforge.common.NeoForge;
 import net.neoforged.neoforge.event.level.LevelEvent;
 
 import java.util.ArrayList;
+import java.lang.reflect.Method;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -47,6 +48,8 @@ public final class ClientObserverOverlay {
     private static boolean fresh;
     private static boolean announced;
     private static boolean routeAnnounced;
+    private static boolean glowAnnounced;
+    private static final Method SET_SHARED_FLAG = sharedFlagSetter();
 
     private record Entry(int entityId, UUID uuid, int color, List<ObserverOverlayPayload.Point> path) {}
     private record GlowState(int entityId, boolean originalGlow, String originalTeam, int color) {}
@@ -67,6 +70,29 @@ public final class ClientObserverOverlay {
                     .createCompositeState(false));
 
     private ClientObserverOverlay() {}
+
+    private static Method sharedFlagSetter() {
+        try {
+            Method method = net.minecraft.world.entity.Entity.class.getDeclaredMethod("setSharedFlag", int.class, boolean.class);
+            method.setAccessible(true);
+            return method;
+        } catch (ReflectiveOperationException ex) {
+            throw new IllegalStateException("Cannot access the client entity shared-flag setter", ex);
+        }
+    }
+
+    /**
+     * Entity#setGlowingTag is a server-side writer: on a client it reads the old synced flag
+     * back into setSharedFlag, so it cannot turn a local outline on (or off). Write flag 6
+     * through the same shared-flag setter the server sync uses; this is local attachment data.
+     */
+    private static void setClientGlowing(net.minecraft.world.entity.Entity entity, boolean glowing) {
+        try {
+            SET_SHARED_FLAG.invoke(entity, 6, glowing);
+        } catch (ReflectiveOperationException ex) {
+            throw new IllegalStateException("Cannot update the local observer outline flag", ex);
+        }
+    }
 
     public static void register() {
         NeoForge.EVENT_BUS.addListener(ClientObserverOverlay::tick);
@@ -133,7 +159,7 @@ public final class ClientObserverOverlay {
             }
             PlayerTeam team = teamFor(board, entry.color);
             if (mob.getTeam() != team) board.addPlayerToTeam(mob.getScoreboardName(), team);
-            if (!mob.isCurrentlyGlowing()) mob.setGlowingTag(true);
+            if (!mob.isCurrentlyGlowing()) setClientGlowing(mob, true);
         }
         var iterator = GLOWING.entrySet().iterator();
         while (iterator.hasNext()) {
@@ -141,6 +167,10 @@ public final class ClientObserverOverlay {
             if (active.contains(tracked.getKey())) continue;
             restoreOne(client.level, tracked.getKey(), tracked.getValue());
             iterator.remove();
+        }
+        if (!glowAnnounced && !GLOWING.isEmpty()) {
+            glowAnnounced = true;
+            LogUtils.getLogger().info("Observer colored glow active: {} outlined member(s).", GLOWING.size());
         }
         discardEmptyOwnTeams(board);
     }
@@ -167,7 +197,7 @@ public final class ClientObserverOverlay {
             if (original != null && !original.getName().startsWith(TEAM_PREFIX))
                 board.addPlayerToTeam(mob.getScoreboardName(), original);
         }
-        mob.setGlowingTag(state.originalGlow);
+        setClientGlowing(mob, state.originalGlow);
     }
 
     private static PlayerTeam teamFor(Scoreboard board, int rgb) {
@@ -253,5 +283,6 @@ public final class ClientObserverOverlay {
         sequence = 0;
         announced = false;
         routeAnnounced = false;
+        glowAnnounced = false;
     }
 }
