@@ -292,15 +292,35 @@ final class CoverCoordinator {
         var field = new CoverField(level, map);
         var candidates = field.candidates(threats, nearest, segments, reserved);
         candidates.removeIf(c -> occupied.contains(c.hide()));
+        // Never award a cover cell already occupied by the opposing squad: sharing a trunk
+        // produced absurd face-to-face "coexistence". This is live position, not hidden intent.
+        if (rival != null) {
+            var enemyFeet = new ArrayList<Foot>();
+            for (var id : rival.members.keySet()) {
+                Pillager enemy = SquadManager.loaded(level, rival, id);
+                if (enemy != null && enemy.isAlive()) enemyFeet.add(new Foot(enemy.getBlockX(), enemy.getBlockY(), enemy.getBlockZ()));
+            }
+            candidates.removeIf(c -> enemyFeet.stream().anyMatch(f -> f.equals(c.hide())
+                    || CoverField.center(f).distanceToSqr(CoverField.center(c.hide())) < 16.0));
+        }
         var plan = CoverTactics.plan(field, free, candidates, threats, (member, candidate) -> {
             var actor = e.members.get(UUID.fromString(member.id()));
             if (now < actor.avoidUntil && candidate.id().equals(actor.avoidCover)) return -1;
             double cost = travel(member, candidate.hide(), primary, costs.get(member.id())[field.index(candidate.hide())], e.environment);
             return cost >= 0 && usablePeek(field, member, candidate.hide(), threats, e.environment) ? allocationCost(cost) : -1;
         });
+        var awardedCover = new HashSet<String>(reserved);
         for (var member : free) {
             var m = e.members.get(UUID.fromString(member.id()));
             var assignment = plan.assigned().get(member.id());
+            if (assignment != null && !awardedCover.add(assignment.cover().id())) {
+                if (now >= m.unavailableAt) {
+                    m.unavailableAt = now + 60;
+                    TacticalTrace.log(level, e, m, "COVER_DUPLICATE_REJECTED", "cover", assignment.cover().id(),
+                            "reason", "already_claimed");
+                }
+                continue;
+            }
             if (assignment == null) {
                 if (now >= m.unavailableAt) {
                     m.unavailableAt = now + 60;
@@ -310,6 +330,7 @@ final class CoverCoordinator {
                 }
                 continue;
             }
+            awardedCover.add(assignment.cover().id());
             m.peek = new PeekController(assignment, e.target, primary, now, orders.get(member.id()), e.environment);
             m.aimSince = -1;
             m.burst = 0;

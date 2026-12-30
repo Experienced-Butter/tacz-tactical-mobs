@@ -291,7 +291,14 @@ final class GunnerBrain {
         }
         // Advance is a separately authorized state. Without a current mover lease, only
         // PeekController's short cover exposure may move this member; no push, relay or drift.
-        if (!m.advancePermit) { stop(m, p); return; }
+        if (!m.advancePermit) {
+            // A fire supporter without a dome is not allowed to remain a stationary open target:
+            // take a short defensive side/rear step. move() then either runs it or keeps firing.
+            if (sighted && distance > ContactManeuverPolicy.PISTOL_ADVANTAGE_BLOCKS)
+                shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);
+            else stop(m, p);
+            return;
+        }
         boolean open = e.environment.kind() == EnvironmentKind.OPEN;
         var directive = e.directiveFor(now, linked);
         boolean bound = m.advancePermit && directive != null && directive.advance();
@@ -384,6 +391,13 @@ final class GunnerBrain {
     /** No safe firing stop is available: keep a bounded lateral bound instead of freezing in the open. */
     private static void shiftInsteadOfStanding(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                                Vec3 here, Vec3 away, Vec3 flank, long now) {
+        if (m.advancePermit) {
+            // No nearest forward hide available: yield the advance slot instead of wandering forward/sideways.
+            m.advanceLease = now;
+            stop(m, p);
+            if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "ADVANCE_YIELD", "reason", "no_forward_cover", "pos", p.position());
+            return;
+        }
         int side = Math.floorMod((long) m.slot + m.shots / 3 + now / 40, 2) == 0 ? 1 : -1;
         Vec3 goal = here.add(flank.scale(4 * side)).add(away.scale(1.5));
         move(level, e, m, p, goal, false);
