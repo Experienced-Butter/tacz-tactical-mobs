@@ -1,11 +1,16 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.cover.CoverTactics;
 import com.example.tacztactical.core.cover.CoverTactics.*;
+import com.example.tacztactical.core.strategy.BattleEnvironment;
+import com.example.tacztactical.core.strategy.EnvironmentKind;
+import com.example.tacztactical.core.strategy.EnvironmentTactics;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.monster.Pillager;
@@ -25,6 +30,7 @@ final class CoverCoordinator {
     // Keep the primary's established contact horizon. A moving flank shouldn't veto a
     // position for four seconds without another sighting from any squad member.
     private static final int MEMORY = 80, FLANK_MEMORY = 48;
+    private static final BattleEnvironment OPEN = BattleEnvironment.of(EnvironmentKind.OPEN);
     private record Report(Point eye, long tick) {}
     private final Map<UUID, Report> reports = new HashMap<>();
     private UUID focus;
@@ -117,13 +123,51 @@ final class CoverCoordinator {
         return Purpose.STATION;
     }
 
+    static boolean pushes(Encounter e, Role role, TacticAdvisor.Advice advice, boolean linked) {
+        if (e.environment.kind() == EnvironmentKind.OPEN) return linked && e.profile.aggression() >= .75 && !advice.keepDistance();
+        return EnvironmentTactics.shouldPush(role, e.environment, e.profile)
+                && (!advice.keepDistance() || EnvironmentTactics.acceptsCloseEnemy(role, e.environment));
+    }
+
+    static boolean maneuver(Role role, Directive directive) {
+        return directive != null && directive.coordinated() && directive.advance()
+                && directive.maneuverRoles().contains(role) && !directive.baseOfFireRoles().contains(role);
+    }
+
+    static boolean sweeping(Encounter e, Role role, Directive directive) {
+        return e.environment.kind() != EnvironmentKind.OPEN && maneuver(role, directive)
+                && (e.state == CombatState.SEARCH || e.lastSeen == null);
+    }
+
+    static Purpose purpose(Role role, OrderType order, double distance, boolean push,
+                           BattleEnvironment env, Directive directive) {
+        if (env.kind() == EnvironmentKind.OPEN) return purpose(role, order, distance, push);
+        if (order == OrderType.WITHDRAW_TEAM || order == OrderType.WITHDRAW_REAR) return null;
+        boolean directed = directive != null && directive.coordinated();
+        boolean advancing = directed ? directive.order() == order && maneuver(role, directive) : push;
+        if (!advancing) return Purpose.STATION;
+        if (order == OrderType.SCOUT) return null; // Leave the actual sweep to GunnerBrain.
+        boolean close = env.kind() == EnvironmentKind.CLOSE;
+        if (role == Role.ASSAULTER && distance > (close ? 8 : 11)) return Purpose.RELAY;
+        if (role == Role.SHOTGUNNER && distance > (close ? 6 : 8)) return Purpose.ADVANCE;
+        if (role == Role.RIFLEMAN && directed && distance > (close ? 12 : 16)) return Purpose.ADVANCE;
+        return Purpose.STATION;
+    }
+
     static double range(Foot f, Point target) { return Math.hypot(f.x() + .5 - target.x(), f.z() + .5 - target.z()); }
 
     static double travel(Member member, Foot hide, Point target, double steps) {
+        return travel(member, hide, target, steps, OPEN);
+    }
+
+    static double travel(Member member, Foot hide, Point target, double steps, BattleEnvironment env) {
         if (steps < 0 || steps > CoverField.MAX_TRAVEL || Math.abs(hide.y() - member.feet().y()) > 4) return -1;
+        // A supporting station is local, not a disguised 16-block assault.
+        if (member.purpose() == Purpose.STATION && env.kind() != EnvironmentKind.OPEN
+                && steps > (env.kind() == EnvironmentKind.CLOSE ? 5 : 8)) return -1;
         double distance = range(hide, target);
         if (member.purpose() != Purpose.STATION && range(member.feet(), target) - distance < 1.5) return -1;
-        if (member.purpose() != Purpose.RELAY && distance > FireControl.range(member.role())) return -1;
+        if (member.purpose() != Purpose.RELAY && distance > FireControl.range(member.role(), env)) return -1;
         return steps;
     }
 
@@ -134,19 +178,27 @@ final class CoverCoordinator {
     }
 
     static boolean inRange(Role role, Vec3 feet, Point target) {
-        int limit = FireControl.range(role);
+        return inRange(role, feet, target, OPEN);
+    }
+
+    static boolean inRange(Role role, Vec3 feet, Point target, BattleEnvironment env) {
+        int limit = FireControl.range(role, env);
         return feet.distanceToSqr(target.x(), target.y() - Stance.STANDING.eyeHeight, target.z()) <= limit * limit;
     }
 
     static boolean usablePeek(Field field, Member member, Foot hide, List<Point> enemies) {
+        return usablePeek(field, member, hide, enemies, OPEN);
+    }
+
+    static boolean usablePeek(Field field, Member member, Foot hide, List<Point> enemies, BattleEnvironment env) {
         if (member.purpose() == Purpose.RELAY) return true;
         if (enemies.isEmpty()) return false;
         var primary = enemies.getFirst();
         // The allocator already required a peek. Near the limit another side may be in range.
         if (CoverField.center(hide).distanceToSqr(primary.x(), primary.y() - Stance.STANDING.eyeHeight, primary.z())
-                <= Math.pow(FireControl.range(member.role()) - 2, 2)) return true;
+                <= Math.pow(FireControl.range(member.role(), env) - 2, 2)) return true;
         var options = CoverTactics.peeks(field, hide, enemies, member.role(), member.acceptSpread());
-        return options.stream().anyMatch(p -> inRange(member.role(), CoverField.center(p.feet()), primary));
+        return options.stream().anyMatch(p -> inRange(member.role(), CoverField.center(p.feet()), primary, env));
     }
 
     void replan() { nextPlan = 0; }
@@ -156,7 +208,8 @@ final class CoverCoordinator {
         var rival = SquadManager.get(level).squads.get(e.rival);
         if (rival != null) reports.keySet().retainAll(rival.members.keySet());
         refreshReports(e.target, e.lastSeen, e.seenAt, now);
-        if (!knows(e.target, now) || now < nextPlan && e.target.equals(focus)) return;
+        if (e.command != null && now == e.command.deliveryTick() && e.environment.kind() != EnvironmentKind.OPEN) replan();
+        if (now < e.holdUntil || !knows(e.target, now) || now < nextPlan && e.target.equals(focus)) return;
         nextPlan = now + 10;
         focus = e.target;
         if (terrain != map) {
@@ -184,10 +237,13 @@ final class CoverCoordinator {
             var feet = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
             if (!map.ground(feet.x() - map.originX(), feet.z() - map.originZ())) continue;
             boolean linked = captain != null && captain.distanceToSqr(p) <= 40 * 40;
+            if (e.awaitingDirective(now, linked)) continue;
             var order = e.command != null && e.command.canStart(now, captain != null, linked) ? e.command.type() : OrderType.HOLD;
-            boolean push = linked && e.profile.aggression() >= .75 && !TacticAdvisor.advise(e.reports.primary(now)).keepDistance();
-            Purpose use = purpose(m.role, order, range(feet, primary), push);
-            if (use == null) continue;
+            var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
+            boolean push = pushes(e, m.role, advice, linked);
+            var directive = e.directiveFor(now, linked);
+            Purpose use = purpose(m.role, order, range(feet, primary), push, e.environment, directive);
+            if (use == null || use == Purpose.STATION && sweeping(e, m.role, directive)) continue;
             String id = m.id.toString();
             free.add(new Member(id, m.role, feet, use, m.role == Role.MACHINE_GUNNER && !m.noProne));
             orders.put(id, order);
@@ -204,8 +260,8 @@ final class CoverCoordinator {
         var plan = CoverTactics.plan(field, free, candidates, threats, (member, candidate) -> {
             var actor = e.members.get(UUID.fromString(member.id()));
             if (now < actor.avoidUntil && candidate.id().equals(actor.avoidCover)) return -1;
-            double cost = travel(member, candidate.hide(), primary, costs.get(member.id())[field.index(candidate.hide())]);
-            return cost >= 0 && usablePeek(field, member, candidate.hide(), threats) ? allocationCost(cost) : -1;
+            double cost = travel(member, candidate.hide(), primary, costs.get(member.id())[field.index(candidate.hide())], e.environment);
+            return cost >= 0 && usablePeek(field, member, candidate.hide(), threats, e.environment) ? allocationCost(cost) : -1;
         });
         for (var member : free) {
             var m = e.members.get(UUID.fromString(member.id()));
@@ -219,7 +275,7 @@ final class CoverCoordinator {
                 }
                 continue;
             }
-            m.peek = new PeekController(assignment, e.target, primary, now, orders.get(member.id()));
+            m.peek = new PeekController(assignment, e.target, primary, now, orders.get(member.id()), e.environment);
             m.aimSince = -1;
             m.burst = 0;
             m.nextMove = now;

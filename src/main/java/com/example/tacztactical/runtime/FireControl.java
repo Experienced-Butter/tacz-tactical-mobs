@@ -4,6 +4,8 @@ import com.example.tacztactical.core.AccuracyModel;
 import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.strategy.BattleEnvironment;
+import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -80,7 +82,13 @@ final class FireControl {
     enum Outcome { WAIT, END, WARNING, SHOT, LAST_SHOT }
 
     static boolean suppressing(Encounter e, Encounter.Member m, OrderType order) {
-        return order == OrderType.SUPPRESS || e.withdrawing() || m.role == Role.MACHINE_GUNNER
+        if (e.withdrawing() || m.role == Role.MACHINE_GUNNER) return true;
+        // order is the delivered local order, not the captain's queued transmission.
+        if (e.environment.kind() != EnvironmentKind.OPEN && e.directive != null && e.directive.coordinated()
+                && order != OrderType.HOLD && e.directive.order() == order) {
+            return e.directive.baseOfFireRoles().contains(m.role) && (order == OrderType.SUPPRESS || e.directive.advance());
+        }
+        return order == OrderType.SUPPRESS
                 || order == OrderType.HOLD && m.role == Role.RIFLEMAN && e.profile.suppressionBias() >= .8;
     }
 
@@ -99,6 +107,18 @@ final class FireControl {
         };
     }
 
+    /** Engagement ceilings in blocks. Preserve short guns' envelope; shorten speculative long shots. */
+    static int range(Role role, BattleEnvironment environment) {
+        if (environment.kind() == EnvironmentKind.OPEN) return range(role);
+        boolean close = environment.kind() == EnvironmentKind.CLOSE;
+        return switch (role) {
+            case SHOTGUNNER, ASSAULTER -> range(role);
+            case MACHINE_GUNNER -> close ? 36 : 46;
+            case SNIPER, BOUNTY_HUNTER -> close ? 44 : 60;
+            case CAPTAIN, RIFLEMAN -> close ? 32 : 42;
+        };
+    }
+
     static int burstLimit(Role role, boolean suppress, int maximum) {
         return Math.min(maximum, switch (role) {
             case SNIPER, BOUNTY_HUNTER, SHOTGUNNER -> 1;
@@ -106,6 +126,12 @@ final class FireControl {
             case ASSAULTER -> 5;
             default -> suppress ? 9 : 3;
         });
+    }
+
+    static int burstLimit(Role role, boolean suppress, int maximum, BattleEnvironment env) {
+        int cap = env.kind() == EnvironmentKind.CLOSE && role == Role.ASSAULTER && !suppress
+                ? Math.min(3, maximum) : maximum;
+        return burstLimit(role, suppress, cap);
     }
 
     static Outcome outcome(TaczGunAdapter.Shot result, int burst, int limit) {
@@ -136,7 +162,7 @@ final class FireControl {
     /** Acquire a fresh, real sight sample at the peek. A squad report alone never grants fire. */
     static boolean clearShot(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         var target = CombatTarget.resolve(level, e);
-        if (!Perception.visible(level, e, p, target, range(m.role))) return false;
+        if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return false;
         if (m.sightAt != now || m.sight == null) Perception.scan(level, e, m, p, now);
         if (!target.getUUID().equals(e.target) || m.sight == null || m.sightAt != now) return false;
         e.cover.remember(e.target, CoverCoordinator.point(target.getEyePosition()), now);
@@ -166,7 +192,7 @@ final class FireControl {
         m.nextShot = now + 2;
         if (!service(level, e, m, p, now, false)) return Outcome.END;
         LivingEntity target = CombatTarget.resolve(level, e);
-        if (!Perception.visible(level, e, p, target, range(m.role))) return Outcome.END;
+        if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
         if (m.role == Role.MACHINE_GUNNER) {
             // Sweep the latest observed lane instead of following the victim's head every round.
@@ -190,14 +216,15 @@ final class FireControl {
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
         // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
-        if (peek && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
+        if ((peek || e.environment.kind() != EnvironmentKind.OPEN)
+                && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
             return Outcome.WAIT;
         }
         p.setYRot(yaw);
         p.setYHeadRot(yaw);
         p.setXRot(pitch);
         var result = TaczGunAdapter.shoot(p, yaw, pitch);
-        var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, maximum));
+        var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, maximum, e.environment));
         switch (result) {
             case SUCCESS -> {
                 m.shots++;

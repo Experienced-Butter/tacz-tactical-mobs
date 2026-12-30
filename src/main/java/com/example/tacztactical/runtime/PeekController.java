@@ -11,6 +11,8 @@ import com.example.tacztactical.core.cover.PeekCycle;
 import com.example.tacztactical.core.cover.PeekCycle.Action;
 import com.example.tacztactical.core.cover.PeekCycle.Phase;
 import com.example.tacztactical.core.cover.PeekCycle.Signal;
+import com.example.tacztactical.core.strategy.BattleEnvironment;
+import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -26,6 +28,7 @@ final class PeekController {
     private final UUID target;
     private final long assignedAt;
     private final OrderType issued;
+    private final BattleEnvironment environment;
     private final Foot hide;
     private Peek peek; // The hide is reserved; the firing window is only committed during a sortie.
     private Point lastEye;
@@ -36,7 +39,12 @@ final class PeekController {
     private long centeringSince = -1, unreadySince = -1, blockedSince = -1;
 
     PeekController(Assignment assignment, UUID target, Point eye, long now, OrderType issued) {
+        this(assignment, target, eye, now, issued, BattleEnvironment.of(EnvironmentKind.OPEN));
+    }
+
+    PeekController(Assignment assignment, UUID target, Point eye, long now, OrderType issued, BattleEnvironment environment) {
         this.assignment = assignment;
+        this.environment = environment;
         this.target = target;
         this.lastEye = eye;
         this.assignedAt = now;
@@ -115,7 +123,11 @@ final class PeekController {
     }
 
     static boolean atFiringPoint(Field field, Vec3 pos, Peek peek, Role role, List<Point> enemies) {
-        if (!arrived(pos, peek.feet()) || enemies.isEmpty() || !CoverCoordinator.inRange(role, pos, enemies.getFirst())) return false;
+        return atFiringPoint(field, pos, peek, role, enemies, BattleEnvironment.of(EnvironmentKind.OPEN));
+    }
+
+    static boolean atFiringPoint(Field field, Vec3 pos, Peek peek, Role role, List<Point> enemies, BattleEnvironment env) {
+        if (!arrived(pos, peek.feet()) || enemies.isEmpty() || !CoverCoordinator.inRange(role, pos, enemies.getFirst(), env)) return false;
         var eye = new Point(pos.x, pos.y + peek.stance().eyeHeight, pos.z);
         var torso = new Point(pos.x, pos.y + peek.stance().torsoHeight, pos.z);
         int exposure = 0;
@@ -208,6 +220,22 @@ final class PeekController {
                 && order != OrderType.FLANK && !(order == OrderType.HOLD && push);
     }
 
+    boolean orderConflict(Encounter e, OrderType order, boolean push, long now, boolean linked) {
+        if (environment.kind() == EnvironmentKind.OPEN) return orderConflict(order, push);
+        var member = assignment.member();
+        if (now < e.holdUntil) return state == null;
+        if (e.awaitingDirective(now, linked)) return false; // Finish the current action; no new assignments in transit.
+        var directive = e.directiveFor(now, linked);
+        var desired = CoverCoordinator.purpose(member.role(), order, CoverCoordinator.range(member.feet(), lastEye),
+                push, environment, directive);
+        if (desired == null) return true;
+        if (member.purpose() == Purpose.STATION) {
+            return desired != Purpose.STATION || CoverCoordinator.sweeping(e, member.role(), directive);
+        }
+        // A completed advance is already a safe firing position. Never abort its sortie to stand still.
+        return state == null && desired != member.purpose();
+    }
+
     /** No firing-lane predicate here: the hide itself has already passed assess(). */
     String approachFailure(long now, boolean known, boolean change) {
         if (!known) return "target_lost";
@@ -234,7 +262,7 @@ final class PeekController {
         boolean spread = member.acceptSpread() && !noProne && protectedAt(field, pos, Stance.PRONE, enemies);
         Peek best = null;
         for (var option : CoverTactics.peeks(field, hide, enemies, member.role(), spread)) {
-            if (!CoverCoordinator.inRange(member.role(), CoverField.center(option.feet()), enemies.getFirst())) continue;
+            if (!CoverCoordinator.inRange(member.role(), CoverField.center(option.feet()), enemies.getFirst(), environment)) continue;
             if (best == null) best = option;
             if (option.exposure() != best.exposure() || lateralSteps(option.feet()) != lateralSteps(best.feet())) break;
             if (option.feet().equals(peek.feet()) && option.side() == peek.side() && option.stance() == peek.stance()) return option;
@@ -244,7 +272,7 @@ final class PeekController {
 
     boolean committedWindow(Field field, List<Point> enemies, Assessment check) {
         return peek != null && corridor(field, hide, peek, enemies, check)
-                && atFiringPoint(field, CoverField.center(peek.feet()), peek, assignment.member().role(), enemies);
+                && atFiringPoint(field, CoverField.center(peek.feet()), peek, assignment.member().role(), enemies, environment);
     }
 
     /** Do not churn on one moving target, or retry an interrupted sortie indefinitely. */
@@ -294,8 +322,8 @@ final class PeekController {
             cancel(level, e, m, p, now, "hide_exposed", false);
             return true;
         }
-        boolean push = linked && e.profile.aggression() >= .75 && !advice.keepDistance();
-        boolean change = orderConflict(order, push);
+        boolean push = CoverCoordinator.pushes(e, m.role, advice, linked);
+        boolean change = orderConflict(e, order, push, now, linked);
         if (state == null) {
             String failure = approachFailure(now, known, change);
             if (failure != null) {
@@ -354,7 +382,7 @@ final class PeekController {
         // Losing a lane mid-sortie means retreat, not forfeiting a still-safe hide.
         boolean outside = !hidden && !back;
         boolean lostWindow = outside && known && !committedWindow(field, enemies, check);
-        boolean atPeek = outside && known && !lostWindow && atFiringPoint(field, p.position(), peek, m.role, enemies);
+        boolean atPeek = outside && known && !lostWindow && atFiringPoint(field, p.position(), peek, m.role, enemies, environment);
         boolean prone = peek.stance() == Stance.PRONE;
         Signal signal = !known ? Signal.TARGET_LOST : releaseOnReturn || lostWindow ? Signal.CANCEL
                 : now < m.hurtUntil ? (now < m.relocateUntil ? Signal.SUPPRESSED : Signal.INJURED) : Signal.TICK;
@@ -424,7 +452,7 @@ final class PeekController {
                 if (state.phase() == Phase.HIDDEN) {
                     if (signal != Signal.TICK) cease(m, p);
                     boolean relayNext = returningAfterFire && CoverCoordinator.purpose(m.role, order,
-                            CoverCoordinator.range(hide, lastEye), push) == Purpose.RELAY;
+                            CoverCoordinator.range(hide, lastEye), push, environment, e.directiveFor(now, linked)) == Purpose.RELAY;
                     boolean advanced = returningAfterFire && assignment.member().purpose() == Purpose.ADVANCE;
                     if (releaseOnReturn || advanced || relayNext) {
                         cancel(level, e, m, p, now, releaseOnReturn ? "invalidated" : relayNext ? "relay_next" : "advance_complete", false);

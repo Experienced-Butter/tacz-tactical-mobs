@@ -5,9 +5,13 @@ import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.CommandState;
 import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
+import com.example.tacztactical.core.strategy.StrategicAdvisor;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Snapshot;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -17,9 +21,61 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.ArrayList;
+import java.util.Set;
+import java.util.function.ToDoubleFunction;
 
 final class SquadTactics {
     private SquadTactics() {}
+
+    static boolean reviewDue(Encounter e, long now) {
+        return e.captain != null && now >= e.holdUntil && (e.proposedRear != null || now == e.nextOrder
+                || Math.floorMod(now + e.id.hashCode(), 10) == 0);
+    }
+
+    /** A missing member is not a casualty: defer the decision until the whole roster is accounted for. */
+    static Snapshot snapshot(Encounter e, long now, boolean leaderAlive, ToDoubleFunction<Encounter.Member> health) {
+        int critical = 0;
+        double total = 0, min = 1;
+        var roles = new ArrayList<Role>(e.members.size());
+        for (var m : e.members.values()) {
+            double fraction = health.applyAsDouble(m);
+            if (!Double.isFinite(fraction) || fraction < 0) return null;
+            roles.add(m.role);
+            total += fraction;
+            min = Math.min(min, fraction);
+            if (fraction <= WithdrawalPolicy.CRITICAL_HEALTH) critical++;
+        }
+        var captain = e.members.get(e.captain);
+        boolean canLead = leaderAlive && captain != null && captain.role == Role.CAPTAIN;
+        return new Snapshot(e.initialSize, roles, canLead, total / Math.max(1, roles.size()), min, critical,
+                e.command != null && e.command.canStart(now, canLead, true) ? e.command.type() : null,
+                e.orderIndex, e.state == CombatState.SEARCH || e.lastSeen == null,
+                e.sinceContact(now, e.lastVisualAt), e.sinceContact(now, e.lastHitAt), now < e.threatUntil);
+    }
+
+    /** Strategic rotation never renews or cancels the withdrawal controller's own order. */
+    static boolean rotate(Encounter e, long now, Snapshot snapshot) {
+        if (e.withdrawing() || now < e.holdUntil || now < e.nextOrder) return false;
+        var directive = StrategicAdvisor.advise(e.environment, e.profile, snapshot);
+        if (!directive.coordinated()) {
+            if (directive.tempo() == StrategicAdvisor.Tempo.INDEPENDENT) {
+                e.clearCommand();
+                e.nextOrder = now + directive.cadenceTicks();
+            }
+            return false;
+        }
+        // Preserve the old open-ground counter-sniper response below pressure/search and safety.
+        if (directive.tempo() == StrategicAdvisor.Tempo.OPEN_DOCTRINE && !snapshot.underFire() && !snapshot.searching()
+                && e.reports != null && TacticAdvisor.advise(e.reports.primary(now)).denseSuppression()) {
+            directive = new Directive(OrderType.SUPPRESS, directive.tempo(), directive.maneuverRoles(),
+                    directive.baseOfFireRoles(), "weapon_advice", directive.cadenceTicks(), false, true);
+        }
+        e.orderIndex++;
+        e.nextOrder = now + directive.cadenceTicks();
+        e.command = new CommandState(directive.order(), now, now + 5, e.nextOrder + 5);
+        e.directive = directive;
+        return true;
+    }
 
     /** True only on physical arrival, never on a timeout, path failure or lost tracking. */
     static boolean update(ServerLevel level, Encounter e, long now) {
@@ -43,18 +99,17 @@ final class SquadTactics {
             }
             return arrived && disengaged(e, now);
         }
-        if (e.captain == null || now < e.holdUntil
-                || (e.proposedRear == null && Math.floorMod(now + e.id.hashCode(), 10) != 0)) return false;
+        if (!reviewDue(e, now)) return false;
         Pillager leader = SquadManager.loaded(level, e, e.captain);
         if (leader == null) return false;
         Vec3 contact = e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) return false;
-        int critical = 0;
-        for (var m : e.members.values()) {
+        var snapshot = snapshot(e, now, leader.isAlive(), m -> {
             Pillager p = SquadManager.loaded(level, e, m.id);
-            if (p == null) return false;
-            if (health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) critical++;
-        }
+            return p == null ? -1 : health(p);
+        });
+        if (snapshot == null) return false;
+        int critical = snapshot.critical();
         int losses = e.initialSize - e.members.size();
         boolean breach = (e.lastSeen != null && now - e.seenAt < 20 && e.anchor.distanceToSqr(e.lastSeen) < 6 * 6)
                 || (e.lostSpecialist && losses >= 2);
@@ -80,7 +135,7 @@ final class SquadTactics {
                     true, breach, false, safe, false);
             if (WithdrawalPolicy.decide(actual) != WithdrawalPolicy.Decision.WITHDRAW) {
                 var earlier = e.command;
-                e.command = null;
+                e.clearCommand();
                 TacticalTrace.commandClear(level, e, earlier, "unsafe_rear");
                 e.holdUntil = now + 60;
                 TacticalTrace.log(level, e, null, "HOLD", "reason", "unsafe_rear", "until", e.holdUntil);
@@ -91,9 +146,12 @@ final class SquadTactics {
             e.rear = rear;
             e.leg = 0;
             e.withdrawUntil = now + 320;
-            issue(level, e, new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil),
+            var earlier = e.command;
+            e.clearCommand();
+            e.command = new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil);
+            traceOrder(level, e, earlier,
                     breach ? "breach_or_specialist_loss" : critical >= WithdrawalPolicy.MIN_CRITICAL ? "critical_health" : "losses",
-                    losses, critical);
+                    losses, snapshot);
             TacticalTrace.log(level, e, null, "RETREAT_TEAM", "rear", rear, "breach", breach, "lostSpecialist", e.lostSpecialist);
             for (var m : e.members.values()) m.nextMove = now + m.slot;
             if (e.playerMode()) SquadManager.notifyParticipants(level, e, "敌方队长下令交替掩护后撤。");
@@ -101,42 +159,37 @@ final class SquadTactics {
         }
         e.proposedRear = null;
         e.checkedRoutes = 0;
-        if (now < e.nextOrder) return false;
-        boolean search = e.state == CombatState.SEARCH || e.lastSeen == null;
-        OrderType order;
-        String reason;
-        if (now < e.threatUntil) {
-            reason = "incoming_hits";
-            order = OrderType.SUPPRESS;
-        } else if (search) {
-            reason = "lost_sight";
-            order = OrderType.SCOUT;
-            e.scoutPoint = scoutPoint(level, e, contact, now);
-        } else if (TacticAdvisor.advise(e.reports.primary(now)).denseSuppression()) {
-            reason = "weapon_advice";
-            order = OrderType.SUPPRESS;
-        } else {
-            reason = "doctrine_rotation";
-            order = doctrineOrder(e.profile, e.orderIndex++);
+        var earlier = e.command;
+        if (!rotate(e, now, snapshot)) {
+            TacticalTrace.commandClear(level, e, earlier, "independent");
+            return false;
         }
-        int cadence = e.profile.aggression() >= .75 ? 40 : e.profile.caution() >= .8 ? 70 : 60;
-        e.nextOrder = now + cadence;
-        issue(level, e, new CommandState(order, now, now + 5, e.nextOrder + 5), reason, losses, critical);
+        OrderType order = e.command.type();
+        e.scoutPoint = order == OrderType.SCOUT ? scoutPoint(level, e, contact, now) : null;
+        traceOrder(level, e, earlier, e.directive.reason(), losses, snapshot);
         if (order == OrderType.SCOUT) TacticalTrace.log(level, e, null, "SCOUT", "goal", e.scoutPoint);
         return false;
     }
 
-    private static void issue(ServerLevel level, Encounter e, CommandState command, String reason, int losses, int critical) {
-        var earlier = e.command;
-        e.command = command;
+    private static void traceOrder(ServerLevel level, Encounter e, CommandState earlier, String reason, int losses,
+                                   Snapshot snapshot) {
+        CommandState command = e.command;
+        Directive directive = e.directive;
         TacticalTrace.log(level, e, e.members.get(e.captain), "ORDER", "order", command.type(),
                 "earlier", earlier == null ? null : earlier.type(), "issuedTick", command.issuedTick(),
                 "deliveryTick", command.deliveryTick(), "expiresTick", command.expiresTick(), "reason", reason,
-                "alive", e.members.size(), "losses", losses, "critical", critical, "seenAt", e.seenAt,
-                "threatUntil", e.threatUntil, "targetKind", e.targetKind);
+                "alive", e.members.size(), "losses", losses, "critical", snapshot.critical(), "seenAt", e.seenAt,
+                "threatUntil", e.threatUntil, "targetKind", e.targetKind, "environment", e.environment.kind(),
+                "tempo", directive == null ? StrategicAdvisor.Tempo.DEFENSIVE : directive.tempo(),
+                "cadenceTicks", command.expiresTick() - command.deliveryTick(), "advance", directive != null && directive.advance(),
+                "coordinated", directive == null || directive.coordinated(),
+                "maneuverRoles", directive == null ? Set.of() : directive.maneuverRoles(),
+                "baseOfFireRoles", directive == null ? Set.of() : directive.baseOfFireRoles(),
+                "ticksSinceSeen", snapshot.ticksSinceSeen(), "ticksSinceHit", snapshot.ticksSinceHit(),
+                "meanHealth", snapshot.meanHealth(), "minHealth", snapshot.minHealth(), "searching", snapshot.searching());
     }
 
-    /** Threat response, weapon-specific advice and search take precedence over this rotation. */
+    /** Legacy open-ground rotation, retained for comparison with the advisor. */
     static OrderType doctrineOrder(DoctrineProfile profile, int index) {
         int phase = Math.floorMod(index, 3);
         if (profile.aggression() >= .75) return phase == 1 ? OrderType.SUPPRESS : OrderType.FLANK;

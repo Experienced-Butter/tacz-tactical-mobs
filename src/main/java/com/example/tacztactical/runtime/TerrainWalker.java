@@ -17,6 +17,7 @@ import java.util.List;
 
 /** Server-thread, per-member route follower. No retained world, mob or mutable vanilla Path. */
 final class TerrainWalker {
+    private final TerrainFollow.Recovery recovery = new TerrainFollow.Recovery();
     private TerrainMap map;
     private TerrainRoute route;
     private Vec3 goal;
@@ -27,6 +28,7 @@ final class TerrainWalker {
     private long seenAt, progressedAt, retryAt, probeAt;
     private long nextWadeLog, nextBlockedLog;
     private BlockPos loggedGoal, parkedAt;
+    private TerrainFollow.ShortStep shortStep;
     private int loggedWet;
     private double loggedCost;
 
@@ -35,6 +37,8 @@ final class TerrainWalker {
         route = null;
         goal = null;
         parkedAt = null;
+        shortStep = null;
+        recovery.progressed();
         reason = null;
         escaping = partial = false;
         failures = cursor = issued = 0;
@@ -95,14 +99,42 @@ final class TerrainWalker {
 
     private void follow(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         int x = p.getBlockX() - map.originX(), z = p.getBlockZ() - map.originZ();
+        if (shortStep != null) {
+            var state = shortStep.check(now, p.blockPosition(), pos -> liveGround(level, pos),
+                    pos -> clearStep(level, p, pos, route == null));
+            switch (state) {
+                case ARRIVED -> {
+                    shortStep = null;
+                    if (route == null) reason = "aligned_start";
+                }
+                case TIMEOUT, UNSAFE -> {
+                    failed(level, e, m, p, now, state == TerrainFollow.ShortStep.State.TIMEOUT ? "step_timeout" : "step_unsafe");
+                    return;
+                }
+                case WALKING -> {
+                    if (route == null || !TerrainFollow.stalled(now, progressedAt, p.isInWater())) {
+                        steer(p);
+                        return;
+                    }
+                }
+            }
+        }
         if (route == null) {
             if (now < retryAt) return;
             int target = TerrainFollow.destination(map, p.blockPosition(), goal, pos -> liveGround(level, pos));
             if (target < 0) {
+                BlockPos exit = TerrainFollow.alignment(map, p.position(), pos -> clearStep(level, p, pos, true));
+                if (exit != null && TerrainFollow.destination(map, exit, goal, pos -> liveGround(level, pos)) >= 0) {
+                    beginStep(level, e, m, p, now, exit);
+                    return;
+                }
                 finish(level, e, m, p, now, "invalid_endpoint");
                 return;
             }
-            if (target == map.index(x, z)) {
+            BlockPos resolved = new BlockPos(map.originX() + target % map.width(), map.heightAt(target),
+                    map.originZ() + target / map.width());
+            if (target == map.index(x, z) || TerrainFollow.arrived(p.position(), resolved,
+                    pos -> clearStep(level, p, pos, false))) {
                 finish(level, e, m, p, now, null);
                 return;
             }
@@ -116,22 +148,32 @@ final class TerrainWalker {
             Step end = route.steps().getLast();
             partial = map.index(end.x(), end.z()) != target;
             cursor = issued = 0;
+            if (!TerrainFollow.withinBudget(route, p.getBlockY(), resolved.getY(), partial)) {
+                finish(level, e, m, p, now, "slope_budget");
+                return;
+            }
             if (partial && (!TerrainFollow.usefulPartial(map, p.blockPosition(), goal, end)
                     || !liveGround(level, TerrainFollow.world(map, end)))) {
                 finish(level, e, m, p, now, "no_safe_improvement");
                 return;
             }
             progressedAt = now;
+            recovery.progressed();
             logPlan(level, e, m, p);
         }
 
         int advanced = TerrainFollow.advance(route, cursor, issued, x, p.getBlockY(), z);
         if (advanced > cursor) {
             cursor = advanced;
+            shortStep = null;
+            recovery.progressed();
             progressedAt = now;
             if (!escaping) failures = 0;
         }
-        if (cursor == route.steps().size() - 1) {
+        int last = route.steps().size() - 1;
+        if (cursor == last || !escaping && !partial && cursor + 1 == last && issued == last
+                && TerrainFollow.arrived(p.position(), TerrainFollow.world(map, route.steps().getLast()),
+                pos -> clearStep(level, p, pos, false))) {
             if (escaping) {
                 stand(m, p);
                 escaping = false;
@@ -148,6 +190,13 @@ final class TerrainWalker {
             return;
         }
         var nav = p.getNavigation();
+        // Once per unproductive dry leg. Neither action counts as progress or invokes terrain A*.
+        if (!escaping && issued > cursor && now >= probeAt && recovery.shorten(now, progressedAt,
+                !p.isInWater() && map.ground(x, z) && route.steps().get(cursor + 1).kind() == TerrainMap.Kind.GROUND)) {
+            if (tryNextStep(level, e, m, p, now)) return;
+            logRecovery(level, e, m, now, "shorter_leg", TerrainFollow.world(map, route.steps().get(cursor + 1)));
+            nav.stop();
+        }
         if (issued > cursor && !nav.isDone()) {
             Path live = nav.getPath();
             if (TerrainFollow.complies(map, route, cursor, issued, p.blockPosition(), live)
@@ -162,11 +211,11 @@ final class TerrainWalker {
             stand(m, p);
             return;
         }
-        int far = failures == 0 ? TerrainFollow.ahead(route, cursor) : cursor + 1;
-        if (!dispatch(level, m, p, now, far)) failed(level, e, m, p, now, "vanilla_rejected");
+        int far = failures == 0 && !recovery.shortened() ? TerrainFollow.ahead(route, cursor) : cursor + 1;
+        if (!dispatch(level, e, m, p, now, far)) failed(level, e, m, p, now, "vanilla_rejected");
     }
 
-    private boolean dispatch(ServerLevel level, Encounter.Member m, Pillager p, long now, int far) {
+    private boolean dispatch(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int far) {
         var nav = p.getNavigation();
         nav.stop();
         probeAt = now + 4;
@@ -175,7 +224,7 @@ final class TerrainWalker {
             BlockPos pos = TerrainFollow.world(map, route.steps().get(i));
             if (!level.hasChunkAt(pos) || !level.isPositionEntityTicking(pos)
                     || !Perception.loadedBetween(level, p.position(), Vec3.atBottomCenterOf(pos))) continue;
-            if (i == route.steps().size() - 1 && !liveGround(level, pos)) break;
+            if (i == route.steps().size() - 1 && !liveGround(level, pos)) return false;
             Path proposed = nav.createPath(pos, 0);
             if (!safePath(level, p, proposed, i)) continue;
             if (nav.moveTo(proposed, mode.speedMultiplier()) && safePath(level, p, nav.getPath(), i)) {
@@ -185,7 +234,42 @@ final class TerrainWalker {
             }
             nav.stop();
         }
-        return false;
+        return tryNextStep(level, e, m, p, now);
+    }
+
+    private boolean tryNextStep(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        Step from = route.steps().get(cursor), next = route.steps().get(cursor + 1);
+        if (from.kind() != TerrainMap.Kind.GROUND || next.kind() != TerrainMap.Kind.GROUND
+                || p.getBlockX() - map.originX() != from.x() || p.getBlockZ() - map.originZ() != from.z()) return false;
+        BlockPos to = TerrainFollow.world(map, next);
+        if (!clearStep(level, p, to, false)) return false;
+        issued = cursor + 1;
+        beginStep(level, e, m, p, now, to);
+        return true;
+    }
+
+    private boolean clearStep(ServerLevel level, Pillager p, BlockPos to, boolean aligning) {
+        return !p.isInWater() && !p.isInLava() && TerrainFollow.clearStep(map, p.position(), p.getBoundingBox(),
+                to, aligning, pos -> liveGround(level, pos) && HazardSensor.cool(level, pos),
+                box -> level.noCollision(p, box) && !level.containsAnyLiquid(box));
+    }
+
+    private void beginStep(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, BlockPos to) {
+        stand(m, p);
+        shortStep = new TerrainFollow.ShortStep(p.blockPosition().immutable(), to, now);
+        logRecovery(level, e, m, now, route == null ? "align_start" : "short_step", to);
+        steer(p);
+    }
+
+    private void steer(Pillager p) {
+        BlockPos to = shortStep.to();
+        p.getMoveControl().setWantedPosition(to.getX() + .5, to.getY(), to.getZ() + .5,
+                MovementState.WALK.speedMultiplier());
+    }
+
+    private void logRecovery(ServerLevel level, Encounter e, Encounter.Member m, long now, String why, BlockPos to) {
+        if (recovery.announce(now)) TacticalTrace.log(level, e, m, "TERRAIN_RECOVER", "reason", why,
+                "goal", goal, "waypoint", Vec3.atBottomCenterOf(to), "progress", cursor);
     }
 
     private boolean safePath(ServerLevel level, Pillager p, Path path, int end) {
@@ -214,6 +298,7 @@ final class TerrainWalker {
         if (why != null) logBlocked(level, e, m, p, now, why);
         parkedAt = p.blockPosition().immutable();
         route = null;
+        shortStep = null;
         failures = cursor = issued = 0;
         retryAt = probeAt = 0;
         stand(m, p);
@@ -229,6 +314,7 @@ final class TerrainWalker {
 
     private void failed(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, String why) {
         logBlocked(level, e, m, p, now, why);
+        shortStep = null;
         failures++;
         reason = why;
         retryAt = now + (failures >= 3 ? 80 : 16);
@@ -239,7 +325,7 @@ final class TerrainWalker {
                 cursor = issued = 0;
                 progressedAt = now;
                 escaping = true;
-                if (dispatch(level, m, p, now, 1)) return;
+                if (dispatch(level, e, m, p, now, 1)) return;
             }
         }
         route = null;

@@ -10,6 +10,9 @@ import com.example.tacztactical.core.WeaponKnowledge;
 import com.example.tacztactical.core.doctrine.DoctrineCatalog;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
+import com.example.tacztactical.core.strategy.BattleEnvironment;
+import com.example.tacztactical.core.strategy.EnvironmentKind;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.LinkedHashMap;
@@ -38,6 +41,10 @@ final class Encounter {
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
     final transient CoverCoordinator cover = new CoverCoordinator();
+    transient BattleEnvironment environment = BattleEnvironment.of(EnvironmentKind.OPEN);
+    transient Directive directive;
+    transient long engagedSince = -1, lastHitAt = -1, lastVisualAt = -1;
+    transient int progressHits;
     UUID target, captain;
     CombatState state = CombatState.PATROL;
     Vec3 lastSeen, clue, rear;
@@ -83,6 +90,36 @@ final class Encounter {
     int shots() { return lostShots + members.values().stream().mapToInt(m -> m.shots).sum(); }
     int reloads() { return lostReloads + members.values().stream().mapToInt(m -> m.reloads).sum(); }
 
+    /** Count only confirmed impacts, never rounds fired or the rival's current health. */
+    void trackProgress(long now) {
+        if (paused() || waiting()) return;
+        if (engagedSince < 0) {
+            engagedSince = now;
+            // Ordinary squads can be restored with lifetime totals but no transient clock.
+            if (!arena) progressHits = confirmedHits;
+        }
+        if (confirmedHits > progressHits) lastHitAt = now;
+        progressHits = confirmedHits;
+        // A hit sector also writes seenAt; it is not a visual report.
+        if (lastSeen != null && seenAt >= 0 && seenAt <= now) lastVisualAt = Math.max(lastVisualAt, seenAt);
+    }
+
+    long sinceContact(long now, long sample) {
+        return engagedSince < 0 ? 0 : Math.max(0, now - Math.max(sample, engagedSince));
+    }
+
+    /** linked includes a live, loaded captain within radio range. Never use a queued or expired grouping. */
+    Directive directiveFor(long now, boolean linked) {
+        return directive != null && directive.coordinated() && command != null && command.type() == directive.order()
+                && command.canStart(now, captain != null, linked) && !withdrawing() && now >= holdUntil ? directive : null;
+    }
+
+    boolean awaitingDirective(long now, boolean linked) {
+        return linked && environment.kind() != EnvironmentKind.OPEN && captain != null && directive != null
+                && directive.coordinated() && command != null && command.type() == directive.order()
+                && !withdrawing() && now >= holdUntil && now >= command.issuedTick() && now < command.deliveryTick();
+    }
+
     /** Lock to the opposing roster without exposing its members' positions. An impact by a
      * second shooter must not reset every gunner's aim or cancel an order every tick. */
     void oppose(Encounter enemy, UUID memberId, long now) {
@@ -98,10 +135,11 @@ final class Encounter {
 
     void engage(UUID opponent, long now) {
         if (opponent == null || paused() || waiting() || state == CombatState.ENDED) return;
+        if (engagedSince < 0) trackProgress(now);
         if (!opponent.equals(target)) {
             target = opponent;
             lastSeen = clue = null;
-            seenAt = -1;
+            seenAt = lastVisualAt = -1;
             clearOrders();
             reports = new WeaponKnowledge(opponent);
             for (Member m : members.values()) {
@@ -124,6 +162,9 @@ final class Encounter {
             rival = null;
         }
         state = CombatState.PATROL;
+        engagedSince = lastHitAt = lastVisualAt = -1;
+        progressHits = confirmedHits;
+        orderIndex = 0;
         reports = null;
         clearOrders();
         lastSeen = clue = rear = null;
@@ -149,6 +190,9 @@ final class Encounter {
     void resume(long now) {
         if (!paused()) return;
         long delta = Math.max(0, now - pausedAt);
+        if (engagedSince >= 0) engagedSince += delta;
+        if (lastHitAt >= 0) lastHitAt += delta;
+        if (lastVisualAt >= 0) lastVisualAt += delta; // Do not freshen the actual sight sample (seenAt).
         if (waiting()) waitUntil += delta;
         alertUntil += delta;
         searchUntil += delta;
@@ -181,9 +225,15 @@ final class Encounter {
         return true;
     }
 
-    void clearOrders() {
+    void clearCommand() {
         command = null;
-        scoutPoint = proposedRear = null;
+        directive = null;
+        scoutPoint = null;
+    }
+
+    void clearOrders() {
+        clearCommand();
+        proposedRear = null;
         checkedRoutes = 0;
         nextOrder = threatUntil = holdUntil = 0;
     }

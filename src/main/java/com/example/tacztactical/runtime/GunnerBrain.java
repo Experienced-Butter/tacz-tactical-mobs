@@ -6,6 +6,10 @@ import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
+import com.example.tacztactical.core.strategy.BattleEnvironment;
+import com.example.tacztactical.core.strategy.EnvironmentKind;
+import com.example.tacztactical.core.strategy.EnvironmentTactics;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.BlockPos;
@@ -50,9 +54,11 @@ final class GunnerBrain {
         if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
         Vec3 contact = sighted ? m.sight : e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) { halt(m, p); return; }
-        if (now >= m.nextMove) {
+        boolean delivered = e.environment.kind() != EnvironmentKind.OPEN && linked && e.command != null
+                && now == e.command.deliveryTick() && now >= m.relocateUntil && now >= m.coverAfter;
+        if (now >= m.nextMove || delivered) {
             m.nextMove = now + (e.profile.aggression() >= .75 ? 12 : 16) + m.slot % 4;
-            position(level, e, m, p, contact, sighted, advice, order, now, index);
+            position(level, e, m, p, contact, sighted, advice, order, linked, now, index);
         }
         if (!m.movement.canShoot() || p.isSprinting()) {
             stance(m, p, false, false);
@@ -148,8 +154,34 @@ final class GunnerBrain {
         if (!m.terrain.move(level, e, m, p, goal, MovementState.WALK)) stop(m, p);
     }
 
+    /** Fan out around the last report. Changing bounds change sectors, not the remembered contact. */
+    static Vec3 sweepPoint(Vec3 home, Vec3 contact, int slot, long bound) {
+        Vec3 axis = SquadTactics.away(contact, home);
+        Vec3 side = new Vec3(-axis.z, 0, axis.x);
+        long sector = Math.floorMod(bound + slot * 3L, 8);
+        double radius = 3 + Math.floorMod(bound + slot, 3) * 2;
+        double angle = sector * Math.PI / 4;
+        return contact.add(axis.scale(radius * Math.cos(angle))).add(side.scale(radius * Math.sin(angle)));
+    }
+
+    /** One local station adjustment on a consolidation beat, never a second assault element. */
+    static Vec3 supportStep(Encounter e, Encounter.Member m, Vec3 here, boolean sighted, boolean linked,
+                            long now, int preferred) {
+        var directive = e.directiveFor(now, linked);
+        if (!e.arena || e.environment.kind() == EnvironmentKind.OPEN || m.peek != null || now < m.hurtUntil
+                || directive == null || directive.advance() || directive.tempo() == Tempo.DEFENSIVE
+                || !directive.baseOfFireRoles().contains(m.role) || now != e.command.deliveryTick()
+                || e.lastSeen == null || e.seenAt < 0 || e.seenAt > now || now - e.seenAt > 80) return null;
+        if (sighted && m.sight != null && here.distanceToSqr(m.sight) <= Math.pow(FireControl.range(m.role, e.environment), 2)) {
+            return null;
+        }
+        Vec3 delta = e.lastSeen.subtract(here);
+        if (delta.horizontalDistance() <= preferred + 4) return null;
+        return here.add(new Vec3(delta.x, 0, delta.z).normalize().scale(4));
+    }
+
     private static void position(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 contact,
-                                 boolean sighted, TacticAdvisor.Advice advice, OrderType order, long now, int index) {
+                                 boolean sighted, TacticAdvisor.Advice advice, OrderType order, boolean linked, long now, int index) {
         Vec3 here = p.position();
         if (e.withdrawing()) {
             if (WithdrawalPolicy.movementForLeg(index, e.leg) == MovementState.RUN && here.distanceToSqr(e.rear) > 9) {
@@ -184,7 +216,39 @@ final class GunnerBrain {
             m.nextMove = m.relocateUntil;
             return;
         }
+        boolean open = e.environment.kind() == EnvironmentKind.OPEN;
+        var directive = e.directiveFor(now, linked);
+        boolean bound = CoverCoordinator.maneuver(m.role, directive);
+        int preferred = EnvironmentTactics.preferredRange(e.profile, m.role, e.environment, advice);
+        if (e.awaitingDirective(now, linked) || !open && directive != null && !bound) {
+            Vec3 step = supportStep(e, m, here, sighted, linked, now, preferred);
+            var map = step == null ? null : SquadManager.get(level).arena.terrain();
+            Vec3 goal = map == null ? null : searchGoal(map, p.blockPosition(), step);
+            if (goal != null && here.distanceToSqr(goal) <= 25 && goal.distanceTo(e.lastSeen) < here.distanceTo(e.lastSeen) - 1
+                    && m.terrain.move(level, e, m, p, goal, MovementState.WALK)) {
+                m.nextMove = e.nextOrder;
+                TacticalTrace.log(level, e, m, "SUPPORT_STEP", "goal", goal, "order", order, "seenAt", e.seenAt);
+                return;
+            }
+            stop(m, p);
+            return;
+        }
+        boolean push = bound || CoverCoordinator.pushes(e, m.role, advice, linked);
         if (!sighted) {
+            if (!open && push && e.arena) {
+                var map = SquadManager.get(level).arena.terrain();
+                long beat = directive == null ? now / 48 : e.orderIndex / 2;
+                Vec3 waypoint = distance > 9 ? contact.add(flank.scale(1 + m.slot % 3))
+                        : sweepPoint(e.anchor, contact, m.slot, beat);
+                Vec3 goal = map == null ? null : searchGoal(map, p.blockPosition(), waypoint);
+                if (goal == null || !m.terrain.move(level, e, m, p, goal, distance > 13 ? MovementState.RUN : MovementState.WALK)) {
+                    stop(m, p);
+                } else if (TacticalTrace.enabled()) {
+                    TacticalTrace.log(level, e, m, "CONTACT_SWEEP", "goal", goal, "order", order,
+                            "contact", contact, "seenAt", e.seenAt, "coordinated", bound);
+                }
+                return;
+            }
             boolean scout = order == OrderType.SCOUT && m.role == Role.ASSAULTER && e.scoutPoint != null;
             Vec3 goal = scout ? e.scoutPoint : contact.add(flank.scale(1 + m.slot % 4));
             if (here.distanceToSqr(goal) < 4) goal = contact.add(flank.scale(-4));
@@ -193,13 +257,19 @@ final class GunnerBrain {
         }
         switch (m.role) {
             case SHOTGUNNER -> {
-                if (distance > 6) move(level, e, m, p, contact.add(away.scale(4)).add(flank.scale(2)), distance > 11);
+                int spacing = open ? 4 : preferred;
+                if (distance > spacing + (open ? 2 : 1)) move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(2)), distance > 11);
                 else stop(m, p);
             }
             case ASSAULTER -> {
-                boolean push = e.profile.aggression() >= .75 && !advice.keepDistance();
-                int spacing = push ? 5 : e.profile.caution() >= .8 ? 13 : 7;
-                Vec3 goal = contact.add(away.scale(spacing)).add(flank.scale(order == OrderType.FLANK || push ? 9 : 5));
+                if (open) push = e.profile.aggression() >= .75 && !advice.keepDistance();
+                int spacing = open ? (push ? 5 : e.profile.caution() >= .8 ? 13 : 7) : preferred;
+                if (!open && (distance <= spacing + 1 || !push && distance <= FireControl.range(m.role, e.environment))) {
+                    stop(m, p);
+                    return;
+                }
+                int width = open ? (order == OrderType.FLANK || push ? 9 : 5) : e.environment.kind() == EnvironmentKind.CLOSE ? 2 : 4;
+                Vec3 goal = contact.add(away.scale(spacing)).add(flank.scale(width));
                 move(level, e, m, p, goal, distance > 15);
             }
             case MACHINE_GUNNER -> stop(m, p);
@@ -208,15 +278,15 @@ final class GunnerBrain {
                 else stop(m, p);
             }
             case RIFLEMAN, CAPTAIN -> {
-                int preferred = preferredRange(e.profile, advice);
-                boolean stepBack = advice.keepDistance() && distance < 13 || e.profile.caution() >= .8 && distance < 18;
+                boolean stepBack = open ? advice.keepDistance() && distance < 13 || e.profile.caution() >= .8 && distance < 18
+                        : (advice.keepDistance() || e.profile.caution() >= .8) && distance < preferred * .55;
                 if (stepBack && here.distanceToSqr(e.anchor) < 12 * 12) {
                     move(level, e, m, p, here.add(away.scale(4)).add(flank.scale(2)), false);
-                } else if (distance > preferred + 8) {
+                } else if (distance > preferred + (open ? 8 : 4)) {
                     Vec3 goal = contact.add(away.scale(preferred));
                     if (order == OrderType.FLANK) goal = goal.add(flank.scale(5));
                     move(level, e, m, p, goal, distance > 40);
-                } else if (m.role == Role.CAPTAIN && e.profile.aggression() < .75 && here.distanceToSqr(e.anchor) > 7 * 7) {
+                } else if (open && m.role == Role.CAPTAIN && e.profile.aggression() < .75 && here.distanceToSqr(e.anchor) > 7 * 7) {
                     move(level, e, m, p, e.anchor, false);
                 } else stop(m, p);
             }
@@ -225,8 +295,7 @@ final class GunnerBrain {
 
     /** Even an assault team respects a positively identified close-range threat. */
     static int preferredRange(DoctrineProfile profile, TacticAdvisor.Advice advice) {
-        int range = (int) Math.round((2.0 * profile.preferredRangeBlocks() + advice.preferredRangeBlocks()) / 3.0);
-        return advice.keepDistance() ? Math.max(range, advice.preferredRangeBlocks()) : range;
+        return EnvironmentTactics.preferredRange(profile, Role.RIFLEMAN, BattleEnvironment.of(EnvironmentKind.OPEN), advice);
     }
 
     /** Two candidate rays at most per reposition. Prefer hard cover; otherwise retain a lateral move. */

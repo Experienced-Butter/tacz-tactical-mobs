@@ -230,6 +230,7 @@ final class SquadManager extends SavedData {
             boolean active = e.arena || remaining >= e.members.size() && !e.paused() && !e.waiting();
             if (active && !e.arena) remaining -= e.members.size();
             if (active && e.target != null) {
+                e.trackProgress(now);
                 e.hits.expire(now);
                 if (!e.withdrawing()) {
                     var earlier = e.command;

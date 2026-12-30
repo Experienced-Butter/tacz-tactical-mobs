@@ -5,6 +5,9 @@ import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.arena.ArenaOutcome;
 import com.example.tacztactical.core.arena.ArenaRules;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
+import com.example.tacztactical.core.strategy.BattleEnvironment;
+import com.example.tacztactical.core.strategy.EnvironmentTactics;
+import com.example.tacztactical.core.strategy.TacticalRoster;
 import com.example.tacztactical.core.terrain.BattlefieldPlanner;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import com.mojang.logging.LogUtils;
@@ -37,7 +40,8 @@ final class ArenaDirector {
     private static final TicketType<UUID> TICKET = TicketType.create("tacztactical_arena", UUID::compareTo);
     // A survey may reach three chunks from the command chunk. Entity ticking needs two more levels.
     private static final int RADIUS = (TerrainSurvey.ARENA_RADIUS + 15) / 16 + 2;
-    private record Match(Encounter red, Encounter blue, ChunkPos center, UUID ticket, TerrainMap terrain, long start) {}
+    private record Match(Encounter red, Encounter blue, ChunkPos center, UUID ticket, TerrainMap terrain,
+                         BattleEnvironment environment, long start) {}
     private record Strength(int alive, double health) {}
     private Match match;
     private boolean fighting;
@@ -48,6 +52,7 @@ final class ArenaDirector {
     boolean fighting() { return fighting; }
     String lastResult() { return lastResult; }
     TerrainMap terrain() { return match == null ? null : match.terrain; }
+    BattleEnvironment environment() { return match == null ? null : match.environment; }
     boolean terrainCovers(Vec3 pos) {
         TerrainMap map = terrain();
         return map != null && pos != null && map.inside((int) Math.floor(pos.x) - map.originX(),
@@ -61,9 +66,9 @@ final class ArenaDirector {
         if (level.dimension() != Level.OVERWORLD || level.getDifficulty() == Difficulty.PEACEFUL
                 || SquadManager.limit() == 0) return "竞技场需要非和平主世界，并启用战术 AI。";
         var random = new Random(level.random.nextLong());
-        var redRoles = SquadDeployment.roles(redDoctrine, players, requested, null, random);
-        var blueRoles = SquadDeployment.roles(blueDoctrine, players, requested, null, random);
-        if (redRoles.isEmpty() || redRoles.size() != blueRoles.size()) return "竞技场需要两支人数相同的非空队伍。";
+        var redTemplate = SquadDeployment.roles(redDoctrine, players, requested, null, random);
+        var blueTemplate = SquadDeployment.roles(blueDoctrine, players, requested, null, random);
+        if (redTemplate.isEmpty() || redTemplate.size() != blueTemplate.size()) return "竞技场需要两支人数相同的非空队伍。";
         BlockPos origin = BlockPos.containing(center);
         ChunkPos chunk = new ChunkPos(origin);
         UUID ticket = UUID.randomUUID();
@@ -79,10 +84,15 @@ final class ArenaDirector {
             }
             TerrainMap map = TerrainSurvey.sample(level, center, r);
             BitSet excluded = playerExclusions(level, map);
-            var site = BattlefieldPlanner.plan(map, redRoles.size(), excluded).orElse(null);
+            var site = BattlefieldPlanner.plan(map, redTemplate.size(), excluded).orElse(null);
             archive(level, map, excluded.cardinality());
             if (site == null) return "附近没有可供双方部署的连通安全阵地。请换到有树干、缓坡或小山脊等自然掩体的地表，远离岩浆、陡崖和玩家。";
+            var environment = BattleEnvironment.assess(map, site);
+            var redRoles = TacticalRoster.adapt(redTemplate, environment);
+            var blueRoles = TacticalRoster.adapt(blueTemplate, environment);
             List<Vec3> redPositions = positions(map, site.red()), bluePositions = positions(map, site.blue());
+            if (redRoles.size() != redPositions.size() || blueRoles.size() != bluePositions.size())
+                return "环境编制与部署点数量不匹配。";
             var first = SquadDeployment.deploy(level, manager, redRoles, redPositions, redDoctrine,
                     bluePositions.getFirst(), ChatFormatting.RED);
             red = first.squad();
@@ -93,18 +103,23 @@ final class ArenaDirector {
             if (blue == null) return second.error();
             red.rival = blue.id;
             blue.rival = red.id;
+            red.environment = blue.environment = environment;
             long start = level.getGameTime() + TacticalConfig.ARENA_COUNTDOWN_TICKS.get();
             TacticalTrace.log(level, null, null, "TERRAIN_PLAN", "redId", red.code(), "blueId", blue.code(),
                     "red", redPositions, "blue", bluePositions, "score", site.score(), "separation", site.separation(),
                     "coverRed", site.coverRed(), "coverBlue", site.coverBlue(), "blockedOnAxis", site.blockedOnAxis(),
                     "ridgeOnAxis", site.ridgeOnAxis(), "waterOnAxis", site.waterOnAxis(),
                     "elevationDifference", site.elevationDifference(), "heightRangeRed", site.heightRangeRed(),
-                    "heightRangeBlue", site.heightRangeBlue());
+                    "heightRangeBlue", site.heightRangeBlue(), "environment", environment.kind(),
+                    "summary", environment.summary(), "cqbWeight", EnvironmentTactics.cqbWeight(environment));
+            TacticalTrace.log(level, null, null, "STRATEGY_ROSTER", "environment", environment.kind(),
+                    "redId", red.code(), "redTemplate", redTemplate, "redRoles", redRoles,
+                    "blueId", blue.code(), "blueTemplate", blueTemplate, "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_START", "center", center,
                     "redId", red.code(), "redFaction", red.faction, "redDoctrine", redDoctrine.id(), "redRoles", redRoles,
                     "blueId", blue.code(), "blueFaction", blue.faction, "blueDoctrine", blueDoctrine.id(), "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_COUNTDOWN_START", "redId", red.code(), "blueId", blue.code(), "fightAt", start);
-            match = new Match(red, blue, chunk, ticket, map, start);
+            match = new Match(red, blue, chunk, ticket, map, environment, start);
             return null;
         } finally {
             if (match == null) {
@@ -169,6 +184,7 @@ final class ArenaDirector {
         if (now < match.start) return;
         if (!fighting) {
             fighting = true;
+            // Deployment is not contact. Encounter.engage starts each side's progress clock.
             TacticalTrace.log(level, null, null, "ARENA_FIGHT", "redId", match.red.code(), "blueId", match.blue.code(),
                     "maxTicks", TacticalConfig.ARENA_MAX_MATCH_TICKS.get());
             CombatTarget.refresh(level, match.red, now);
