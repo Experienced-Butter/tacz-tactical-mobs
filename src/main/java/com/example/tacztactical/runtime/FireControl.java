@@ -6,6 +6,7 @@ import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentKind;
+import com.example.tacztactical.core.strategy.WeaponHandling;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -23,6 +24,19 @@ import java.util.concurrent.ThreadLocalRandom;
 final class FireControl {
     private FireControl() {}
 
+    static boolean refreshHandling(Encounter.Member m, TaczGunAdapter.State state) {
+        var sample = new WeaponHandling(state.weightKg(), state.aimSeconds(), state.drawSeconds(), state.sprintSeconds());
+        return m.updateHandling(state.gunId().toString(), sample);
+    }
+
+    static void observeLoadout(ServerLevel level, Encounter e, Encounter.Member m, TaczGunAdapter.State state) {
+        if (!refreshHandling(m, state)) return;
+        var h = m.handling();
+        TacticalTrace.log(level, e, m, "LOADOUT_HANDLING", "weapon", m.weapon, "weightKg", h.weightKg(),
+                "aimSeconds", h.aimSeconds(), "drawSeconds", h.drawSeconds(), "sprintSeconds", h.sprintSeconds(),
+                "band", h.band(), "settleBonus", h.settleBonusTicks(), "deliberateSupport", h.deliberateSupport(m.role));
+    }
+
     /** Service a real gun; do not overwrite the stack or fabricate a damage event. */
     static boolean service(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean safeWindow) {
         var state = TaczGunAdapter.snapshot(p).orElse(null);
@@ -32,7 +46,7 @@ final class FireControl {
             m.nextDraw = now + 40;
             return false;
         }
-        m.weapon = state.gunId().toString();
+        observeLoadout(level, e, m, state);
         if (state.reloading() || state.bolting() || state.drawCooldownMs() > 0) return false;
         if (state.needsBolt()) {
             bolt(level, e, m, p);
@@ -95,7 +109,7 @@ final class FireControl {
     static int delay(Encounter e, Encounter.Member m, TacticAdvisor.Advice advice, boolean suppress) {
         int delay = m.role.needsWarningShot() ? 24 : suppress ? 7 : advice.cautiousPeek() ? 14 : 10;
         if (!suppress && !m.role.needsWarningShot() && e.profile.caution() >= .8) delay += 3;
-        return delay;
+        return delay + m.handling().settleBonusTicks();
     }
 
     static int range(Role role) {
@@ -182,6 +196,10 @@ final class FireControl {
                 || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return Outcome.WAIT;
         int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
         boolean suppress = suppressing(e, m, order);
+        if (aimTicks < delay(e, m, advice, suppress)) return Outcome.WAIT;
+        m.nextShot = now + 2;
+        if (!service(level, e, m, p, now, false)) return Outcome.END;
+        // A swap or attachment change may have increased the delay since the last sample.
         int delay = delay(e, m, advice, suppress);
         if (aimTicks < delay) return Outcome.WAIT;
         if (m.readyAim != m.aimSince) {
@@ -189,8 +207,6 @@ final class FireControl {
             TacticalTrace.log(level, e, m, "AIM_READY", "order", order, "aimTicks", aimTicks, "delay", delay,
                     "targetDist", p.position().distanceTo(m.sight));
         }
-        m.nextShot = now + 2;
-        if (!service(level, e, m, p, now, false)) return Outcome.END;
         LivingEntity target = CombatTarget.resolve(level, e);
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();

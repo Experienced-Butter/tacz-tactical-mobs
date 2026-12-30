@@ -13,6 +13,7 @@ import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
+import com.example.tacztactical.core.strategy.WeaponHandling;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.LinkedHashMap;
@@ -271,6 +272,7 @@ final class Encounter {
     }
 
     static final class Member {
+        private static final WeaponHandling UNKNOWN_HANDLING = new WeaponHandling(0, 0, 0, 0);
         final UUID id;
         final Role role;
         final int slot;
@@ -284,6 +286,9 @@ final class Encounter {
         transient long coverAfter, unavailableAt, avoidUntil;
         transient String avoidCover;
         transient boolean noProne;
+        // Derived from the actual main hand, never saved or inferred from the role.
+        private transient WeaponHandling weaponHandling = UNKNOWN_HANDLING;
+        transient String weapon;
         MovementState movement = MovementState.WALK;
         WeaponKnowledge local;
         Vec3 sight, fallback;
@@ -295,12 +300,22 @@ final class Encounter {
         // Diagnostics are transient and never participate in the combat protocol or SavedData.
         long readyAim = -1, reloadStarted = -1;
         int beforeReload;
-        String weapon, reloadWeapon, lastFailure;
+        String reloadWeapon, lastFailure;
 
         Member(UUID id, Role role, int slot) {
             this.id = id;
             this.role = role;
             this.slot = slot;
+        }
+
+        WeaponHandling handling() { return weaponHandling; }
+
+        boolean updateHandling(String gunId, WeaponHandling sample) {
+            if (sample.weightKg() <= 0 && sample.aimSeconds() <= 0) sample = UNKNOWN_HANDLING;
+            if (gunId.equals(weapon) && sample.equals(weaponHandling)) return false;
+            weapon = gunId;
+            weaponHandling = sample;
+            return true;
         }
 
         void forgetContact() {

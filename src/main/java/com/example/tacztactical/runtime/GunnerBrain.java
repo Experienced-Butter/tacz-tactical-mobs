@@ -24,6 +24,8 @@ final class GunnerBrain {
     private GunnerBrain() {}
 
     static void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int index) {
+        // Restored members have no transient loadout yet. Sample before their first movement or aim.
+        if (m.weapon == null) TaczGunAdapter.snapshot(p).ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
         m.terrain.tick(level, e, m, p, now, m.peek == null && now < m.nextMove);
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
         boolean sighted = m.sight != null && now - m.sightAt <= 10;
@@ -241,7 +243,7 @@ final class GunnerBrain {
                 Vec3 waypoint = distance > 9 ? contact.add(flank.scale(1 + m.slot % 3))
                         : sweepPoint(e.anchor, contact, m.slot, beat);
                 Vec3 goal = map == null ? null : searchGoal(map, p.blockPosition(), waypoint);
-                if (goal == null || !m.terrain.move(level, e, m, p, goal, distance > 13 ? MovementState.RUN : MovementState.WALK)) {
+                if (goal == null || !m.terrain.move(level, e, m, p, goal, tacticalMovement(m, distance > 13))) {
                     stop(m, p);
                 } else if (TacticalTrace.enabled()) {
                     TacticalTrace.log(level, e, m, "CONTACT_SWEEP", "goal", goal, "order", order,
@@ -310,9 +312,14 @@ final class GunnerBrain {
         return fallback;
     }
 
+    /** Only ordinary tactical moves. HazardSensor can still sprint directly out of danger. */
+    static MovementState tacticalMovement(Encounter.Member m, boolean run) {
+        return run && !m.handling().deliberateSupport(m.role) ? MovementState.RUN : MovementState.WALK;
+    }
+
     private static void move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {
         Vec3 delta = destination.subtract(p.position());
-        MovementState mode = run ? MovementState.RUN : MovementState.WALK;
+        MovementState mode = tacticalMovement(m, run);
         // Route the actual destination before the vanilla distance clamp can put it in a river.
         if (m.terrain.move(level, e, m, p, destination, mode)) return;
         if (delta.lengthSqr() > 14 * 14) destination = p.position().add(delta.normalize().scale(14));

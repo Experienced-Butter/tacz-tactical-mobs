@@ -93,6 +93,10 @@ final class SquadDeployment {
             for (Pillager p : prepared) {
                 if (!level.addFreshEntity(p)) return Result.failed("生成被拦截，已撤销整队。");
             }
+            for (Pillager p : prepared) {
+                var member = e.members.get(p.getUUID());
+                TaczGunAdapter.snapshot(p).ifPresent(state -> FireControl.observeLoadout(level, e, member, state));
+            }
             committed = true;
             manager.setDirty();
             return new Result(e, null);

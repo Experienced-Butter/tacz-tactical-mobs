@@ -88,8 +88,8 @@ final class ArenaDirector {
             archive(level, map, excluded.cardinality());
             if (site == null) return "附近没有可供双方部署的连通安全阵地。请换到有树干、缓坡或小山脊等自然掩体的地表，远离岩浆、陡崖和玩家。";
             var environment = BattleEnvironment.assess(map, site);
-            var redRoles = TacticalRoster.adapt(redTemplate, environment);
-            var blueRoles = TacticalRoster.adapt(blueTemplate, environment);
+            var redRoles = TacticalRoster.adaptForLargeBattle(redTemplate, environment);
+            var blueRoles = TacticalRoster.adaptForLargeBattle(blueTemplate, environment);
             List<Vec3> redPositions = positions(map, site.red()), bluePositions = positions(map, site.blue());
             if (redRoles.size() != redPositions.size() || blueRoles.size() != bluePositions.size())
                 return "环境编制与部署点数量不匹配。";

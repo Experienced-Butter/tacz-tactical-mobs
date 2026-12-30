@@ -7,6 +7,7 @@ import com.example.tacztactical.core.doctrine.DoctrinePlanner;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.random.RandomGenerator;
 
@@ -20,6 +21,54 @@ public final class TacticalRoster {
     public static List<Role> adapt(TacticalDoctrine doctrine, int players, int requestedSize,
                                    BattleEnvironment env, RandomGenerator random) {
         return adapt(DoctrinePlanner.plan(doctrine, players, requestedSize, random), env);
+    }
+
+    public static List<Role> adaptForLargeBattle(TacticalDoctrine doctrine, int players, int requestedSize,
+                                                 BattleEnvironment env, RandomGenerator random) {
+        return adaptForLargeBattle(DoctrinePlanner.plan(doctrine, players, requestedSize, random), env);
+    }
+
+    /** Reserve one gunner at deployment, even in dense cover. Decide by actual, not requested, size. */
+    public static List<Role> adaptForLargeBattle(List<Role> template, BattleEnvironment env) {
+        if (template.size() <= 5) return adapt(template, env);
+
+        // Reuse validation and captain selection without the legacy terrain conversion of MG slots.
+        var roles = new ArrayList<>(adapt(template, BattleEnvironment.of(OPEN)));
+        Collections.swap(roles, 2, roles.indexOf(CAPTAIN));
+        var flexible = roles.subList(3, roles.size());
+        int gunner = flexible.indexOf(MACHINE_GUNNER);
+        for (int i = 0; i < flexible.size(); i++) {
+            Role role = flexible.get(i);
+            if (role == CAPTAIN || role == MACHINE_GUNNER && i != gunner) flexible.set(i, RIFLEMAN);
+        }
+        if (gunner < 0) flexible.set(gunnerSlot(flexible), MACHINE_GUNNER);
+
+        boolean close = env.kind() == CLOSE;
+        if (close || !env.reliableLane()) Collections.replaceAll(flexible, SNIPER, ASSAULTER);
+        if (env.kind() == OPEN) return List.copyOf(roles);
+
+        // In CLOSE every slot outside the rifle/captain/MG base is mobile. BROKEN still aims for 40%
+        // when feasible, without displacing an existing sniper on a reliable lane.
+        int quota = close ? roles.size() - 3 : (int) Math.ceil(EnvironmentTactics.cqbWeight(env) * roles.size());
+        int mobile = Collections.frequency(roles, ASSAULTER) + Collections.frequency(roles, SHOTGUNNER);
+        for (int i = 0; i < flexible.size() && mobile < quota; i++) {
+            if (flexible.get(i) != RIFLEMAN) continue;
+            flexible.set(i, flexible.contains(SHOTGUNNER) ? ASSAULTER : SHOTGUNNER);
+            mobile++;
+        }
+        if (close) {
+            if (!flexible.contains(SHOTGUNNER)) flexible.set(flexible.lastIndexOf(ASSAULTER), SHOTGUNNER);
+            if (!flexible.contains(ASSAULTER)) flexible.set(flexible.lastIndexOf(SHOTGUNNER), ASSAULTER);
+        }
+        return List.copyOf(roles);
+    }
+
+    private static int gunnerSlot(List<Role> flexible) {
+        if (flexible.contains(RIFLEMAN)) return flexible.lastIndexOf(RIFLEMAN);
+        if (flexible.contains(ASSAULTER)) return flexible.lastIndexOf(ASSAULTER);
+        if (Collections.frequency(flexible, SHOTGUNNER) > 1) return flexible.lastIndexOf(SHOTGUNNER);
+        // Only a nonstandard template with repeated snipers can reach this point.
+        return flexible.lastIndexOf(SNIPER);
     }
 
     /** Input is a normal, tier-clamped DoctrinePlanner template, never a surviving roster. */

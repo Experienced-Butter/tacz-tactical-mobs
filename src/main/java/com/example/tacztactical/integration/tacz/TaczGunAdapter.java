@@ -38,11 +38,25 @@ public final class TaczGunAdapter {
      * canFire is advisory, never a substitute for checking the result of shoot.
      * reloadRemainingMs refers to the current feeding/finishing phase, not their sum.
      * It is 0 when idle and -1 before TaCZ publishes a countdown for a new phase.
+     * Weight includes attachments. Handling times are base GunData seconds, not live cooldowns.
      */
     public record State(ResourceLocation gunId, int magazine, int capacity, boolean chambered,
                         boolean reloading, boolean tacticalReload, long reloadRemainingMs,
                         long shootCooldownMs, long drawCooldownMs, boolean bolting, boolean needsBolt,
-                        boolean aiming, boolean prone, boolean canFire) {
+                        boolean aiming, boolean prone, boolean canFire,
+                        double weightKg, double aimSeconds, double drawSeconds, double sprintSeconds) {
+        public State {
+            // A malformed custom pack must not feed negative/non-finite hints into the AI.
+            weightKg = validHint(weightKg);
+            aimSeconds = validHint(aimSeconds);
+            drawSeconds = validHint(drawSeconds);
+            sprintSeconds = validHint(sprintSeconds);
+        }
+
+        private static double validHint(double value) {
+            return Double.isFinite(value) && value > 0 ? value : 0;
+        }
+
         public int loadedRounds() {
             return magazine + (chambered ? 1 : 0);
         }
@@ -143,7 +157,9 @@ public final class TaczGunAdapter {
                 && (magazine > 0 || chambered) && !(gun.data.hasHeatData() && gun.item.isOverheatLocked(gun.stack));
         return Optional.of(new State(gun.id, magazine, gun.capacity, chambered, phase.isReloading(),
                 phase.isReloadingTactical(), remaining, shootCd, drawCd, holder.isBolting, needsBolt,
-                holder.isAiming, holder.isCrawling, ready));
+                holder.isAiming, holder.isCrawling, ready,
+                AttachmentDataUtils.getWightWithAttachment(gun.stack, gun.data),
+                gun.data.getAimTime(), gun.data.getDrawTime(), gun.data.getSprintTime()));
     }
 
     /** Angles are in Minecraft degrees, yaw then pitch. TaCZ takes the suppliers in reverse order. */

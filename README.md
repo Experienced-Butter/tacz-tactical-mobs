@@ -2,14 +2,14 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮密林近距编制、队长压制↔机动战略及实机对照见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)**；此前自然地形/定向掩体/动作层见 [docs/LIVE_TERRAIN_SESSION.md](docs/LIVE_TERRAIN_SESSION.md)。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮大组保留机枪手、TaCZ 实际枪重与 7v7 实机见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md)**；密林近距编制/战略见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)，此前自然地形/定向掩体/动作层见 [docs/LIVE_TERRAIN_SESSION.md](docs/LIVE_TERRAIN_SESSION.md)。
 
 ## 当前状态
 
 | 项目 | 结果 |
 |---|---|
-| 构建 | `gradlew.bat build --offline` 成功，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（最新 **395,957 字节**，SHA-256 `690B27C6D956E2E9639C221AB14BC65869E103AE949F236CB3FA6BAD84BCABAE`） |
-| 自动化测试 | **41 个测试套件，333 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；新增环境/编制/战略顾问 26、运行时策略 28、密林导航加固 12，旧回归全部保持 |
+| 构建 | `gradlew.bat build --offline` 成功，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`（最新 **401,799 字节**，SHA-256 `6D504706242699137C7B6DE28B35F2A6B0B8ED41447FB061B449D9CD764B4115`） |
+| 自动化测试 | **44 个测试套件，374 项 JUnit 5 测试全部通过**（0 失败/错误/跳过）；大组编制/重量规则新增 29、运行时重量接线新增 12，旧 333 项全部保持 |
 | 专用服务器实机加载 | 成功，日志列出 `tacztactical` 与 `tacz`，`Done (...)` 正常，无模组运行时错误 |
 | RCON 实机命令 | `squad spawn`（含 doctrine）/ `bounty spawn` / `debug state` / `clear` / `list` / `arena start/status/result/stop` 均验证成功 |
 | 存档恢复 | 生成 5 人小队 → 正常停服 → 重启 → 遭遇、成员、角色、枪械与弹量全部恢复 |
@@ -17,7 +17,8 @@ Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方
 | 创造模式客户端在场加载/画面 | 真实客户端 Dev 以创造模式加入专用服务器（`Dev joined the game`），清除全部 forceload 后在玻璃观察台加载区块；4 场 5v5 真实对局期间截取到持枪掠夺者、名牌与曳光弹画面，服务器/客户端无玩法异常 |
 | 战斗期间外部伤害与避险 | 实机 summon 长/短引信 TNT：长引信时红方 5 人检测 `PRIMED_TNT` 并 RUN 逃离、`HAZARD_CLEAR` 后恢复 SUPPRESS；短引信时检测/规避仍在，但爆炸真实造成 `cause=explosion via=TNT attacker=ENVIRONMENT` 扣血与死亡并计入战局。详见 [live-tactical-trace.log](docs/live-tactical-trace.log) 与实战记录 |
 | 自然地形、掩体与探头（本轮） | 三轮全部在自然世界实测：森林 `(80,-48)` 两场 + 湖岸 `(16,48)` 一场，无填土/人工平台。真实地形选址、密林搜索接敌、分散掩体、同掩体刷新探位、探头→开火→撤回、被包围失效/突击手 RELAY、整队撤离与换弹均出现在原始 trace；湖岸场紧邻 3703 个水格而 `TERRAIN_WADE=0`。结果与局限详见 [docs/LIVE_TERRAIN_SESSION.md](docs/LIVE_TERRAIN_SESSION.md) |
-| 密林策略适配（最新） | 极密林评估为 `CLOSE`，5 人队编制含 CAPTAIN + 1 步枪 + 3 名近距枪手；`fire_support`/`overwatch` 同样有队长并交替发出 `SUPPRESS↔FLANK`，失联/160 tick 无命中进展转搜扫/施压。同场地两场 CLOSE 实机 381/556 tick 分出胜负，旧策略同场景曾 2400 tick 上限；交换流派蓝方获胜，排除固定红方脚本。湖岸评估 OPEN，保持旧教条轮转并实战 689 tick。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md) |
+| 密林策略适配（5人/环境） | 极密林评估为 `CLOSE`，5 人队编制含 CAPTAIN + 1 步枪 + 3 名近距枪手；`fire_support`/`overwatch` 同样有队长并交替发出 `SUPPRESS↔FLANK`，失联/160 tick 无命中进展转搜扫/施压。同场地两场 CLOSE 实机 381/556 tick 分出胜负，旧策略同场景曾 2400 tick 上限；交换流派蓝方获胜，排除固定红方脚本。湖岸评估 OPEN，保持旧教条轮转并实战 689 tick。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md) |
+| 大组保留 MG 与 TaCZ 枪重 | 6/7 人队在所有环境固定保留 1 名 MACHINE_GUNNER + 1 名 CAPTAIN；7 人 CLOSE 编成 3 人支援组（CAPTAIN/MG/RIFLEMAN）+ 4 人近距机动组。运行时从 TaCZ 主手栈读取含附件有效重量及 aim/draw/sprint 时间，记录 `LOADOUT_HANDLING`，重枪追加稳定等待且重 MG 不执行普通冲刺。真实森林 7v7 实测：双方均有 M249 8kg/HEAVY/+4 tick；红方 773 tick 获胜，开火 33:24、命中 21:11，蓝方 MG 在 14.1–17.2 格以压制模式打出 8 次真实开火；57 次 FIRE 全部 WALK。详见 [docs/WEIGHT_LARGE_BATTLE.md](docs/WEIGHT_LARGE_BATTLE.md) |
 | 自有持枪动作层 | `GunnerAnimation` 时间线、S2C 快照、客户端渲染器和 SERVER `GunFirePostEvent` 逐发后坐已编译注册并在真实客户端加载；测试 16 项相关通过。密林实机截图不足以逐帧验收站/卧探出与后坐的关节外观，仍需近景录屏。未引入 YesSteveModel/Baritone 代码或依赖 |
 | 仍需真人主观验收 | 客户端画面/模型已在本轮获得截图证据，但真人玩家亲自参战的手感、公平性、第一人称反馈与长期平衡仍未经真人试玩验收 |
 
@@ -181,7 +182,8 @@ ARENA_RESULT redDoctrine=line_infantry blueDoctrine=assault winner=BLUE_WIN tick
 - **自然生成已接线但未做带真人玩家的实机观察**：`NaturalEncounterDirector` 的时钟/概率/禁用/配置边界由代码与单元/审查测试覆盖，专用服务器无玩家自动跳过；尚未在真实主世界长时间观察其实际刷新频率、生物群系/结构适配、与玩家建筑/普通怪物抑制的相互作用。当前生成只看地表/射界，不按生物群系或结构主题选择流派；普通敌对怪物生成抑制（避免玩家被夹击）仍未实现。`PLAN.md` 的完整遭遇导演/抑制部分仍待补齐。
 - **AI 互打与真实客户端旁观已验证，但真人亲自参战未验证**：真实专用服务器与真实 NeoForge 客户端完成多场 5v5 AI-vs-AI，以真实 TaCZ 弹丸/伤害/换弹产生命中、扣血、击倒、整队撤离与结构化战果。玩家亲自参战的手感、狙击第一枪预警观感、玩家被压制/受伤/通知/后撤物资、掉线/维度切换与 pvp 外的真人平衡仍属未验收。
 - **客户端动作层只验证到加载/接线**：已有原创 `GunnerAnimation` 与 `GunnerPillagerRenderer`、S2C 同步、TaCZ 逐发后坐；真实客户端启动、进入世界、多人/旁观同步未见崩溃。但密林截图距离远、树叶遮挡，不能证明每次站/卧探头、后坐回弹、换弹过渡的骨骼外观正确，也未测其他渲染模组兼容；没有宣称 YSM 可直接用于本模组。
-- **密林策略已适配但样本仍小**：`CLOSE` 密林改用 CAPTAIN + 近距多数编制与压制↔机动交替后，两场分别 381/556 tick 分胜负，较旧版 2400 tick 上限拉锯显著改善；但只有两场 CLOSE、一场 OPEN，不能据此断言平衡胜率。CLOSE 会移除5人队的狙击手/无射界机枪，压缩 `fire_support`/`overwatch` 在极密林的教条区分；BROKEN 均衡地形、7人以上、夜景/洞穴/雨天、玩家带队与真人参战仍未实机验证。`PEEK_FIRE` 次数不再是目标；密林该计数为0但近距枪真实大量命中，胜因来自编制、距离、压制与机动授权。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)。
+- **密林策略已适配但样本仍小**：`CLOSE` 密林改用 CAPTAIN + 近距多数编制与压制↔机动交替后，两场分别 381/556 tick 分胜负，较旧版 2400 tick 上限拉锯显著改善；但只有两场 CLOSE、一场 OPEN、一场 7v7，不能据此断言平衡胜率。5 人 CLOSE 仍会移除无可靠射界 MG 以容纳第 3 名 CQB；6/7 人则保留 MG。BROKEN 均衡地形、更大规模/多队、夜景/洞穴/雨天、玩家带队与真人参战仍未实机验证。`PEEK_FIRE` 次数不再是目标；密林该计数为0但近距枪真实大量命中，胜因来自编制、距离、压制与机动授权。详见 [docs/LIVE_JUNGLE_STRATEGY.md](docs/LIVE_JUNGLE_STRATEGY.md)。
+- **大组重量规则是启发式且枪型覆盖有限**：6/7 人保留 MG、5 人按旧制；默认 `MACHINE_GUNNER` 仍固定 M249，尚未给 RPK/其他轻机枪独立装备池或角色。TaCZ 自身已按实际重量降低移速并按 `aim_time`/附件控制开镜；本模组只额外追加 0–5 tick 的稳定等待和重 MG 冲刺限制，没有修改 TaCZ 弹道/后坐/伤害，也不重算玩家开镜。7v7 目前只有一场密林样本（红 5 存活、蓝 0），需更多固定种子/换边/不同枪包附件与真人手感验证；MG 在极短视距可能仍不如第三/第四名 CQB，不应把“保留”理解成每场都必出最多火力。
 - **水/危险/导航仍有余量**：新 `TERRAIN_RECOVER` 在两场 CLOSE 出现18/20次、每场仍有一次短暂 stuck 后恢复；强制渡河减速、深水、陡岸、实体拥堵/长时性能仍主要是单元与短时实机证据。两轮自然战场实际 `TERRAIN_WADE=0`，避水生效但未取得真实涉水正样本。
 - **隐蔽/软掩体仍不完整**：`BeliefField` 已叠加真实地形权重、对水降权并对危险/陡边阻断，运行时侦察方向会用；草丛/树叶对玩家识别/瞄准的隐蔽惩罚仍只按现有轻量实现，未完整做成可玩隐蔽系统。专用 HUD/全图动态势场仍未做。
 - **数值为起调值**：默认 2/3/4/5 名、精度误差、探测距离、射速/换弹节奏、后撤阈值、物资内容均需真人试玩调校。

@@ -96,3 +96,38 @@ CLOSE 下霰弹/突击偏好 5/7 格，四种标准教条 LINE/ASSAULT/FIRE_SUPP
 激进为 `aggression >= .75`，谨慎为 `caution >= .8`。`reason` 为稳定英文 trace 标识，如 `close_cover`、`close_bound`、`sweep_contact`、`stalled_bound`、`fragile_team`、`no_captain`。同一快照确定输出，无自动指挥、自动寻路、无视遮挡或读取敌人隐藏状态。撤离与队长死亡两种 `coordinated=false` 必须区分：撤离由已有撤离状态机接管，死亡清令。
 
 验证命令：`./gradlew.bat test --offline --console=plain --tests "com.example.tacztactical.core.strategy.*"`。本包 26 项：环境 9、编制与交战 7、指令 10；编制矩阵覆盖 4 教条 × 3 环境 × 5 人数 × 24 种子。此命令不包含全量回归或游戏内行为验收。
+
+## 扩展：六、七人队的机枪支援
+
+上文的 `adapt` 和 26 项测试描述的是兼容策略。大组部署应直接对原始模板调用下列新入口之一，不要先用旧版密林策略删去机枪手，再尝试补回：
+
+```java
+// TacticalRoster 静态方法
+List<Role> adaptForLargeBattle(List<Role> template, BattleEnvironment env)
+List<Role> adaptForLargeBattle(TacticalDoctrine doctrine, int players, int requestedSize,
+                               BattleEnvironment env, RandomGenerator random)
+```
+
+- 教条入口只调用一次 `DoctrinePlanner.plan`，以玩家层级裁剪后的实际人数为准。0–5 人完整委托旧 `adapt`，包括五人 CLOSE 的三名近距、无机枪政策。两入口均不额外抽随机数、不改输入、返回不可变快照；不能用于战损补员。模板仍受旧校验限制，最多 7 人。
+- 6–7 人的第 0/1/2 位（从零计）是步枪手、突击手、唯一队长。所有环境都保留一名且仅一名机枪手，即使没有可靠长射界。若原模板缺机枪手，优先使用剩余的重复步枪位，其次多余突击位，再次多余霰弹位，不挤掉唯一霰弹手。这里只分配职业；默认机枪是 M249，不按枪名硬编码规则。
+- CLOSE 或无可靠射界时，狙击手转突击手。CLOSE 以步枪手、队长、机枪手组成三人火力组，其余全是近距，至少两名突击手和一名霰弹手。示例：六人 `R A C MG A S`（3+3），七人 `R A C MG A S A`（3+4）；后三或四个位置的顺序以模板为准。
+- OPEN 不强制近距配额。BROKEN 仍尝试用额外步枪位补至 40% 近距；有可靠射界则保留已有狙击手。六人队同时保留机枪、狙击、队长、首位步枪时，近距上限是 2 人，优先保留上述分工。部署调查不是射击许可，不能借此绕过实际视线、友伤或避险检查。
+
+## 扩展：按实际枪械参数估算举枪稳定时间
+
+`WeaponHandling(double weightKg, double aimSeconds, double drawSeconds, double sprintSeconds)` 是纯数据快照，重量用 kg、时间用秒，四项必须有限且非负，否则抛出 `IllegalArgumentException`。`of(weightKg, aimSeconds)` 将另外两项置零。接线时优先传含配件的有效重量（TaCZ hotfix2 的 `AttachmentDataUtils.getWightWithAttachment`），时间可由 `GunData.getAimTime/getDrawTime/getSprintTime` 取样。配件可能另行影响实际 ADS，基础开镜时间不能当作真实开镜进度。
+
+- `band()` 返回嵌套枚举 `WeaponHandling.Band`：≤3 kg 为 LIGHT，>3 至 5 kg 为 STANDARD，>5 kg 为 HEAVY。这是本模组的战术分档，不是 TaCZ 的硬编码分类。
+- `settleBonusTicks()` 为 `clamp(round(weightKg × 0.55 + aimSeconds × 8 − 3), 0, 5)`。这是启发式的**额外**战术前置时间，供既有射击延迟叠加，不替代 TaCZ 的开镜进度、射速或伤害；拔枪与冲刺时间只随快照保留，不再重复计时。TaCZ 已有按重量计算的移动属性修正（默认每 kg 0.015），此规则不重复施加减速。
+- `deliberateSupport(role)` 仅在 `role == MACHINE_GUNNER` 且重量 ≥6 kg 时成立，供重火力支援留守判定，不应按突击手安排奔跑探头。RPK 与 EVOLYS 仍可作为机枪，但默认重量不足以触发重支援；M700、M107 由狙击手携带时同样不会触发。
+
+| TaCZ hotfix2 默认枪械样本 | kg / 开镜秒数 | 战术分档 | 额外 tick |
+|---|---|---|---:|
+| Glock 17、MP5A5 | 1.0 / .16、2.5 / .18 | LIGHT | 0 |
+| M1014、M4A1、RPK | 3.8 / .18、3.5 / .20、4.5 / .17 | STANDARD | 1 |
+| FN EVOLYS | 5.5 / .25 | HEAVY | 2 |
+| M700 | 6.5 / .30 | HEAVY | 3 |
+| PKM、M249 | 7.75 / .30、8.0 / .30 | HEAVY | 4 |
+| M107 | 10.5 / .35 | HEAVY | 5 |
+
+`LargeBattleRosterTest` 以 4 教条 × 3 环境 × 2 种射界 × 2 种人数 × 24 种子检查 1,152 组大队部署，另覆盖小队兼容和异常模板；`WeaponHandlingTest` 校验上表、阈值两侧、非法输入和极值饱和。以上是纯规则测试，不证明运行时已接线或游戏内压制效果。
