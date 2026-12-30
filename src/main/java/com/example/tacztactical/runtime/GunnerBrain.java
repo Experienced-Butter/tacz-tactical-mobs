@@ -274,9 +274,12 @@ final class GunnerBrain {
             m.nextMove = m.relocateUntil;
             return;
         }
+        // Advance is a separately authorized state. Without a current mover lease, only
+        // PeekController's short cover exposure may move this member; no push, relay or drift.
+        if (!m.advancePermit) { stop(m, p); return; }
         boolean open = e.environment.kind() == EnvironmentKind.OPEN;
         var directive = e.directiveFor(now, linked);
-        boolean bound = CoverCoordinator.maneuver(m.role, directive);
+        boolean bound = m.advancePermit && directive != null && directive.advance();
         int preferred = EnvironmentTactics.preferredRange(e.profile, m.role, e.environment, advice);
         if (e.awaitingDirective(now, linked) || !open && directive != null && !bound) {
             Vec3 step = supportStep(e, m, here, sighted, linked, now, preferred);
@@ -293,7 +296,7 @@ final class GunnerBrain {
             } else stop(m, p);
             return;
         }
-        boolean push = bound || CoverCoordinator.pushes(e, m.role, advice, linked, now);
+        boolean push = bound || m.advancePermit && CoverCoordinator.pushes(e, m.role, advice, linked, now);
         if (!sighted) {
             if (!open && push && e.arena) {
                 var map = SquadManager.get(level).arena.terrain();

@@ -2,7 +2,7 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：首次真实接敌先反向后撤找掩体、仅8格内可停步直射、远距探身/移动射击、80格队长统筹与留守支援兵种兜底，含长残局局限，见 [docs/CONTACT_MANEUVER_AND_COVER_FIRE.md](docs/CONTACT_MANEUVER_AND_COVER_FIRE.md)**；五场约50格旧实机见 [docs/FIVE_ROUND_50BLOCK_TEST.md](docs/FIVE_ROUND_50BLOCK_TEST.md)；约50格分离生成/3秒清理见 [docs/ARENA_STAGED_CONTACT_AND_AFTERMATH.md](docs/ARENA_STAGED_CONTACT_AND_AFTERMATH.md)。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。**最新一轮：受限推进许可（全队同时≤1/4、7人队同时1人）、仅超真实射程或互静8秒前压、掩体盲向旧眼位的真实压制弹、近失弹累积迟疑设置 `nearMissPeekPenaltyTicks`，见 [docs/BOUNDED_ADVANCE_AND_SUPPRESSION.md](docs/BOUNDED_ADVANCE_AND_SUPPRESSION.md)**；初接敌反向后撤/近距停步直射/80格指挥见 [docs/CONTACT_MANEUVER_AND_COVER_FIRE.md](docs/CONTACT_MANEUVER_AND_COVER_FIRE.md)；五场约50格旧实机见 [docs/FIVE_ROUND_50BLOCK_TEST.md](docs/FIVE_ROUND_50BLOCK_TEST.md)。
 
 ## 当前状态
 

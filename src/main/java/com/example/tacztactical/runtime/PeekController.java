@@ -235,7 +235,13 @@ final class PeekController {
                 && order != OrderType.FLANK && !(order == OrderType.HOLD && push);
     }
 
+    /** Legacy pure-controller call: no advance-permit gate was present in that contract. */
     boolean orderConflict(Encounter e, OrderType order, boolean push, long now, boolean linked) {
+        return orderConflict(e, order, push, now, linked, true);
+    }
+
+    boolean orderConflict(Encounter e, OrderType order, boolean push, long now, boolean linked, boolean mayAdvance) {
+        if (!mayAdvance) return false; // The cover exposure is the only movement left to this fire supporter.
         if (environment.kind() == EnvironmentKind.OPEN) return orderConflict(order, push);
         var member = assignment.member();
         if (now < e.holdUntil) return state == null;
@@ -349,8 +355,8 @@ final class PeekController {
             cancel(level, e, m, p, now, "hide_exposed", false);
             return true;
         }
-        boolean push = CoverCoordinator.pushes(e, m.role, advice, linked, now);
-        boolean change = orderConflict(e, order, push, now, linked);
+        boolean push = m.advancePermit && CoverCoordinator.pushes(e, m.role, advice, linked, now);
+        boolean change = orderConflict(e, order, push, now, linked, m.advancePermit);
         if (state == null) {
             String failure = approachFailure(now, known, change);
             if (failure != null) {
@@ -383,6 +389,13 @@ final class PeekController {
         }
         releaseOnReturn |= !known || change;
         if (hidden && atHide && !releaseOnReturn && now >= m.hurtUntil) {
+            if (now < m.peekHoldUntil) {
+                if (blockedSince < 0) trace(level, e, m, "PEEK_HESITATE", m.peekHoldUntil);
+                cease(m, p);
+                GunnerBrain.stop(m, p);
+                unreadySince = -1;
+                return true; // Near misses lower the willingness to expose; more pressure waits longer.
+            }
             Peek next = hiddenPeek(field, p.position(), enemies, m.noProne);
             boolean firstWait = blockedSince < 0;
             if (windowExpired(now, next != null)) {
@@ -408,12 +421,15 @@ final class PeekController {
         }
         // Losing a lane mid-sortie means retreat, not forfeiting a still-safe hide.
         boolean outside = !hidden && !back;
-        boolean lostWindow = outside && known && !committedWindow(field, enemies, check);
-        boolean atPeek = outside && known && !lostWindow && atFiringPoint(field, p.position(), peek, m.role, enemies, environment);
+        boolean canSuppress = suppress && known && lastEye != null;
+        boolean rawAtPeek = outside && known && atFiringPoint(field, p.position(), peek, m.role, enemies, environment);
+        boolean lostWindow = outside && known && !committedWindow(field, enemies, check) && !(canSuppress && rawAtPeek);
+        boolean atPeek = outside && known && !lostWindow && rawAtPeek;
         boolean prone = peek.stance() == Stance.PRONE;
-        Signal signal = !known ? Signal.TARGET_LOST : releaseOnReturn || lostWindow ? Signal.CANCEL
+        boolean pinned = outside && now < m.peekHoldUntil;
+        Signal signal = pinned ? Signal.SUPPRESSED : !known ? Signal.TARGET_LOST : releaseOnReturn || lostWindow ? Signal.CANCEL
                 : now < m.hurtUntil ? (now < m.relocateUntil ? Signal.SUPPRESSED : Signal.INJURED) : Signal.TICK;
-        boolean ready = false, clear = false;
+        boolean ready = false, clear = false, blindSuppress = false;
         if (!hidden || signal != Signal.TICK || !atHide) unreadySince = -1;
         if (!back && signal == Signal.TICK && (!hidden || atHide)) {
             if (atPeek || hidden && atHide) GunnerBrain.stop(m, p);
@@ -450,14 +466,20 @@ final class PeekController {
                 cancel(level, e, m, p, now, "gun_unready", false);
                 return true;
             }
-            if (atPeek && state.phase() == Phase.EXPOSED && ready) clear = FireControl.clearShot(level, e, m, p, now);
+            if (atPeek && state.phase() == Phase.EXPOSED && ready) {
+                clear = FireControl.clearShot(level, e, m, p, now);
+                if (!clear && canSuppress) { blindSuppress = true; clear = true; }
+            }
         }
         var input = new PeekCycle.Input(atHide, atPeek, ready, known, clear, releaseOnReturn, false, status);
         var step = PeekCycle.tick(state, now, input, PeekCycle.RUNTIME_OUT_TICKS, PeekCycle.RUNTIME_STALL_TICKS);
         consume(level, e, m, step);
         if (step.action() == Action.FIRE) {
             boolean walking = !p.getNavigation().isDone() || p.getDeltaMovement().horizontalDistanceSqr() >= .003;
-            var result = FireControl.fire(level, e, m, p, now, advice, order, walking, state.budget().maxShots());
+            Vec3 lastPoint = new Vec3(lastEye.x(), lastEye.y(), lastEye.z());
+            var result = blindSuppress
+                    ? FireControl.fireSuppression(level, e, m, p, now, order, lastPoint)
+                    : FireControl.fire(level, e, m, p, now, advice, order, walking, state.budget().maxShots());
             if (result == FireControl.Outcome.WAIT) return true;
             step = result == FireControl.Outcome.SHOT || result == FireControl.Outcome.LAST_SHOT
                     ? PeekCycle.shot(state, now, result == FireControl.Outcome.LAST_SHOT)
@@ -483,7 +505,7 @@ final class PeekController {
                 GunnerBrain.stop(m, p);
                 if (state.phase() == Phase.HIDDEN) {
                     if (signal != Signal.TICK) cease(m, p);
-                    boolean relayNext = returningAfterFire && CoverCoordinator.purpose(m.role, order,
+                    boolean relayNext = returningAfterFire && m.advancePermit && CoverCoordinator.purpose(m.role, order,
                             CoverCoordinator.range(hide, lastEye), push, environment, e.directiveFor(now, linked)) == Purpose.RELAY;
                     boolean advanced = returningAfterFire && assignment.member().purpose() == Purpose.ADVANCE;
                     if (releaseOnReturn || advanced || relayNext) {

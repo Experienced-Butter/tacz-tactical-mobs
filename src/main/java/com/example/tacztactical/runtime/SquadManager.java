@@ -24,8 +24,10 @@ import net.minecraft.world.level.Level;
 import net.minecraft.world.level.saveddata.SavedData;
 
 import java.util.LinkedHashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 /** One manager per server, owned by overworld SavedData. An absent roster entry permanently
@@ -37,6 +39,8 @@ final class SquadManager extends SavedData {
     final ArenaDirector arena = new ArenaDirector();
     final TacticalTrace trace = new TacticalTrace();
     final NaturalEncounterDirector.Clock naturalClock = new NaturalEncounterDirector.Clock();
+    final Set<UUID> trackedProjectiles = new HashSet<>();
+    private final NearMissSensor nearMissSensor = new NearMissSensor();
     private final TimeSlicedScheduler senses = new TimeSlicedScheduler(12, 2);
 
     static SquadManager get(ServerLevel level) {
@@ -253,7 +257,10 @@ final class SquadManager extends SavedData {
                     continue;
                 }
             }
-            if (active && e.arena) e.cover.update(level, e, arena.terrain(), now);
+            if (active && e.arena) {
+                e.advance.tick(level, e, now);
+                e.cover.update(level, e, arena.terrain(), now);
+            }
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
                 Pillager p = loaded(level, e, member.id);
@@ -326,6 +333,7 @@ final class SquadManager extends SavedData {
                 index++;
             }
         }
+        nearMissSensor.tick(level, this, now);
         arena.finishWithdrawal(level, this, now);
         senses.tick(now);
         ObserverOverlayBroadcaster.tick(level, this, now);

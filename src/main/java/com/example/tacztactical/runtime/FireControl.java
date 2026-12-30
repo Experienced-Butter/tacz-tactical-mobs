@@ -286,6 +286,52 @@ final class FireControl {
         m.relocateUntil = now + ticks;
     }
 
+    /**
+     * Intimidation/suppression, not precision fire: real rounds go toward the last observed eye
+     * even without a current sight, with deliberate extra dispersion. Friendly lanes are still protected.
+     */
+    static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                   long now, OrderType order, Vec3 aimPoint) {
+        if (!m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
+                || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
+        if (!service(level, e, m, p, now, false)) return Outcome.END;
+        var start = p.getEyePosition();
+        Vec3 delta = aimPoint.subtract(start);
+        if (!(delta.lengthSqr() > .04) || !Double.isFinite(delta.lengthSqr())) return Outcome.END;
+        double spread = 3.5 + Math.min(5.0, m.burst * .35);
+        double yawError = (ThreadLocalRandom.current().nextDouble() * 2 - 1) * spread;
+        double pitchError = (ThreadLocalRandom.current().nextDouble() * 2 - 1) * spread * .45;
+        float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + yawError);
+        float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())) + pitchError, -90, 90);
+        Vec3 end = start.add(Vec3.directionFromRotation(pitch, yaw).scale(Math.max(6, delta.length())));
+        for (var id : e.members.keySet()) {
+            if (id.equals(p.getUUID())) continue;
+            var ally = SquadManager.loaded(level, e, id);
+            if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) return Outcome.WAIT;
+        }
+        p.setYRot(yaw);
+        p.setYHeadRot(yaw);
+        p.setXRot(pitch);
+        var result = TaczGunAdapter.shoot(p, yaw, pitch);
+        boolean suppress = true;
+        var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment));
+        if (result == TaczGunAdapter.Shot.SUCCESS) {
+            m.shots++;
+            m.burst++;
+            m.lastFailure = null;
+            TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
+                    "suppress", true, "intent", "SUPPRESSIVE", "visibleTarget", false, "spreadDegrees", spread,
+                    "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
+                    "walking", false, "aimPoint", aimPoint, "pos", p.position());
+            if (outcome == Outcome.LAST_SHOT) {
+                m.burst = 0;
+                m.aimSince = -1;
+                m.nextShot = now + 8;
+            }
+        }
+        return outcome;
+    }
+
     /** Pure sound and tracer. No projectile can hit a different player, animal or destructible block. */
     private static void warn(ServerLevel level, Pillager p, Vec3 point, double side) {
         Vec3 start = p.getEyePosition();

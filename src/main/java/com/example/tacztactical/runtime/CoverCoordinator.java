@@ -272,9 +272,12 @@ final class CoverCoordinator {
             if (e.awaitingDirective(now, linked)) continue;
             var order = e.command != null && e.command.canStart(now, captain != null, linked) ? e.command.type() : OrderType.HOLD;
             var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
-            boolean push = pushes(e, m.role, advice, linked, now);
-            var directive = e.directiveFor(now, linked);
+            boolean push = m.advancePermit && pushes(e, m.role, advice, linked, now);
+            var directive = m.advancePermit ? e.directiveFor(now, linked) : null;
             Purpose use = purpose(m.role, order, range(feet, primary), push, e.environment, directive);
+            // A permit holder from the rifle line can cover-bound like a close element.
+            // Without a permit it is explicitly STATION: keep firing from its current cover.
+            if (m.advancePermit && directive != null && directive.advance() && use == Purpose.STATION) use = Purpose.ADVANCE;
             if (use == null || use == Purpose.STATION && sweeping(e, m.role, directive)) continue;
             String id = m.id.toString();
             free.add(new Member(id, m.role, feet, use, m.role == Role.MACHINE_GUNNER && !m.noProne));

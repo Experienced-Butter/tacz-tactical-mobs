@@ -44,9 +44,11 @@ final class Encounter {
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
     final transient CoverCoordinator cover = new CoverCoordinator();
+    final transient AdvanceCoordinator advance = new AdvanceCoordinator();
     transient BattleEnvironment environment = BattleEnvironment.of(EnvironmentKind.OPEN);
     transient Directive directive;
     transient long engagedSince = -1, lastHitAt = -1, lastVisualAt = -1;
+    transient long lastIncomingHitAt = -1;
     transient long contactReactionUntil = -1;
     transient int progressHits;
     transient int enemyInitialSize = 1;
@@ -138,6 +140,12 @@ final class Encounter {
         return engagedSince < 0 ? 0 : Math.max(0, now - Math.max(sample, engagedSince));
     }
 
+    /** Actual damage either dealt or received resets the mutual-quiet clock. No inferred hits. */
+    long mutualQuietTicks(long now) {
+        long last = Math.max(engagedSince, Math.max(lastHitAt, lastIncomingHitAt));
+        return last < 0 || now < last ? 0 : now - last;
+    }
+
     /** linked includes a live, loaded captain within radio range. Never use a queued or expired grouping. */
     Directive directiveFor(long now, boolean linked) {
         return directive != null && directive.coordinated() && command != null && command.type() == directive.order()
@@ -198,6 +206,7 @@ final class Encounter {
         }
         state = CombatState.PATROL;
         engagedSince = lastHitAt = lastVisualAt = -1;
+        lastIncomingHitAt = -1;
         contactReactionUntil = -1;
         progressHits = confirmedHits;
         orderIndex = 0;
@@ -215,6 +224,7 @@ final class Encounter {
             m.fallbackUntil = m.hurtUntil = 0;
             m.forgetContact();
         }
+        advance.reset(this);
     }
 
     void suspend(long now) {
@@ -293,6 +303,7 @@ final class Encounter {
     HitTracker.Result hit(UUID shooter, Member m, WeaponCategory category, long firedAt, long now) {
         long trigger = firedAt >= 0 && firedAt <= now ? firedAt : now;
         var result = hits.recordHit(shooter, m.id, m.role, category, trigger, now);
+        if (result.counted()) lastIncomingHitAt = now;
         m.hurtUntil = now + 40;
         if (arena) m.incoming = shooter;
         if (result.escalated() && !withdrawing()) {
@@ -328,6 +339,11 @@ final class Encounter {
         transient float runHeading;
         transient long directFireSince = -1;
         transient long secondarySightAt = -1;
+        transient long advanceLease, lastAdvanceAt = Long.MIN_VALUE;
+        transient boolean advancePermit = true, advanceBoundStarted;
+        transient double nearMissStress;
+        transient int nearMisses;
+        transient long peekHoldUntil, nearMissTraceAt = -1;
         // Derived from the actual main hand, never saved or inferred from the role.
         private transient WeaponHandling weaponHandling = UNKNOWN_HANDLING;
         transient String weapon;
@@ -371,6 +387,10 @@ final class Encounter {
             reactionGoal = null;
             burst = 0;
             nextMove = relocateUntil = 0;
+            nearMissStress = 0;
+            nearMisses = 0;
+            peekHoldUntil = 0;
+            nearMissTraceAt = -1;
         }
     }
 }

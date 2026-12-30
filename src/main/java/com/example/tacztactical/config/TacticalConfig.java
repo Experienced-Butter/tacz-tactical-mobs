@@ -23,6 +23,7 @@ public final class TacticalConfig {
     public static final ModConfigSpec.DoubleValue DOCTRINE_OVERWATCH_WEIGHT;
     public static final ModConfigSpec.IntValue ARENA_MAX_MATCH_TICKS;
     public static final ModConfigSpec.IntValue ARENA_COUNTDOWN_TICKS;
+    public static final ModConfigSpec.DoubleValue NEAR_MISS_PEEK_PENALTY_TICKS;
 
     static {
         ModConfigSpec.Builder builder = new ModConfigSpec.Builder();
@@ -50,6 +51,10 @@ public final class TacticalConfig {
                         "Any positive-combat-damage exchange with a player disables this deadline for that match; elimination/withdrawal still apply.")
                 .defineInRange("arenaMaxMatchTicks", ArenaRules.DEFAULT_MONSTER_LIMIT_TICKS, 100, 72_000);
         ARENA_COUNTDOWN_TICKS = builder.defineInRange("arenaCountdownTicks", 30, 1, 1200);
+        NEAR_MISS_PEEK_PENALTY_TICKS = builder.comment(
+                        "Extra hesitation ticks applied to a squad member's next cover peek per accumulated near-miss bullet.",
+                        "Several bullets add pressure; pressure decays each tick. Set 0 to disable near-miss influence.")
+                .defineInRange("nearMissPeekPenaltyTicks", 12.0, 0.0, 60.0);
         SPEC = builder.build();
     }
 
@@ -59,6 +64,10 @@ public final class TacticalConfig {
                 TacticalDoctrine.ASSAULT, DOCTRINE_ASSAULT_WEIGHT.get(),
                 TacticalDoctrine.FIRE_SUPPORT, DOCTRINE_FIRE_SUPPORT_WEIGHT.get(),
                 TacticalDoctrine.OVERWATCH, DOCTRINE_OVERWATCH_WEIGHT.get());
+    }
+
+    public static double nearMissPeekPenaltyTicks() {
+        return SPEC.isLoaded() ? NEAR_MISS_PEEK_PENALTY_TICKS.get() : 12.0;
     }
 
     private TacticalConfig() {}

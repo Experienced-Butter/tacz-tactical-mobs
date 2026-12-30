@@ -79,6 +79,7 @@ public final class TacticalEvents {
                 if (e.arena) SquadManager.get(level).arena.projectiles.add(projectile.getUUID());
             } else if (!(shooter instanceof ServerPlayer) || SquadManager.get(level).squads.isEmpty()) return;
             stamp.putLong(FIRED_AT, level.getGameTime());
+            SquadManager.get(level).trackedProjectiles.add(projectile.getUUID());
             return;
         }
         if (!(event.getEntity() instanceof Pillager p) || !p.getPersistentData().hasUUID(SquadManager.MARKER)) return;
@@ -100,6 +101,8 @@ public final class TacticalEvents {
     }
 
     @SubscribeEvent public static void leave(EntityLeaveLevelEvent event) {
+        if (event.getLevel() instanceof ServerLevel home && event.getEntity() instanceof Projectile)
+            SquadManager.get(home).trackedProjectiles.remove(event.getEntity().getUUID());
         if (event.getLevel() instanceof ServerLevel home && event.getEntity() instanceof Projectile bullet
                 && bullet.getPersistentData().getBoolean(ARENA)) {
             SquadManager.get(home).arena.projectiles.remove(bullet.getUUID());
