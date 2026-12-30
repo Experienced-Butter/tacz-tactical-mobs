@@ -5,6 +5,7 @@ import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TimeSlicedScheduler;
 import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.integration.animation.GunnerAnimationServer;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import com.mojang.logging.LogUtils;
 import net.minecraft.core.BlockPos;
@@ -95,6 +96,8 @@ final class SquadManager extends SavedData {
     }
 
     void unloaded(Encounter.Member member) {
+        member.peek = null;
+        member.terrain.reset();
         senses.cancel(member.perceptionTask);
         member.perceptionTask = 0;
         member.needsDraw = true;
@@ -199,7 +202,10 @@ final class SquadManager extends SavedData {
             if (e.arena && !arena.fighting()) {
                 for (var m : e.members.values()) {
                     Pillager p = loaded(level, e, m.id);
-                    if (p != null) GunnerBrain.halt(m, p);
+                    if (p != null) {
+                        GunnerBrain.halt(m, p);
+                        GunnerAnimationServer.tick(level, e.id, m.id, p, now, null, null);
+                    }
                 }
                 continue;
             }
@@ -243,6 +249,7 @@ final class SquadManager extends SavedData {
                     continue;
                 }
             }
+            if (active && e.arena) e.cover.update(level, e, arena.terrain(), now);
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
                 Pillager p = loaded(level, e, member.id);
@@ -272,11 +279,27 @@ final class SquadManager extends SavedData {
                         GunnerBrain.halt(member, p);
                         member.nextGuard = 0;
                     }
-                    if (member.hazards.avoid(level, e, member, p, now)) { index++; continue; }
+                    if (member.hazards.avoid(level, e, member, p, now)) {
+                        member.coverAfter = now + 10;
+                        if (member.peek != null) member.peek.cancel(level, e, member, p, now, "danger", true);
+                        GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);
+                        index++;
+                        continue;
+                    }
                     if (member.needsDraw) {
-                        if (now < member.nextDraw) { index++; continue; }
+                        if (member.peek != null) member.peek.cancel(level, e, member, p, now, "draw", false);
+                        if (now < member.nextDraw) {
+                            GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);
+                            index++;
+                            continue;
+                        }
                         member.needsDraw = !TaczGunAdapter.draw(p);
-                        if (member.needsDraw) { member.nextDraw = now + 40; index++; continue; }
+                        if (member.needsDraw) {
+                            member.nextDraw = now + 40;
+                            GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);
+                            index++;
+                            continue;
+                        }
                         member.aiming = member.prone = false;
                     }
                     if (member.perceptionTask == 0) {
@@ -285,10 +308,16 @@ final class SquadManager extends SavedData {
                             Pillager observer = loaded(level, e, member.id);
                             if (observer != null && !member.needsDraw && !e.paused() && !e.waiting()) {
                                 Perception.scan(level, e, member, observer, tick);
+                                if (e.arena) e.cover.observe(level, e, member, observer, tick);
                             }
                         });
                     }
                     GunnerBrain.tick(level, e, member, p, now, index);
+                }
+                if (p != null) {
+                    PeekController peek = active && e.arena ? member.peek : null;
+                    GunnerAnimationServer.tick(level, e.id, member.id, p, now,
+                            peek == null ? null : peek.animationPhase(), peek == null ? null : peek.animationSide());
                 }
                 index++;
             }

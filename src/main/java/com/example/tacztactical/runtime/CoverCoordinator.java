@@ -1,0 +1,229 @@
+package com.example.tacztactical.runtime;
+
+import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.core.cover.CoverTactics;
+import com.example.tacztactical.core.cover.CoverTactics.*;
+import com.example.tacztactical.core.terrain.TerrainMap;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.phys.Vec3;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+/** Transient squad reservations. Reports contain only last observed coordinates, never live entities. */
+final class CoverCoordinator {
+    // Keep the primary's established contact horizon. A moving flank shouldn't veto a
+    // position for four seconds without another sighting from any squad member.
+    private static final int MEMORY = 80, FLANK_MEMORY = 48;
+    private record Report(Point eye, long tick) {}
+    private final Map<UUID, Report> reports = new HashMap<>();
+    private UUID focus;
+    private long nextPlan;
+    private TerrainMap terrain;
+    private int[] segments;
+    private UUID observedPrimary;
+    private long snapshotAt = -1;
+    List<Point> threats = List.of();
+
+    void remember(UUID enemy, Point eye, long now) {
+        var previous = reports.get(enemy);
+        if (previous == null || previous.tick <= now) reports.put(enemy, new Report(eye, now));
+    }
+
+    /** A missing primary vetoes shooting, not the defensive use of newer flank reports. */
+    void refreshReports(UUID target, Vec3 lastSeen, long seenAt, long now) {
+        reports.entrySet().removeIf(entry -> {
+            long tick = entry.getValue().tick;
+            int ttl = entry.getKey().equals(target) ? MEMORY : FLANK_MEMORY;
+            return tick < 0 || tick > now || now - tick > ttl;
+        });
+        var last = reports.get(target);
+        // A feet sample is a fallback only. Keep exact eyes on a tie, and never promote a hit sector.
+        if (target != null && lastSeen != null && seenAt >= 0 && seenAt <= now && now - seenAt <= MEMORY
+                && (last == null || last.tick < seenAt)) {
+            remember(target, point(lastSeen.add(0, Stance.STANDING.eyeHeight, 0)), seenAt);
+        }
+        var primary = reports.get(target);
+        observedPrimary = primary == null ? null : target;
+        snapshotAt = now;
+        var result = new ArrayList<Point>(reports.size());
+        if (primary != null) result.add(primary.eye);
+        reports.entrySet().stream().filter(r -> !r.getKey().equals(target))
+                .sorted(Comparator.<Map.Entry<UUID, Report>>comparingLong(r -> r.getValue().tick).reversed()
+                        .thenComparing(Map.Entry::getKey))
+                .map(r -> r.getValue().eye).distinct().filter(p -> primary == null || !p.equals(primary.eye)).forEach(result::add);
+        threats = List.copyOf(result);
+    }
+
+    boolean knows(UUID target, long now) {
+        return snapshotAt == now && target != null && target.equals(observedPrimary);
+    }
+
+    /** Bounded primary-first selection view; the defensive snapshot above is never truncated. */
+    List<Point> ordered(UUID target, long now) {
+        refreshReports(target, null, -1, now);
+        return knows(target, now) ? threats.subList(0, Math.min(8, threats.size())) : List.of();
+    }
+
+    static Point point(Vec3 v) { return new Point(v.x, v.y, v.z); }
+
+    /** Called from the existing staggered sensor task. A hit grants a direction to check, not a position. */
+    void observe(ServerLevel level, Encounter e, Encounter.Member m, Pillager observer, long now) {
+        if (!e.arena || e.target == null) return;
+        if (m.sight != null && m.sightAt == now) {
+            var seen = CombatTarget.resolve(level, e);
+            if (seen != null) remember(e.target, point(seen.getEyePosition()), now);
+        }
+        var others = CombatTarget.candidates(level, e);
+        int rays = 0;
+        if (m.incoming != null && !m.incoming.equals(e.target)) {
+            for (var other : others) if (other.getUUID().equals(m.incoming)) {
+                if (Perception.visible(level, e, observer, other, 56)) remember(m.incoming, point(other.getEyePosition()), now);
+                rays++;
+                break;
+            }
+        }
+        m.incoming = null;
+        for (int i = 0; i < others.size() && rays < 2; i++) {
+            m.coverCursor %= others.size();
+            var other = others.get(m.coverCursor++);
+            if (other.getUUID().equals(e.target) || !Perception.inView(observer.getViewVector(1),
+                    other.getEyePosition().subtract(observer.getEyePosition()))) continue;
+            rays++;
+            if (Perception.visible(level, e, observer, other, m.role.needsWarningShot() ? 80 : 56)) {
+                remember(other.getUUID(), point(other.getEyePosition()), now);
+            }
+        }
+    }
+
+    static Purpose purpose(Role role, OrderType order, double distance, boolean assault) {
+        if (order == OrderType.WITHDRAW_TEAM || order == OrderType.WITHDRAW_REAR) return null;
+        if (role == Role.ASSAULTER && order == OrderType.SCOUT) return null;
+        if (role == Role.ASSAULTER && distance > 8 && (order == OrderType.FLANK || assault && order == OrderType.HOLD)) {
+            return Purpose.RELAY;
+        }
+        if (role == Role.SHOTGUNNER && distance > 8 || role == Role.ASSAULTER && distance > 16
+                || order == OrderType.FLANK && role == Role.RIFLEMAN && distance > 14) return Purpose.ADVANCE;
+        return Purpose.STATION;
+    }
+
+    static double range(Foot f, Point target) { return Math.hypot(f.x() + .5 - target.x(), f.z() + .5 - target.z()); }
+
+    static double travel(Member member, Foot hide, Point target, double steps) {
+        if (steps < 0 || steps > CoverField.MAX_TRAVEL || Math.abs(hide.y() - member.feet().y()) > 4) return -1;
+        double distance = range(hide, target);
+        if (member.purpose() != Purpose.STATION && range(member.feet(), target) - distance < 1.5) return -1;
+        if (member.purpose() != Purpose.RELAY && distance > FireControl.range(member.role())) return -1;
+        return steps;
+    }
+
+    /** Scoring only: keep distant dry paths eligible when nearer slots are occupied. */
+    static double allocationCost(double steps) {
+        double beyond = Math.max(0, steps - 6);
+        return steps + .15 * beyond * beyond;
+    }
+
+    static boolean inRange(Role role, Vec3 feet, Point target) {
+        int limit = FireControl.range(role);
+        return feet.distanceToSqr(target.x(), target.y() - Stance.STANDING.eyeHeight, target.z()) <= limit * limit;
+    }
+
+    static boolean usablePeek(Field field, Member member, Foot hide, List<Point> enemies) {
+        if (member.purpose() == Purpose.RELAY) return true;
+        if (enemies.isEmpty()) return false;
+        var primary = enemies.getFirst();
+        // The allocator already required a peek. Near the limit another side may be in range.
+        if (CoverField.center(hide).distanceToSqr(primary.x(), primary.y() - Stance.STANDING.eyeHeight, primary.z())
+                <= Math.pow(FireControl.range(member.role()) - 2, 2)) return true;
+        var options = CoverTactics.peeks(field, hide, enemies, member.role(), member.acceptSpread());
+        return options.stream().anyMatch(p -> inRange(member.role(), CoverField.center(p.feet()), primary));
+    }
+
+    void replan() { nextPlan = 0; }
+
+    void update(ServerLevel level, Encounter e, TerrainMap map, long now) {
+        if (!e.arena || map == null || e.target == null || e.withdrawing()) return;
+        var rival = SquadManager.get(level).squads.get(e.rival);
+        if (rival != null) reports.keySet().retainAll(rival.members.keySet());
+        refreshReports(e.target, e.lastSeen, e.seenAt, now);
+        if (!knows(e.target, now) || now < nextPlan && e.target.equals(focus)) return;
+        nextPlan = now + 10;
+        focus = e.target;
+        if (terrain != map) {
+            terrain = map;
+            segments = CoverField.segments(map);
+        }
+        var primary = threats.getFirst();
+        var captain = SquadManager.loaded(level, e, e.captain);
+        var reserved = new HashSet<String>();
+        var occupied = new HashSet<Foot>();
+        var free = new ArrayList<Member>();
+        var costs = new HashMap<String, double[]>();
+        var orders = new HashMap<String, OrderType>();
+        var nearest = new double[map.cellCount()];
+        Arrays.fill(nearest, -1);
+        for (var m : e.members.values()) {
+            if (m.peek != null) {
+                reserved.add(m.peek.assignment.cover().id());
+                occupied.add(m.peek.assignment.cover().hide()); // The primary can rotate to a different face.
+                continue;
+            }
+            if (now < m.coverAfter || now < m.relocateUntil || m.needsDraw) continue;
+            Pillager p = SquadManager.loaded(level, e, m.id);
+            if (p == null || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) continue;
+            var feet = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
+            if (!map.ground(feet.x() - map.originX(), feet.z() - map.originZ())) continue;
+            boolean linked = captain != null && captain.distanceToSqr(p) <= 40 * 40;
+            var order = e.command != null && e.command.canStart(now, captain != null, linked) ? e.command.type() : OrderType.HOLD;
+            boolean push = linked && e.profile.aggression() >= .75 && !TacticAdvisor.advise(e.reports.primary(now)).keepDistance();
+            Purpose use = purpose(m.role, order, range(feet, primary), push);
+            if (use == null) continue;
+            String id = m.id.toString();
+            free.add(new Member(id, m.role, feet, use, m.role == Role.MACHINE_GUNNER && !m.noProne));
+            orders.put(id, order);
+            double[] paths = CoverField.dryCosts(map, feet, true);
+            costs.put(id, paths);
+            for (int i = 0; i < paths.length; i++) {
+                if (paths[i] >= 0 && (nearest[i] < 0 || paths[i] < nearest[i])) nearest[i] = paths[i];
+            }
+        }
+        if (free.isEmpty()) return;
+        var field = new CoverField(level, map);
+        var candidates = field.candidates(threats, nearest, segments, reserved);
+        candidates.removeIf(c -> occupied.contains(c.hide()));
+        var plan = CoverTactics.plan(field, free, candidates, threats, (member, candidate) -> {
+            var actor = e.members.get(UUID.fromString(member.id()));
+            if (now < actor.avoidUntil && candidate.id().equals(actor.avoidCover)) return -1;
+            double cost = travel(member, candidate.hide(), primary, costs.get(member.id())[field.index(candidate.hide())]);
+            return cost >= 0 && usablePeek(field, member, candidate.hide(), threats) ? allocationCost(cost) : -1;
+        });
+        for (var member : free) {
+            var m = e.members.get(UUID.fromString(member.id()));
+            var assignment = plan.assigned().get(member.id());
+            if (assignment == null) {
+                if (now >= m.unavailableAt) {
+                    m.unavailableAt = now + 60;
+                    TacticalTrace.log(level, e, m, "COVER_UNAVAILABLE", "order", orders.get(member.id()),
+                            "purpose", member.purpose(), "reason", plan.unassigned().get(member.id()),
+                            "candidates", candidates.size(), "threats", threats.size());
+                }
+                continue;
+            }
+            m.peek = new PeekController(assignment, e.target, primary, now, orders.get(member.id()));
+            m.aimSince = -1;
+            m.burst = 0;
+            m.nextMove = now;
+            m.peek.trace(level, e, m, assignment.event().name(), "assigned");
+        }
+    }
+}

@@ -11,6 +11,9 @@ import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.concurrent.ThreadLocalRandom;
@@ -74,31 +77,96 @@ final class FireControl {
         m.reloadStarted = -1;
     }
 
-    static void fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
-                     TacticAdvisor.Advice advice, OrderType order, boolean walking) {
-        if (!m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
-                || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return;
-        int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
-        boolean suppress = order == OrderType.SUPPRESS || e.withdrawing() || m.role == Role.MACHINE_GUNNER
+    enum Outcome { WAIT, END, WARNING, SHOT, LAST_SHOT }
+
+    static boolean suppressing(Encounter e, Encounter.Member m, OrderType order) {
+        return order == OrderType.SUPPRESS || e.withdrawing() || m.role == Role.MACHINE_GUNNER
                 || order == OrderType.HOLD && m.role == Role.RIFLEMAN && e.profile.suppressionBias() >= .8;
+    }
+
+    static int delay(Encounter e, Encounter.Member m, TacticAdvisor.Advice advice, boolean suppress) {
         int delay = m.role.needsWarningShot() ? 24 : suppress ? 7 : advice.cautiousPeek() ? 14 : 10;
         if (!suppress && !m.role.needsWarningShot() && e.profile.caution() >= .8) delay += 3;
-        if (aimTicks < delay) return;
+        return delay;
+    }
+
+    static int range(Role role) {
+        return switch (role) {
+            case SHOTGUNNER -> 12;
+            case ASSAULTER -> 21;
+            case SNIPER, BOUNTY_HUNTER -> 80;
+            default -> 52;
+        };
+    }
+
+    static int burstLimit(Role role, boolean suppress, int maximum) {
+        return Math.min(maximum, switch (role) {
+            case SNIPER, BOUNTY_HUNTER, SHOTGUNNER -> 1;
+            case MACHINE_GUNNER -> 30;
+            case ASSAULTER -> 5;
+            default -> suppress ? 9 : 3;
+        });
+    }
+
+    static Outcome outcome(TaczGunAdapter.Shot result, int burst, int limit) {
+        return switch (result) {
+            case SUCCESS -> burst >= limit ? Outcome.LAST_SHOT : Outcome.SHOT;
+            case COOL_DOWN -> Outcome.WAIT;
+            default -> Outcome.END;
+        };
+    }
+
+    static boolean crossesAlly(Vec3 start, Vec3 end, AABB box) {
+        var safety = box.inflate(.15);
+        return safety.contains(start) || safety.contains(end) || safety.clip(start, end).isPresent();
+    }
+
+    private static boolean lane(ServerLevel level, Encounter e, Pillager p, Vec3 end) {
+        var start = p.getEyePosition();
+        if (!Perception.loadedBetween(level, start, end) || level.clip(new ClipContext(start, end,
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) return false;
+        for (var id : e.members.keySet()) {
+            if (id.equals(p.getUUID())) continue;
+            var ally = SquadManager.loaded(level, e, id);
+            if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) return false;
+        }
+        return true;
+    }
+
+    /** Acquire a fresh, real sight sample at the peek. A squad report alone never grants fire. */
+    static boolean clearShot(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        var target = CombatTarget.resolve(level, e);
+        if (!Perception.visible(level, e, p, target, range(m.role))) return false;
+        if (m.sightAt != now || m.sight == null) Perception.scan(level, e, m, p, now);
+        if (!target.getUUID().equals(e.target) || m.sight == null || m.sightAt != now) return false;
+        e.cover.remember(e.target, CoverCoordinator.point(target.getEyePosition()), now);
+        return lane(level, e, p, m.sight);
+    }
+
+    static void fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                     TacticAdvisor.Advice advice, OrderType order, boolean walking) {
+        fire(level, e, m, p, now, advice, order, walking, Integer.MAX_VALUE);
+    }
+
+    static Outcome fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                        TacticAdvisor.Advice advice, OrderType order, boolean walking, int maximum) {
+        boolean peek = maximum != Integer.MAX_VALUE;
+        if (peek && (walking || !e.cover.knows(e.target, now))) return Outcome.WAIT;
+        if (!m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
+                || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return Outcome.WAIT;
+        int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
+        boolean suppress = suppressing(e, m, order);
+        int delay = delay(e, m, advice, suppress);
+        if (aimTicks < delay) return Outcome.WAIT;
         if (m.readyAim != m.aimSince) {
             m.readyAim = m.aimSince;
             TacticalTrace.log(level, e, m, "AIM_READY", "order", order, "aimTicks", aimTicks, "delay", delay,
                     "targetDist", p.position().distanceTo(m.sight));
         }
         m.nextShot = now + 2;
-        if (!service(level, e, m, p, now, false)) return;
+        if (!service(level, e, m, p, now, false)) return Outcome.END;
         LivingEntity target = CombatTarget.resolve(level, e);
-        double range = switch (m.role) {
-            case SHOTGUNNER -> 12;
-            case ASSAULTER -> 21;
-            case SNIPER, BOUNTY_HUNTER -> 80;
-            default -> 52;
-        };
-        if (!Perception.visible(level, e, p, target, range)) return;
+        if (!Perception.visible(level, e, p, target, range(m.role))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
         if (m.role == Role.MACHINE_GUNNER) {
             // Sweep the latest observed lane instead of following the victim's head every round.
@@ -116,15 +184,20 @@ final class FireControl {
             m.warned = true;
             m.nextShot = now + 54;
             relocate(m, now, 22);
-            return;
+            return Outcome.WARNING;
         }
         float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + aim.yawDegrees());
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
+        // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
+        if (peek && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
+            return Outcome.WAIT;
+        }
         p.setYRot(yaw);
         p.setYHeadRot(yaw);
         p.setXRot(pitch);
         var result = TaczGunAdapter.shoot(p, yaw, pitch);
+        var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, maximum));
         switch (result) {
             case SUCCESS -> {
                 m.shots++;
@@ -132,13 +205,7 @@ final class FireControl {
                 m.lastFailure = null;
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                         "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement);
-                int length = switch (m.role) {
-                    case SNIPER, BOUNTY_HUNTER, SHOTGUNNER -> 1;
-                    case MACHINE_GUNNER -> 30;
-                    case ASSAULTER -> 5;
-                    default -> suppress ? 9 : 3;
-                };
-                if (m.burst >= length) {
+                if (outcome == Outcome.LAST_SHOT) {
                     m.burst = 0;
                     m.aimSince = -1;
                     m.nextShot = now + (m.role.needsWarningShot() ? 48 : suppress ? 8 : 18);
@@ -161,6 +228,7 @@ final class FireControl {
             }
             default -> { /* TaCZ still owns cooldown, drawing, cycling, and cancelled shots. */ }
         }
+        return outcome;
     }
 
     private static void relocate(Encounter.Member m, long now, int ticks) {

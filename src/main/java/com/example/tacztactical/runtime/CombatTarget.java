@@ -48,9 +48,14 @@ final class CombatTarget {
                 && level.isPositionEntityTicking(p.blockPosition());
     }
 
+    /** Arena deployment alone is not first contact. A previously acquired lock may be replaced. */
+    static boolean canRefreshRoster(Encounter e) {
+        return !e.playerMode() && e.rival != null && (!e.arena || e.target != null);
+    }
+
     /** When a target is lost, bind another live member by roster order, not by hidden position. */
     static void refresh(ServerLevel level, Encounter e, long now) {
-        if (e.playerMode() || e.rival == null || resolve(level, e) != null) return;
+        if (!canRefreshRoster(e) || resolve(level, e) != null) return;
         Encounter enemy = SquadManager.get(level).squads.get(e.rival);
         if (e.hostile(enemy)) {
             for (UUID id : enemy.members.keySet()) {

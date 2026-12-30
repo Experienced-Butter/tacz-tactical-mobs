@@ -1,5 +1,7 @@
 package com.example.tacztactical.core;
 
+import com.example.tacztactical.core.terrain.TerrainMap;
+
 import java.util.Optional;
 
 /** Small local X/Z grid. All coordinates are zero-based coarse cell indices, not block positions.
@@ -16,7 +18,7 @@ public final class BeliefField {
 
     private final int width, depth;
     private final boolean[] blocked;
-    private final double[] coverage, pending;
+    private final double[] coverage, pending, terrain;
     private final long[] observedAt;
     private double[] visible, staging;
     private int cursor;
@@ -33,6 +35,8 @@ public final class BeliefField {
         blocked = new boolean[width * depth];
         coverage = new double[blocked.length];
         pending = new double[blocked.length];
+        terrain = new double[blocked.length];
+        java.util.Arrays.fill(terrain, 1.0);
         observedAt = new long[blocked.length];
         visible = new double[blocked.length];
         staging = new double[blocked.length];
@@ -59,6 +63,31 @@ public final class BeliefField {
 
     /** Fraction of the area currently watched by friendlies. Affects scouting, not movement. */
     public void setCoverage(int x, int z, double fraction) { coverage[index(x, z)] = ratio(fraction); }
+
+    /**
+     * Terrain overlay for the situational potential map: 1 is unrestricted dry ground, smaller
+     * values make an edge leak potential more slowly and make the cell a less attractive scout
+     * destination. Lava/ravine/unloaded cells belong on the hard passability layer instead.
+     * Configure before new reports for a clean frame; changing it later restarts unfinished sweeps.
+     */
+    public void setTerrain(int x, int z, double mobility) {
+        int i = index(x, z);
+        double value = ratio(mobility);
+        if (terrain[i] == value) return;
+        terrain[i] = value;
+        cursor = 0;
+    }
+
+    /** Apply static terrain first, then any additional live vetoes via setPassable. */
+    public void setTerrain(int x, int z, TerrainMap.Kind kind) {
+        setPassable(x, z, kind.walkable);
+        setTerrain(x, z, kind.scoutingMobility);
+    }
+
+    /** Exposed for HUD/diagnostic overlays; never mirrored back into the world. */
+    public double terrain(int x, int z) { return terrain[index(x, z)]; }
+    public boolean passable(int x, int z) { return !blocked[index(x, z)]; }
+    public double coverage(int x, int z) { return coverage[index(x, z)]; }
 
     /** Reports may arrive before the next scheduled advance. A fresh clue is readable at once
      * but must not diffuse into historical frames while the field catches up. */
@@ -120,13 +149,16 @@ public final class BeliefField {
         if (blocked[i]) return 0;
         double flow = 0;
         int x = i % width;
-        if (x > 0 && !blocked[i - 1]) flow += visible[i - 1] - visible[i];
-        if (x + 1 < width && !blocked[i + 1]) flow += visible[i + 1] - visible[i];
-        if (i >= width && !blocked[i - width]) flow += visible[i - width] - visible[i];
-        if (i + width < visible.length && !blocked[i + width]) flow += visible[i + width] - visible[i];
+        if (x > 0 && !blocked[i - 1]) flow += edge(i, i - 1) * (visible[i - 1] - visible[i]);
+        if (x + 1 < width && !blocked[i + 1]) flow += edge(i, i + 1) * (visible[i + 1] - visible[i]);
+        if (i >= width && !blocked[i - width]) flow += edge(i, i - width) * (visible[i - width] - visible[i]);
+        if (i + width < visible.length && !blocked[i + width]) flow += edge(i, i + width) * (visible[i + width] - visible[i]);
         double value = (visible[i] + TRANSFER_PER_EDGE * flow) * RETENTION;
         return value < MIN_POTENTIAL ? 0 : value;
     }
+
+    /** Symmetric conductance: water slows potential crossing in both directions. */
+    private double edge(int a, int b) { return Math.min(terrain[a], terrain[b]); }
 
     /** Low-frequency selection over at most MAX_SIDE squared cells. Ties are row-major.
      * Variance peaks at uncertain p=0.5; cells with no evidence or full coverage are excluded. */
@@ -135,7 +167,8 @@ public final class BeliefField {
         double score = 0;
         for (int i = 0; i < visible.length; i++) {
             double p = current(i);
-            double rank = 4 * p * (1 - p) * (1 - coverage[i]);
+            // Water remains possible, but a dry candidate wins unless its uncertainty advantage is larger.
+            double rank = 4 * p * (1 - p) * (1 - coverage[i]) * terrain[i];
             if (!blocked[i] && rank > score) {
                 best = i;
                 score = rank;

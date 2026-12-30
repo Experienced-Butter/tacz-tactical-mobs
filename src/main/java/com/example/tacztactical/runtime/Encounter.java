@@ -37,6 +37,7 @@ final class Encounter {
     final Map<UUID, Member> members = new LinkedHashMap<>();
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
+    final transient CoverCoordinator cover = new CoverCoordinator();
     UUID target, captain;
     CombatState state = CombatState.PATROL;
     Vec3 lastSeen, clue, rear;
@@ -207,6 +208,7 @@ final class Encounter {
         long trigger = firedAt >= 0 && firedAt <= now ? firedAt : now;
         var result = hits.recordHit(shooter, m.id, m.role, category, trigger, now);
         m.hurtUntil = now + 40;
+        if (arena) m.incoming = shooter;
         if (result.escalated() && !withdrawing()) {
             if (captain != null) {
                 threatUntil = now + 80;
@@ -223,6 +225,15 @@ final class Encounter {
         final Role role;
         final int slot;
         final HazardSensor hazards = new HazardSensor();
+        final transient TerrainWalker terrain = new TerrainWalker();
+        transient PeekController peek;
+        transient UUID incoming;
+        transient int coverCursor;
+        transient int searchLeg;
+        transient long searchSince = -1;
+        transient long coverAfter, unavailableAt, avoidUntil;
+        transient String avoidCover;
+        transient boolean noProne;
         MovementState movement = MovementState.WALK;
         WeaponKnowledge local;
         Vec3 sight, fallback;
@@ -243,6 +254,8 @@ final class Encounter {
         }
 
         void forgetContact() {
+            searchLeg = 0;
+            searchSince = -1;
             sight = null;
             sightAt = aimSince = -1;
             targetSpeed = 0;

@@ -6,6 +6,7 @@ import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
+import com.example.tacztactical.core.terrain.TerrainMap;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
@@ -19,8 +20,14 @@ final class GunnerBrain {
     private GunnerBrain() {}
 
     static void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int index) {
+        m.terrain.tick(level, e, m, p, now, m.peek == null && now < m.nextMove);
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
         boolean sighted = m.sight != null && now - m.sightAt <= 10;
+        if (e.target == null && m.peek != null) m.peek.cancel(level, e, m, p, now, "no_target", false);
+        if (needsSearch(e, m, sighted) && SquadManager.get(level).arena.fighting()) {
+            search(level, e, m, p, now);
+            return;
+        }
         if (e.target == null) {
             if (sighted && m.role == Role.SNIPER) {
                 stop(m, p);
@@ -30,7 +37,7 @@ final class GunnerBrain {
                 stance(m, p, false, m.role == Role.BOUNTY_HUNTER);
                 if (m.role != Role.BOUNTY_HUNTER && now >= m.nextMove) {
                     m.nextMove = now + 70 + p.getRandom().nextInt(50);
-                    move(level, m, p, e.anchor.add(p.getRandom().nextInt(11) - 5, 0, p.getRandom().nextInt(11) - 5), false);
+                    move(level, e, m, p, e.anchor.add(p.getRandom().nextInt(11) - 5, 0, p.getRandom().nextInt(11) - 5), false);
                 }
             }
             return;
@@ -40,6 +47,7 @@ final class GunnerBrain {
         OrderType order = e.command != null && e.command.canStart(now, captain != null, linked)
                 ? e.command.type() : OrderType.HOLD;
         var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
+        if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
         Vec3 contact = sighted ? m.sight : e.lastSeen != null ? e.lastSeen : e.clue;
         if (contact == null) { halt(m, p); return; }
         if (now >= m.nextMove) {
@@ -71,12 +79,81 @@ final class GunnerBrain {
         if (now >= m.nextShot) FireControl.fire(level, e, m, p, now, advice, order, !stationary);
     }
 
+    /** A roster replacement has an ID but no coordinates. Let any outstanding peek retire first. */
+    static boolean needsSearch(Encounter e, Encounter.Member m, boolean sighted) {
+        return e.arena && m.peek == null && (e.target == null || !sighted && e.lastSeen == null && e.clue == null);
+    }
+
+    /** Sweep from both deployments through midfield and across the opposite half, then change lanes. */
+    static Vec3 waypoint(Vec3 home, Vec3 rival, int slot, int leg) {
+        double fraction = switch (leg % 4) {
+            case 0 -> .35;
+            case 1 -> .64;
+            case 2 -> .90;
+            default -> .54;
+        };
+        int lane = Math.floorMod((long) slot + 1 + leg / 4, 3) - 1;
+        Vec3 side = new Vec3(home.z - rival.z, 0, rival.x - home.x).normalize();
+        return home.lerp(rival, fraction).add(side.scale(lane * (leg % 4 == 3 ? -6 : 3)));
+    }
+
+    /** Project only onto surveyed dry ground connected to this member. TerrainWalker checks live hazards. */
+    static Vec3 searchGoal(TerrainMap map, BlockPos feet, Vec3 waypoint) {
+        int sx = feet.getX() - map.originX(), sz = feet.getZ() - map.originZ();
+        if (!map.ground(sx, sz)) return null;
+        int x = (int) Math.floor(waypoint.x) - map.originX(), z = (int) Math.floor(waypoint.z) - map.originZ();
+        int from = map.index(sx, sz);
+        Vec3 best = null;
+        double distance = Double.POSITIVE_INFINITY;
+        for (int dz = -3; dz <= 3; dz++) for (int dx = -3; dx <= 3; dx++) {
+            if (!map.ground(x + dx, z + dz) || !map.dryConnected(from, map.index(x + dx, z + dz))) continue;
+            int y = map.height(x + dx, z + dz);
+            if (Math.abs(y - feet.getY()) > 4) continue;
+            Vec3 center = new Vec3(map.originX() + x + dx + .5, y, map.originZ() + z + dz + .5);
+            double score = center.subtract(waypoint).horizontalDistanceSqr();
+            if (score < distance) { best = center; distance = score; }
+        }
+        return best;
+    }
+
+    static boolean advanceSearchLeg(Encounter.Member m, Vec3 position, Vec3 goal, long now) {
+        if (goal != null && position.distanceToSqr(goal) > 1.5 * 1.5 && now - m.searchSince < 160) return false;
+        m.searchLeg++;
+        m.nextMove = m.searchSince = now + 10 + m.slot % 5;
+        return true;
+    }
+
+    private static void search(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        var manager = SquadManager.get(level);
+        Encounter rival = manager.squads.get(e.rival);
+        var map = manager.arena.terrain();
+        if (!e.hostile(rival) || map == null || e.withdrawing()) { halt(m, p); return; }
+        stance(m, p, false, false);
+        m.aimSince = -1;
+        m.burst = 0;
+        if (m.searchSince < 0) {
+            stop(m, p);
+            m.nextMove = m.searchSince = now + 4L * m.slot;
+        }
+        Vec3 waypoint = waypoint(e.anchor, rival.anchor, m.slot, m.searchLeg);
+        look(p, waypoint.add(0, 1.5, 0));
+        if (now < m.nextMove) return;
+        Vec3 goal = searchGoal(map, p.blockPosition(), waypoint);
+        if (advanceSearchLeg(m, p.position(), goal, now)) {
+            stop(m, p);
+            return;
+        }
+        if (now == m.searchSince) TacticalTrace.log(level, e, m, "SEARCH_ADVANCE", "leg", m.searchLeg, "goal", goal);
+        m.nextMove = now + 10;
+        if (!m.terrain.move(level, e, m, p, goal, MovementState.WALK)) stop(m, p);
+    }
+
     private static void position(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 contact,
                                  boolean sighted, TacticAdvisor.Advice advice, OrderType order, long now, int index) {
         Vec3 here = p.position();
         if (e.withdrawing()) {
             if (WithdrawalPolicy.movementForLeg(index, e.leg) == MovementState.RUN && here.distanceToSqr(e.rear) > 9) {
-                move(level, m, p, e.rear, true);
+                move(level, e, m, p, e.rear, true);
             } else stop(m, p);
             return;
         }
@@ -94,14 +171,14 @@ final class GunnerBrain {
                     TacticalTrace.log(level, e, m, "RETREAT_REAR", "goal", rear, "until", m.fallbackUntil, "health", p.getHealth());
                 } else m.fallback = here; // No real route: hold. Never pick a new point every frame.
             }
-            if (now < m.fallbackUntil && here.distanceToSqr(m.fallback) > 4) move(level, m, p, m.fallback, true);
+            if (now < m.fallbackUntil && here.distanceToSqr(m.fallback) > 4) move(level, e, m, p, m.fallback, true);
             else stop(m, p);
             return;
         }
         if (now < e.holdUntil) { stop(m, p); return; }
         if (now < m.relocateUntil) {
             Vec3 destination = cover(level, p, here.add(flank.scale(3)), contact, flank);
-            move(level, m, p, destination, true);
+            move(level, e, m, p, destination, true);
             TacticalTrace.log(level, e, m, "RELOCATE", "goal", destination, "until", m.relocateUntil,
                     "moving", !p.getNavigation().isDone(), "order", order);
             m.nextMove = m.relocateUntil;
@@ -111,36 +188,36 @@ final class GunnerBrain {
             boolean scout = order == OrderType.SCOUT && m.role == Role.ASSAULTER && e.scoutPoint != null;
             Vec3 goal = scout ? e.scoutPoint : contact.add(flank.scale(1 + m.slot % 4));
             if (here.distanceToSqr(goal) < 4) goal = contact.add(flank.scale(-4));
-            move(level, m, p, goal, scout || distance > 24);
+            move(level, e, m, p, goal, scout || distance > 24);
             return;
         }
         switch (m.role) {
             case SHOTGUNNER -> {
-                if (distance > 6) move(level, m, p, contact.add(away.scale(4)).add(flank.scale(2)), distance > 11);
+                if (distance > 6) move(level, e, m, p, contact.add(away.scale(4)).add(flank.scale(2)), distance > 11);
                 else stop(m, p);
             }
             case ASSAULTER -> {
                 boolean push = e.profile.aggression() >= .75 && !advice.keepDistance();
                 int spacing = push ? 5 : e.profile.caution() >= .8 ? 13 : 7;
                 Vec3 goal = contact.add(away.scale(spacing)).add(flank.scale(order == OrderType.FLANK || push ? 9 : 5));
-                move(level, m, p, goal, distance > 15);
+                move(level, e, m, p, goal, distance > 15);
             }
             case MACHINE_GUNNER -> stop(m, p);
             case SNIPER, BOUNTY_HUNTER -> {
-                if (distance < 9 && here.distanceToSqr(e.anchor) < 12 * 12) move(level, m, p, here.add(away.scale(6)), true);
+                if (distance < 9 && here.distanceToSqr(e.anchor) < 12 * 12) move(level, e, m, p, here.add(away.scale(6)), true);
                 else stop(m, p);
             }
             case RIFLEMAN, CAPTAIN -> {
                 int preferred = preferredRange(e.profile, advice);
                 boolean stepBack = advice.keepDistance() && distance < 13 || e.profile.caution() >= .8 && distance < 18;
                 if (stepBack && here.distanceToSqr(e.anchor) < 12 * 12) {
-                    move(level, m, p, here.add(away.scale(4)).add(flank.scale(2)), false);
+                    move(level, e, m, p, here.add(away.scale(4)).add(flank.scale(2)), false);
                 } else if (distance > preferred + 8) {
                     Vec3 goal = contact.add(away.scale(preferred));
                     if (order == OrderType.FLANK) goal = goal.add(flank.scale(5));
-                    move(level, m, p, goal, distance > 40);
+                    move(level, e, m, p, goal, distance > 40);
                 } else if (m.role == Role.CAPTAIN && e.profile.aggression() < .75 && here.distanceToSqr(e.anchor) > 7 * 7) {
-                    move(level, m, p, e.anchor, false);
+                    move(level, e, m, p, e.anchor, false);
                 } else stop(m, p);
             }
         }
@@ -164,8 +241,11 @@ final class GunnerBrain {
         return fallback;
     }
 
-    private static void move(ServerLevel level, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {
+    private static void move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {
         Vec3 delta = destination.subtract(p.position());
+        MovementState mode = run ? MovementState.RUN : MovementState.WALK;
+        // Route the actual destination before the vanilla distance clamp can put it in a river.
+        if (m.terrain.move(level, e, m, p, destination, mode)) return;
         if (delta.lengthSqr() > 14 * 14) destination = p.position().add(delta.normalize().scale(14));
         Vec3 goal = SquadTactics.surface(level, destination);
         if (goal == null || p.position().distanceToSqr(goal) < 1 || !Perception.loadedBetween(level, p.position(), goal)
@@ -173,8 +253,8 @@ final class GunnerBrain {
             stop(m, p);
             return;
         }
-        MovementState mode = run ? MovementState.RUN : MovementState.WALK;
-        if (p.getNavigation().moveTo(goal.x, goal.y, goal.z, mode.speedMultiplier())) movement(m, p, mode);
+        if (p.getNavigation().moveTo(goal.x, goal.y, goal.z, mode.speedMultiplier())
+                && p.getNavigation().getPath() != null && !p.getNavigation().isDone()) movement(m, p, mode);
         else stop(m, p);
     }
 
@@ -192,7 +272,8 @@ final class GunnerBrain {
         if (p.isSprinting() != (mode == MovementState.RUN)) p.setSprinting(mode == MovementState.RUN);
     }
 
-    private static void stop(Encounter.Member m, Pillager p) {
+    static void stop(Encounter.Member m, Pillager p) {
+        m.terrain.reset();
         if (!p.getNavigation().isDone()) p.getNavigation().stop();
         movement(m, p, MovementState.WALK);
     }
@@ -210,6 +291,7 @@ final class GunnerBrain {
 
     /** Loaded by a bystander: take short defensive walks, without seeking or shooting. */
     static void guard(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        m.terrain.tick(level, e, m, p, now, now < m.nextGuard);
         if (m.nextGuard == 0) {
             halt(m, p);
             m.nextGuard = now + 1 + m.slot * 3;
@@ -217,6 +299,6 @@ final class GunnerBrain {
         if (now < m.nextGuard) return;
         m.nextGuard = now + 70 + p.getRandom().nextInt(30);
         Vec3 point = e.anchor.add(p.getRandom().nextInt(9) - 4, 0, p.getRandom().nextInt(9) - 4);
-        move(level, m, p, point, false);
+        move(level, e, m, p, point, false);
     }
 }

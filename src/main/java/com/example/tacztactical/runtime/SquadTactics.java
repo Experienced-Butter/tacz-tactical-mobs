@@ -8,6 +8,7 @@ import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
+import com.example.tacztactical.core.terrain.TerrainMap;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.server.level.ServerLevel;
@@ -178,11 +179,29 @@ final class SquadTactics {
         return Vec3.atBottomCenterOf(feet);
     }
 
+    static TerrainMap.Kind scoutTerrain(ServerLevel level, TerrainMap map, BlockPos pos) {
+        if (!level.hasChunkAt(pos) || !level.getWorldBorder().isWithinBounds(pos)) return TerrainMap.Kind.BLOCKED;
+        int x = pos.getX(), z = pos.getZ();
+        if (map != null && map.inside(x - map.originX(), z - map.originZ())) {
+            return map.kind(x - map.originX(), z - map.originZ());
+        }
+        // One centre and eight immediate neighbours, not the full tactical survey or a chunk request.
+        var cell = TerrainSurvey.classify(level, x, z);
+        if (cell.kind() != TerrainMap.Kind.GROUND) return cell.kind();
+        for (int dz = -1; dz <= 1; dz++) for (int dx = -1; dx <= 1; dx++) {
+            if (dx == 0 && dz == 0) continue;
+            var neighbour = TerrainSurvey.classify(level, x + dx, z + dz);
+            if (neighbour.kind().walkable && Math.abs(neighbour.height() - cell.height()) >= 2) return TerrainMap.Kind.CLIFF;
+        }
+        return TerrainMap.Kind.GROUND;
+    }
+
     /** Small, bounded reconstruction around a stale report. No hidden target read. */
     private static Vec3 scoutPoint(ServerLevel level, Encounter e, Vec3 source, long now) {
         long observed = Math.clamp(e.seenAt, 0L, now);
         long initial = Math.max(observed, now - 60);
         BeliefField field = new BeliefField(5, 5, initial);
+        TerrainMap map = e.arena ? SquadManager.get(level).arena.terrain() : null;
         var positions = new ArrayList<Vec3>(e.members.size());
         for (var m : e.members.values()) {
             Pillager p = SquadManager.loaded(level, e, m.id);
@@ -191,7 +210,7 @@ final class SquadTactics {
         for (int x = 0; x < 5; x++) for (int z = 0; z < 5; z++) {
             Vec3 point = source.add((x - 2) * 4, 0, (z - 2) * 4);
             BlockPos pos = BlockPos.containing(point);
-            field.setPassable(x, z, level.hasChunkAt(pos) && level.getBlockState(pos).getCollisionShape(level, pos).isEmpty());
+            field.setTerrain(x, z, scoutTerrain(level, map, pos));
             if (x == 2 && z == 2) field.setCoverage(x, z, 1);
             else for (Vec3 position : positions) {
                 if (position.distanceToSqr(point) < 6 * 6) {

@@ -1,5 +1,6 @@
 package com.example.tacztactical.core;
 
+import com.example.tacztactical.core.terrain.TerrainMap;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.*;
@@ -94,5 +95,75 @@ class BeliefFieldTest {
         field.setPassable(1, 0, false);
         assertTrue(field.scoutCandidate().isEmpty());
         assertThrows(IllegalArgumentException.class, () -> new BeliefField(Integer.MAX_VALUE, 3, 0));
+    }
+
+    @Test void explicitDryTerrainMatchesUnconfiguredFieldExactly() {
+        var plain = new BeliefField(4, 3, 0);
+        var layered = new BeliefField(4, 3, 0);
+        for (int x = 0; x < 4; x++) for (int z = 0; z < 3; z++) layered.setTerrain(x, z, TerrainMap.Kind.GROUND);
+        for (var grid : new BeliefField[]{plain, layered}) {
+            grid.observe(0, 1, .8, 0);
+            grid.observe(3, 2, .65, 10);
+            grid.advance(70, 84);
+        }
+        for (int x = 0; x < 4; x++) for (int z = 0; z < 3; z++) assertEquals(plain.sample(x, z), layered.sample(x, z));
+        assertEquals(plain.scoutCandidate(), layered.scoutCandidate());
+    }
+
+    @Test void crossingWaterIsSymmetricAndConservesPotentialBeforeDecay() {
+        for (int source = 0; source <= 1; source++) {
+            var field = new BeliefField(2, 1, 0);
+            field.setTerrain(0, 0, TerrainMap.Kind.WATER);
+            field.observe(source, 0, 1, 0);
+            field.advance(10, 2);
+            assertEquals(.108 * TerrainMap.WATER_MOBILITY, field.sample(1 - source, 0), 1e-12);
+            assertEquals(.9, field.sample(0, 0) + field.sample(1, 0), 1e-12);
+            assertTrue(field.passable(0, 0));
+        }
+    }
+
+    @Test void uncertainDryGroundOutranksWaterButWaterIsStillEligible() {
+        var field = new BeliefField(2, 1, 0);
+        field.setTerrain(0, 0, TerrainMap.Kind.WATER);
+        field.observe(0, 0, .5, 0);
+        field.observe(1, 0, .4, 0);
+        assertEquals(1, field.scoutCandidate().orElseThrow().x());
+        field.setCoverage(1, 0, 1);
+        assertEquals(1, field.coverage(1, 0));
+        assertEquals(new BeliefField.Candidate(0, 0, TerrainMap.WATER_MOBILITY), field.scoutCandidate().orElseThrow());
+    }
+
+    @Test void terrainVetoPurgesPendingEvidenceAndCanReopenAsGround() {
+        for (var kind : new TerrainMap.Kind[]{TerrainMap.Kind.BLOCKED, TerrainMap.Kind.CLIFF, TerrainMap.Kind.HAZARD}) {
+            var field = new BeliefField(3, 1, 0);
+            field.observe(1, 0, .5, 10);
+            field.setTerrain(1, 0, kind);
+            field.observe(1, 0, .5, 11);
+            assertFalse(field.passable(1, 0));
+            assertEquals(0, field.terrain(1, 0));
+            assertTrue(field.scoutCandidate().isEmpty());
+            field.observe(0, 0, 1, 0);
+            field.advance(50, 15);
+            assertEquals(0, field.sample(1, 0));
+            assertEquals(0, field.sample(2, 0));
+            field.setTerrain(1, 0, TerrainMap.Kind.GROUND);
+            field.advance(70, 6);
+            assertTrue(field.sample(2, 0) > 0);
+        }
+    }
+
+    @Test void changedTerrainRestartsPartialSweepButReplayDoesNotStarveIt() {
+        var field = new BeliefField(2, 1, 0);
+        field.observe(1, 0, 1, 0);
+        field.advance(10, 1);
+        field.setTerrain(1, 0, TerrainMap.Kind.WATER);
+        field.advance(10, 1);
+        assertEquals(0, field.publishedTick());
+        field.setTerrain(1, 0, TerrainMap.Kind.WATER);
+        field.advance(10, 1);
+        assertEquals(10, field.publishedTick());
+        assertEquals(.027, field.sample(0, 0), 1e-12);
+        assertThrows(IllegalArgumentException.class, () -> field.setTerrain(1, 0, Double.NaN));
+        assertThrows(IllegalArgumentException.class, () -> field.setTerrain(1, 0, 1.1));
     }
 }

@@ -5,6 +5,8 @@ import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.arena.ArenaOutcome;
 import com.example.tacztactical.core.arena.ArenaRules;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
+import com.example.tacztactical.core.terrain.BattlefieldPlanner;
+import com.example.tacztactical.core.terrain.TerrainMap;
 import com.mojang.logging.LogUtils;
 import net.minecraft.ChatFormatting;
 import net.minecraft.core.BlockPos;
@@ -15,10 +17,13 @@ import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.storage.LevelResource;
 import net.minecraft.world.phys.Vec3;
 import org.slf4j.Logger;
 
-import java.util.ArrayList;
+import java.io.IOException;
+import java.nio.file.Files;
+import java.util.BitSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
@@ -30,9 +35,9 @@ import java.util.UUID;
 final class ArenaDirector {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final TicketType<UUID> TICKET = TicketType.create("tacztactical_arena", UUID::compareTo);
-    private static final int RADIUS = 4;
-    private record Match(Encounter red, Encounter blue, ChunkPos center, long start) {}
-    private record Formation(List<Vec3> red, List<Vec3> blue) {}
+    // A survey may reach three chunks from the command chunk. Entity ticking needs two more levels.
+    private static final int RADIUS = (TerrainSurvey.ARENA_RADIUS + 15) / 16 + 2;
+    private record Match(Encounter red, Encounter blue, ChunkPos center, UUID ticket, TerrainMap terrain, long start) {}
     private record Strength(int alive, double health) {}
     private Match match;
     private boolean fighting;
@@ -42,6 +47,12 @@ final class ArenaDirector {
     boolean active() { return match != null; }
     boolean fighting() { return fighting; }
     String lastResult() { return lastResult; }
+    TerrainMap terrain() { return match == null ? null : match.terrain; }
+    boolean terrainCovers(Vec3 pos) {
+        TerrainMap map = terrain();
+        return map != null && pos != null && map.inside((int) Math.floor(pos.x) - map.originX(),
+                (int) Math.floor(pos.z) - map.originZ());
+    }
 
     /** Null on success. Both sites are checked before committing either roster. */
     String start(ServerLevel level, SquadManager manager, Vec3 center, TacticalDoctrine redDoctrine,
@@ -52,55 +63,100 @@ final class ArenaDirector {
         var random = new Random(level.random.nextLong());
         var redRoles = SquadDeployment.roles(redDoctrine, players, requested, null, random);
         var blueRoles = SquadDeployment.roles(blueDoctrine, players, requested, null, random);
-        Formation site = formation(level, center, redRoles.size());
-        if (site == null) return "没有足够的安全对射位置，请选择已加载且开阔的地表。";
-        var first = SquadDeployment.deploy(level, manager, redRoles, site.red, redDoctrine, center, ChatFormatting.RED);
-        if (first.squad() == null) return first.error();
-        Encounter red = first.squad(), blue = null;
+        if (redRoles.isEmpty() || redRoles.size() != blueRoles.size()) return "竞技场需要两支人数相同的非空队伍。";
+        BlockPos origin = BlockPos.containing(center);
+        ChunkPos chunk = new ChunkPos(origin);
+        UUID ticket = UUID.randomUUID();
+        Encounter red = null, blue = null;
+        level.getChunkSource().addRegionTicket(TICKET, chunk, RADIUS, ticket);
         try {
-            var second = SquadDeployment.deploy(level, manager, blueRoles, site.blue, blueDoctrine, center, ChatFormatting.BLUE);
+            // Registering a ticket alone does not synchronously make the heightmaps available.
+            int r = TerrainSurvey.ARENA_RADIUS;
+            for (int cz = (origin.getZ() - r) >> 4; cz <= (origin.getZ() + r) >> 4; cz++) {
+                for (int cx = (origin.getX() - r) >> 4; cx <= (origin.getX() + r) >> 4; cx++) {
+                    level.getChunk(cx, cz);
+                }
+            }
+            TerrainMap map = TerrainSurvey.sample(level, center, r);
+            BitSet excluded = playerExclusions(level, map);
+            var site = BattlefieldPlanner.plan(map, redRoles.size(), excluded).orElse(null);
+            archive(level, map, excluded.cardinality());
+            if (site == null) return "附近没有可供双方部署的连通安全阵地。请换到有树干、缓坡或小山脊等自然掩体的地表，远离岩浆、陡崖和玩家。";
+            List<Vec3> redPositions = positions(map, site.red()), bluePositions = positions(map, site.blue());
+            var first = SquadDeployment.deploy(level, manager, redRoles, redPositions, redDoctrine,
+                    bluePositions.getFirst(), ChatFormatting.RED);
+            red = first.squad();
+            if (red == null) return first.error();
+            var second = SquadDeployment.deploy(level, manager, blueRoles, bluePositions, blueDoctrine,
+                    redPositions.getFirst(), ChatFormatting.BLUE);
             blue = second.squad();
             if (blue == null) return second.error();
             red.rival = blue.id;
             blue.rival = red.id;
-            ChunkPos chunk = new ChunkPos(BlockPos.containing(center));
             long start = level.getGameTime() + TacticalConfig.ARENA_COUNTDOWN_TICKS.get();
-            level.getChunkSource().addRegionTicket(TICKET, chunk, RADIUS, red.id);
-            match = new Match(red, blue, chunk, start);
+            TacticalTrace.log(level, null, null, "TERRAIN_PLAN", "redId", red.code(), "blueId", blue.code(),
+                    "red", redPositions, "blue", bluePositions, "score", site.score(), "separation", site.separation(),
+                    "coverRed", site.coverRed(), "coverBlue", site.coverBlue(), "blockedOnAxis", site.blockedOnAxis(),
+                    "ridgeOnAxis", site.ridgeOnAxis(), "waterOnAxis", site.waterOnAxis(),
+                    "elevationDifference", site.elevationDifference(), "heightRangeRed", site.heightRangeRed(),
+                    "heightRangeBlue", site.heightRangeBlue());
             TacticalTrace.log(level, null, null, "ARENA_START", "center", center,
                     "redId", red.code(), "redFaction", red.faction, "redDoctrine", redDoctrine.id(), "redRoles", redRoles,
                     "blueId", blue.code(), "blueFaction", blue.faction, "blueDoctrine", blueDoctrine.id(), "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_COUNTDOWN_START", "redId", red.code(), "blueId", blue.code(), "fightAt", start);
+            match = new Match(red, blue, chunk, ticket, map, start);
             return null;
         } finally {
             if (match == null) {
-                manager.retire(level, red);
-                if (blue != null) manager.retire(level, blue);
+                try {
+                    retireBoth(level, manager, red, blue);
+                } finally {
+                    level.getChunkSource().removeRegionTicket(TICKET, chunk, RADIUS, ticket);
+                }
             }
         }
     }
 
-    private static Formation formation(ServerLevel level, Vec3 center, int size) {
-        for (Vec3 axis : List.of(new Vec3(1, 0, 0), new Vec3(0, 0, 1))) {
-            Vec3 lateral = new Vec3(axis.z, 0, axis.x);
-            for (int depth : new int[]{18, 16, 20}) {
-                var red = new ArrayList<Vec3>();
-                var blue = new ArrayList<Vec3>();
-                for (int offset : new int[]{0, -3, 3, -6, 6, -9, 9, -12, 12}) {
-                    Vec3 lane = center.add(lateral.scale(offset));
-                    Vec3 a = SquadDeployment.safeSpot(level, lane.add(axis.scale(-depth)));
-                    Vec3 b = SquadDeployment.safeSpot(level, lane.add(axis.scale(depth)));
-                    if (a == null || b == null || Math.abs(a.y - b.y) > 4
-                            || !red.isEmpty() && (Math.abs(a.y - red.getFirst().y) > 3 || Math.abs(b.y - blue.getFirst().y) > 3)
-                            || level.players().stream().anyMatch(p -> p.distanceToSqr(a) < 100 || p.distanceToSqr(b) < 100)
-                            || !SquadDeployment.clearLane(level, a, b)) continue;
-                    red.add(a);
-                    blue.add(b);
-                    if (red.size() == size) return new Formation(red, blue);
+    private static void retireBoth(ServerLevel level, SquadManager manager, Encounter red, Encounter blue) {
+        try {
+            if (red != null) manager.retire(level, red);
+        } finally {
+            if (blue != null) manager.retire(level, blue);
+        }
+    }
+
+    private static List<Vec3> positions(TerrainMap map, List<BattlefieldPlanner.Position> cells) {
+        return cells.stream().map(p -> new Vec3(map.originX() + p.x() + 0.5, p.height(),
+                map.originZ() + p.z() + 0.5)).toList();
+    }
+
+    private static BitSet playerExclusions(ServerLevel level, TerrainMap map) {
+        var excluded = new BitSet(map.cellCount());
+        for (var player : level.players()) {
+            int px = player.getBlockX() - map.originX(), pz = player.getBlockZ() - map.originZ();
+            for (int z = Math.max(0, pz - 10); z <= Math.min(map.depth() - 1, pz + 10); z++) {
+                for (int x = Math.max(0, px - 10); x <= Math.min(map.width() - 1, px + 10); x++) {
+                    if (player.distanceToSqr(map.originX() + x + 0.5, map.height(x, z), map.originZ() + z + 0.5) < 100)
+                        excluded.set(map.index(x, z));
                 }
             }
         }
-        return null;
+        return excluded;
+    }
+
+    private static void archive(ServerLevel level, TerrainMap map, int excluded) {
+        if (!TacticalTrace.enabled()) return;
+        var stats = map.summary();
+        TacticalTrace.log(level, null, null, "TERRAIN_SURVEY", "originX", map.originX(), "originZ", map.originZ(),
+                "width", map.width(), "depth", map.depth(), "ground", stats.ground(), "water", stats.water(),
+                "hazard", stats.hazard(), "cliff", stats.cliff(), "blocked", stats.blocked(),
+                "meanCover", stats.meanCover(), "excluded", excluded);
+        try {
+            var dir = Files.createDirectories(level.getServer().getWorldPath(LevelResource.ROOT).resolve("tacztactical"));
+            Files.writeString(dir.resolve("last-terrain-map.txt"), map.ascii());
+        } catch (IOException | RuntimeException ex) {
+            LOGGER.warn("Could not archive the arena terrain snapshot: {}", ex.toString());
+        }
     }
 
     void tick(ServerLevel level, SquadManager manager, long now) {
@@ -186,14 +242,13 @@ final class ArenaDirector {
         match = null;
         fighting = false;
         try {
-            manager.retire(level, old.red);
-            manager.retire(level, old.blue);
+            retireBoth(level, manager, old.red, old.blue);
             for (UUID id : Set.copyOf(projectiles)) {
                 if (level.getEntity(id) instanceof Projectile p && p.getPersistentData().getBoolean(TacticalEvents.ARENA)) p.discard();
             }
         } finally {
             projectiles.clear();
-            level.getChunkSource().removeRegionTicket(TICKET, old.center, RADIUS, old.red.id);
+            level.getChunkSource().removeRegionTicket(TICKET, old.center, RADIUS, old.ticket);
         }
         return true;
     }
