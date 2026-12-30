@@ -222,6 +222,7 @@ final class Encounter {
         final UUID id;
         final Role role;
         final int slot;
+        final HazardSensor hazards = new HazardSensor();
         MovementState movement = MovementState.WALK;
         WeaponKnowledge local;
         Vec3 sight, fallback;
@@ -230,6 +231,10 @@ final class Encounter {
         double targetSpeed, visibility = 1;
         int burst, shots, reloads, candidateCursor;
         boolean warned, needsDraw, aiming, prone;
+        // Diagnostics are transient and never participate in the combat protocol or SavedData.
+        long readyAim = -1, reloadStarted = -1;
+        int beforeReload;
+        String weapon, reloadWeapon, lastFailure;
 
         Member(UUID id, Role role, int slot) {
             this.id = id;

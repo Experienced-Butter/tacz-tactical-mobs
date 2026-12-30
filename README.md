@@ -2,19 +2,21 @@
 
 Minecraft **1.21.1 / NeoForge** 的战术持枪怪物小队模组，基于官方 **TaCZ（Timeless & Classics Guns: Zero）1.21.1 NeoForge 1.2.0-hotfix2**。本仓库目前是首版可构建、可运行的 **0.1.0-alpha.1** 工程：实现了战术规则核心、TaCZ 适配层、服务端小队运行时、命令与测试，不等于 `PLAN.md` 中全部 79 项任务都已完成。
 
-完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)。
+完整策划见 [DESIGN.md](DESIGN.md)，实施清单见 [PLAN.md](PLAN.md)，验收证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)，前一轮审查记录见 [docs/REVIEW.md](docs/REVIEW.md)，怪物互斗/流派审查记录见 [docs/PVP_REVIEW.md](docs/PVP_REVIEW.md)，创造模式玩家在场实战记录见 [docs/LIVE_TEST_SESSION.md](docs/LIVE_TEST_SESSION.md) 与 [docs/LIVE_COMBAT_ANALYSIS.md](docs/LIVE_COMBAT_ANALYSIS.md)。
 
 ## 当前状态
 
 | 项目 | 结果 |
 |---|---|
 | 构建 | `gradlew.bat build --offline` 成功，产物 `build/libs/tacztactical-0.1.0-alpha.1.jar` |
-| 自动化测试 | 22 个测试类，129 项 JUnit 5 测试全部通过（0 失败/错误/跳过） |
+| 自动化测试 | 24 个测试类，142 项 JUnit 5 测试全部通过（0 失败/错误/跳过） |
 | 专用服务器实机加载 | 成功，日志列出 `tacztactical` 与 `tacz`，`Done (...)` 正常，无模组运行时错误 |
 | RCON 实机命令 | `squad spawn`（含 doctrine）/ `bounty spawn` / `debug state` / `clear` / `list` / `arena start/status/result/stop` 均验证成功 |
 | 存档恢复 | 生成 5 人小队 → 正常停服 → 重启 → 遭遇、成员、角色、枪械与弹量全部恢复 |
 | 怪物小队互斗实机 | 5v5 红蓝对局实测 5 场：line_infantry vs assault 双向互换均为 BLUE_WIN（line_infantry 两场均胜，但两次都在蓝方，不能排除位置/随机偏差）；fire_support vs overwatch 为 fire_support 胜；overwatch 镜像局 RED_WIN；最终构建 line_infantry vs fire_support 为 RED_WIN。真实 TaCZ 开火/命中/扣血/换弹与自动清理均发生 |
-| 真人客户端交火/画面 | **未验证**；本轮无真人玩家连接，未完成实弹射击、命中、换弹、第一枪预警、后撤掉落与客户端持枪渲染的实机确认 |
+| 创造模式客户端在场加载/画面 | 真实客户端 Dev 以创造模式加入专用服务器（`Dev joined the game`），清除全部 forceload 后在玻璃观察台加载区块；4 场 5v5 真实对局期间截取到持枪掠夺者、名牌与曳光弹画面，服务器/客户端无玩法异常 |
+| 战斗期间外部伤害与避险 | 实机 summon 长/短引信 TNT：长引信时红方 5 人检测 `PRIMED_TNT` 并 RUN 逃离、`HAZARD_CLEAR` 后恢复 SUPPRESS；短引信时检测/规避仍在，但爆炸真实造成 `cause=explosion via=TNT attacker=ENVIRONMENT` 扣血与死亡并计入战局。详见 [live-tactical-trace.log](docs/live-tactical-trace.log) 与实战记录 |
+| 仍需真人主观验收 | 客户端画面/模型已在本轮获得截图证据，但真人玩家亲自参战的手感、公平性、第一人称反馈与长期平衡仍未经真人试玩验收 |
 
 ## 需求
 
@@ -90,6 +92,7 @@ gradlew.bat runClient --offline --console=plain
 | `doctrineOverwatchWeight` | `1.5` | 远距警戒流派权重 |
 | `arenaMaxMatchTicks` | `2400` | 竞技场战斗超时（不含倒计时）；到点按剩余生命总量判胜/平 |
 | `arenaCountdownTicks` | `30` | 竞技场生成后双方冻结的倒计时，期间不受伤/不开火 |
+| `enableTacticalTrace` | `true` | 把关键行为事件追加到世界目录 `tacztactical/tactical-trace.log`（UTF-8 key=value，每行含 tick/day/time/event/squad/doctrine/成员等） |
 
 配置未加载时运行时不会崩溃，并按禁用/默认值安全处理。
 
@@ -129,7 +132,18 @@ gradlew.bat runClient --offline --console=plain
 - `Encounter` 新增 `TargetKind {PLAYER, SQUAD}`、`faction`、`doctrine/profile`、`arena/rival/withdrawn/confirmedHits` 等字段；旧存档缺省回退到 `PLAYER`、自身 faction、`line_infantry`、非 arena，旧构造器与 API 保持兼容。
 - `CombatTarget` 统一解析玩家或敌方小队成员；感知/掩体/精度/武器知识对两种对手通用，AI 对手的主手 TaCZ gunId 同样映射到武器类别。
 - 玩家专有行为只在 `playerMode()`（targetKind==PLAYER 且非 arena）执行：掉线挂起/登录恢复、下界等待/末地及模组维度处理、玩家通知/参与者集合、玩家物资结算、玩家条目的追踪卸载；SQUAD 对手走独立搜索超时 `Encounter.expireSearch(now)` 或竞技场 `ArenaRules` 结算，不会读取玩家列表或发送玩家提示。
-- 伤害归属同时覆盖 Player↔Squad 与 Squad↔Squad：TaCZ 发射时给弹丸标记 FIRED_SQUAD/FIRED_FACTION/FIRED_BY；`TacticalEvents.incoming` 在 Pre 阶段做白名单拦截（纯函数 `allowStampedBullet` / `allowDirectDamage` 真值表已由独立审查测试）：竞技场只允许对手 roster 的有效伤害，外部 TNT/火焰/无主箭/玩家/第三队与 arena 来源外溢全部取消；同阵营取消；非 arena 不同阵营小队被攻击可反击并受独立搜索超时约束。
+- 伤害归属同时覆盖 Player↔Squad 与 Squad↔Squad：TaCZ 发射时给弹丸标记 FIRED_SQUAD/FIRED_FACTION/FIRED_BY；`TacticalEvents.incoming` 在 Pre 阶段门控：**竞技场倒计时/非战斗时保持免疫；`fighting()==true` 后允许任何非友军来源伤害**，包括失控跌落、火焰、岩浆、溺水、玩家/TNT/爆炸、第三方生物与弹道，支持玩家用环境与爆炸物等多样战术；仅取消同阵营/同小队误伤。竞技场单位非战斗阶段不对外造成伤害；非 arena 不同阵营小队被攻击可反击并受独立搜索超时约束，玩家↔普通小队语义不变。纯函数 `allowStampedBullet` / `allowDirectDamage` 的真值表由单元/审查测试覆盖。
+
+### 危险识别与主动规避（`core.hazard` + `runtime.HazardSensor`）
+
+- 每名枪手每 3 tick 扫描一次：已点燃的 `PrimedTnt`（爆炸危险半径 12 格）、被点燃的 `MinecartTnt`、脚边 3×3×3 内的 LAVA（威胁半径 3）、FIRE/点燃营火（2）、MAGMA_BLOCK（2）；远处爆炸物也作为逃生路径约束，避免逃向另一个爆炸区。
+- 危险优先于角色行为与队长命令：`GunnerBrain` 在 `HazardSensor.avoid` 返回 true 时中止瞄准/卧姿/开火，以 RUN 速度向由 `core.hazard.EscapePlanner` 规划的更安全方向/候选点逃离（沿可走路径/安全地表，不穿越另一个爆炸半径）；离开危险后记录 `HAZARD_CLEAR` 并恢复原本角色/集体命令。短引信来不及逃离时仍会承受真实环境伤害（已实机验证 TNT 扣血/死亡）。
+- 纯 Java 策略 `EscapePlanner` 由 9 项单测覆盖方向、候选、多危险约束与边界；运行时阈值/日志由 4 项 `HazardRuntimeTest` 及真实 TNT 日志验证。
+
+### 行为追踪日志（`runtime.TacticalTrace`）
+
+- 默认开启，世界目录 `tacztactical/tactical-trace.log`；每行空格分隔 `key=value`，包含 `tick/day/time/event`、小队六位代号/doctrine/arena/state、成员代号/slot/role 与事件字段；不记录玩家身份/聊天/背包。
+- 事件包括：`ARENA_START/ARENA_COUNTDOWN_START/ARENA_FIGHT/ARENA_RESULT/ARENA_STOP`；`ORDER`（order/earlier/delivery/expires/reason/alive/losses）、`COMMAND_CLEAR`、`COMMAND_INTERRUPTED`、`CAPTAIN_DOWN`、`RETREAT_REAR/RETREAT_TEAM`、`WITHDRAW*`、`SEARCH_START/PATROL`、`TARGET/SIGHT`、`AIM_WAIT/AIM_READY`、`FIRE/WARNING_SHOT/SHOT_FAILED`、`RELOAD_START/RELOAD_DONE/BOLT`、`MOVE_MODE/RELOCATE`、`HAZARD_DETECT/HAZARD_AVOID/HAZARD_CLEAR`、`DAMAGE`（cause/via/attacker/sourceSquad/amount/health）、`DEATH` 等，实际出现与否取决于战局。
 
 ### 战术流派（`core.doctrine`）
 

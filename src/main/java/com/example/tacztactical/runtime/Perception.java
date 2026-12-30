@@ -66,7 +66,10 @@ final class Perception {
                 }
             }
             if (enemy == null) {
-                if (e.state == CombatState.ALERT && now >= e.alertUntil) e.state = CombatState.PATROL;
+                if (e.state == CombatState.ALERT && now >= e.alertUntil) {
+                    e.state = CombatState.PATROL;
+                    TacticalTrace.log(level, e, m, "PATROL", "reason", "alert_expired");
+                }
                 return;
             }
             if (idle && m.role == Role.SNIPER && best > 16 * 16) {
@@ -83,7 +86,12 @@ final class Perception {
     }
 
     private static void observe(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, LivingEntity enemy, long now) {
+        var previous = e.target;
+        var earlier = e.command;
         e.engage(enemy.getUUID(), now);
+        TacticalTrace.target(level, e, previous, earlier, "sight");
+        if (m.sightAt < 0 || now - m.sightAt > 20) TacticalTrace.log(level, e, m, "SIGHT",
+                "kind", e.targetKind, "targetDist", mob.distanceTo(enemy), "weaponClass", weapon(enemy.getMainHandItem()));
         e.lastSeen = enemy.position();
         e.seenAt = now;
         e.clue = null;
@@ -100,7 +108,12 @@ final class Perception {
 
     static boolean hit(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, LivingEntity attacker,
                     long now, long firedAt, String gunId) {
-        if (e.playerMode()) e.engage(attacker.getUUID(), now);
+        if (e.playerMode()) {
+            var previous = e.target;
+            var earlier = e.command;
+            e.engage(attacker.getUUID(), now);
+            TacticalTrace.target(level, e, previous, earlier, "incoming_hit");
+        }
         boolean counted = e.hit(attacker.getUUID(), m, classify(gunId), firedAt, now).counted();
         if (!counted || !attacker.getUUID().equals(e.target)) return counted;
         if (inView(mob.getViewVector(1F), attacker.getEyePosition().subtract(mob.getEyePosition()))

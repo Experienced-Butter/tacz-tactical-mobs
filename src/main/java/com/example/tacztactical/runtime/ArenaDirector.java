@@ -67,6 +67,10 @@ final class ArenaDirector {
             long start = level.getGameTime() + TacticalConfig.ARENA_COUNTDOWN_TICKS.get();
             level.getChunkSource().addRegionTicket(TICKET, chunk, RADIUS, red.id);
             match = new Match(red, blue, chunk, start);
+            TacticalTrace.log(level, null, null, "ARENA_START", "center", center,
+                    "redId", red.code(), "redFaction", red.faction, "redDoctrine", redDoctrine.id(), "redRoles", redRoles,
+                    "blueId", blue.code(), "blueFaction", blue.faction, "blueDoctrine", blueDoctrine.id(), "blueRoles", blueRoles);
+            TacticalTrace.log(level, null, null, "ARENA_COUNTDOWN_START", "redId", red.code(), "blueId", blue.code(), "fightAt", start);
             return null;
         } finally {
             if (match == null) {
@@ -109,6 +113,8 @@ final class ArenaDirector {
         if (now < match.start) return;
         if (!fighting) {
             fighting = true;
+            TacticalTrace.log(level, null, null, "ARENA_FIGHT", "redId", match.red.code(), "blueId", match.blue.code(),
+                    "maxTicks", TacticalConfig.ARENA_MAX_MATCH_TICKS.get());
             CombatTarget.refresh(level, match.red, now);
             CombatTarget.refresh(level, match.blue, now);
         }
@@ -149,7 +155,9 @@ final class ArenaDirector {
         var snapshot = snapshot(level, now);
         ArenaOutcome outcome = ArenaRules.evaluate(snapshot);
         if (!ArenaRules.finished(outcome)) return;
-        lastResult = "ARENA_RESULT " + report(match.red, match.blue, snapshot, outcome);
+        String fields = report(match.red, match.blue, snapshot, outcome);
+        lastResult = "ARENA_RESULT " + fields;
+        TacticalTrace.result(level, fields);
         LOGGER.info("{}", lastResult);
         stop(level, manager);
     }
@@ -173,6 +181,8 @@ final class ArenaDirector {
     boolean stop(ServerLevel level, SquadManager manager) {
         if (!active()) return false;
         Match old = match;
+        TacticalTrace.log(level, null, null, "ARENA_STOP", "redId", old.red.code(), "blueId", old.blue.code(),
+                "fighting", fighting, "projectiles", projectiles.size());
         match = null;
         fighting = false;
         try {

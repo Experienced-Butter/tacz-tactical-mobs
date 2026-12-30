@@ -3,6 +3,7 @@
 - 审查对象：相对提交 `7ad6646`（单兵/玩家遭遇 alpha）新增的 `core.doctrine`、`core.arena`、PvP/竞技场/自然生成运行时重构。
 - 审查子代理：`astra-pvp-review`（21 条有内容助手回复、34 次工具调用；最终汇报前因平台 `INVALID_REQUEST` 中断，但审查意见与 4 个测试类已落盘，主代理核对并运行通过）。
 - 主代理最终测试：**22 个测试类、129 项 JUnit 5 测试，0 失败/错误/跳过**；真实专用服务器 5 场 5v5 AI 对局完成（见 [VERIFICATION.md](VERIFICATION.md) 第 8 节）。
+- 后续需求变更说明：该记录对应当时的“竞技场外部来源伤害严格拦截”规则；之后已按用户新要求改为战斗期间允许环境/第三方/TNT 等非友军伤害并加入危险规避与行为追踪，最新行为/实机结果见 [LIVE_TEST_SESSION.md](LIVE_TEST_SESSION.md) 与 [LIVE_COMBAT_ANALYSIS.md](LIVE_COMBAT_ANALYSIS.md)。
 
 ## 审查发现与修复
 

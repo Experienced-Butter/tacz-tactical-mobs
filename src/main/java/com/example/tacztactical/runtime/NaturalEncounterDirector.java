@@ -51,6 +51,7 @@ final class NaturalEncounterDirector {
         var doctrine = DoctrineSelection.choose(EnumSet.allOf(TacticalDoctrine.class),
                 TacticalConfig.naturalWeights(), random).orElse(null);
         if (doctrine == null) return;
+        TacticalTrace.log(level, null, null, "DOCTRINE_SELECT", "doctrine", doctrine.id(), "tier", tier, "size", size);
         var positions = SquadDeployment.formation(level, origin, size, player.getLookAngle());
         if (positions.isEmpty()) return;
         int lanes = 0;
@@ -63,7 +64,9 @@ final class NaturalEncounterDirector {
         }
         var terrain = new SquadPlanner.Terrain(lanes < size, longSight, lanes >= 2);
         var roles = DoctrinePlanner.plan(doctrine, tier, 0, terrain, random);
-        SquadDeployment.deploy(level, manager, roles, positions, doctrine, origin, null);
+        var deployment = SquadDeployment.deploy(level, manager, roles, positions, doctrine, origin, null);
+        if (deployment.squad() != null) TacticalTrace.log(level, deployment.squad(), null, "NATURAL_SPAWN",
+                "roles", roles, "lanes", lanes, "longSight", longSight);
     }
 
     private static boolean nearby(ServerLevel level, SquadManager manager, ServerPlayer player) {

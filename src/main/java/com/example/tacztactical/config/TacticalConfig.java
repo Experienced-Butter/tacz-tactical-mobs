@@ -12,6 +12,7 @@ public final class TacticalConfig {
     public static final ModConfigSpec.IntValue MAX_ACTIVE_GUNNERS;
     public static final ModConfigSpec.IntValue NETHER_WAIT_TICKS;
     public static final ModConfigSpec.BooleanValue ENABLE_NOTIFICATIONS;
+    public static final ModConfigSpec.BooleanValue ENABLE_TACTICAL_TRACE;
     public static final ModConfigSpec.BooleanValue ENABLE_NATURAL_SPAWNING;
     public static final ModConfigSpec.IntValue NATURAL_SPAWN_INTERVAL_TICKS;
     public static final ModConfigSpec.DoubleValue NATURAL_SPAWN_CHANCE;
@@ -32,6 +33,8 @@ public final class TacticalConfig {
                 .defineInRange("netherWaitTicks", 200, 1, 72_000);
         ENABLE_NOTIFICATIONS = builder.comment("Send squad event notifications to encounter participants.")
                 .define("enableNotifications", true);
+        ENABLE_TACTICAL_TRACE = builder.comment("Append combat events to the world's tacztactical/tactical-trace.log (UTF-8).")
+                .define("enableTacticalTrace", true);
         ENABLE_NATURAL_SPAWNING = builder.comment("Spawn patrols around eligible Overworld players. Commands are unaffected.")
                 .define("enableNaturalSpawning", true);
         NATURAL_SPAWN_INTERVAL_TICKS = builder.defineInRange("naturalSpawnIntervalTicks", 1200, 100, 72_000);

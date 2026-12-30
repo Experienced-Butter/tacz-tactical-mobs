@@ -55,11 +55,19 @@ final class CombatTarget {
         if (e.hostile(enemy)) {
             for (UUID id : enemy.members.keySet()) {
                 if (SquadManager.loaded(level, enemy, id) != null) {
+                    var previous = e.target;
+                    var earlier = e.command;
                     e.engage(id, now);
+                    TacticalTrace.target(level, e, previous, earlier, "roster_refresh");
                     return;
                 }
             }
         }
-        if (!e.arena) e.patrol(); // ArenaDirector arbitrates elimination before running the brains.
+        if (!e.arena) { // ArenaDirector arbitrates elimination before running the brains.
+            var earlier = e.command;
+            e.patrol();
+            TacticalTrace.commandClear(level, e, earlier, "rival_missing");
+            TacticalTrace.log(level, e, null, "PATROL", "reason", "rival_missing");
+        }
     }
 }

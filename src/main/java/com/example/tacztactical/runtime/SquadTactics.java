@@ -37,6 +37,7 @@ final class SquadTactics {
             }
             if (!arrived) {
                 e.leg++;
+                TacticalTrace.log(level, e, null, "WITHDRAW", "leg", e.leg, "rear", e.rear, "alive", e.members.size());
                 for (var m : e.members.values()) m.nextMove = now + m.slot;
             }
             return arrived && disengaged(e, now);
@@ -77,8 +78,11 @@ final class SquadTactics {
             var actual = new WithdrawalPolicy.Situation(health(leader), e.initialSize, losses, critical,
                     true, breach, false, safe, false);
             if (WithdrawalPolicy.decide(actual) != WithdrawalPolicy.Decision.WITHDRAW) {
+                var earlier = e.command;
                 e.command = null;
+                TacticalTrace.commandClear(level, e, earlier, "unsafe_rear");
                 e.holdUntil = now + 60;
+                TacticalTrace.log(level, e, null, "HOLD", "reason", "unsafe_rear", "until", e.holdUntil);
                 for (var m : e.members.values()) m.nextMove = now;
                 return false;
             }
@@ -86,7 +90,10 @@ final class SquadTactics {
             e.rear = rear;
             e.leg = 0;
             e.withdrawUntil = now + 320;
-            e.command = new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil);
+            issue(level, e, new CommandState(OrderType.WITHDRAW_TEAM, now, now, e.withdrawUntil),
+                    breach ? "breach_or_specialist_loss" : critical >= WithdrawalPolicy.MIN_CRITICAL ? "critical_health" : "losses",
+                    losses, critical);
+            TacticalTrace.log(level, e, null, "RETREAT_TEAM", "rear", rear, "breach", breach, "lostSpecialist", e.lostSpecialist);
             for (var m : e.members.values()) m.nextMove = now + m.slot;
             if (e.playerMode()) SquadManager.notifyParticipants(level, e, "敌方队长下令交替掩护后撤。");
             return false;
@@ -96,20 +103,36 @@ final class SquadTactics {
         if (now < e.nextOrder) return false;
         boolean search = e.state == CombatState.SEARCH || e.lastSeen == null;
         OrderType order;
+        String reason;
         if (now < e.threatUntil) {
+            reason = "incoming_hits";
             order = OrderType.SUPPRESS;
         } else if (search) {
+            reason = "lost_sight";
             order = OrderType.SCOUT;
             e.scoutPoint = scoutPoint(level, e, contact, now);
         } else if (TacticAdvisor.advise(e.reports.primary(now)).denseSuppression()) {
+            reason = "weapon_advice";
             order = OrderType.SUPPRESS;
         } else {
+            reason = "doctrine_rotation";
             order = doctrineOrder(e.profile, e.orderIndex++);
         }
         int cadence = e.profile.aggression() >= .75 ? 40 : e.profile.caution() >= .8 ? 70 : 60;
         e.nextOrder = now + cadence;
-        e.command = new CommandState(order, now, now + 5, e.nextOrder + 5);
+        issue(level, e, new CommandState(order, now, now + 5, e.nextOrder + 5), reason, losses, critical);
+        if (order == OrderType.SCOUT) TacticalTrace.log(level, e, null, "SCOUT", "goal", e.scoutPoint);
         return false;
+    }
+
+    private static void issue(ServerLevel level, Encounter e, CommandState command, String reason, int losses, int critical) {
+        var earlier = e.command;
+        e.command = command;
+        TacticalTrace.log(level, e, e.members.get(e.captain), "ORDER", "order", command.type(),
+                "earlier", earlier == null ? null : earlier.type(), "issuedTick", command.issuedTick(),
+                "deliveryTick", command.deliveryTick(), "expiresTick", command.expiresTick(), "reason", reason,
+                "alive", e.members.size(), "losses", losses, "critical", critical, "seenAt", e.seenAt,
+                "threatUntil", e.threatUntil, "targetKind", e.targetKind);
     }
 
     /** Threat response, weapon-specific advice and search take precedence over this rotation. */

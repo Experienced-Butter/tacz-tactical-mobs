@@ -219,3 +219,31 @@ execute positioned 0 101 0 run tacztactical arena start <redDoctrine> <blueDoctr
 - 普通敌对怪物生成抑制仍未实现；自然生成流派只按权重、玩家数/地形约束，不按生物群系主题选择。
 - `ARENA_RESULT` 只提供单场结构化结果与最近结果查询；没有内置批量循环、自动换边（需外部脚本多次 RCON 命令）或自动调参；AI 互打结果不足以单独证明玩家体验更好。
 - 5 场只是功能与自迭代接口验证，不是平衡统计（样本太小，line_infantry/assault 双向均 BLUE_WIN，提示可能有位置/先后手/随机偏差，值得后续用批量自动化做换边对照）。
+
+---
+
+# 第三轮验证：允许外部伤害、危险规避、真实创造玩家在线区块加载与细粒度日志（2026-12-30 下午）
+
+## 11. 构建与测试
+
+- `gradlew.bat test build --offline --console=plain`：**BUILD SUCCESSFUL，EXIT=0**；产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`，190,787 字节。
+- **24 个测试类、142 项 JUnit 5 测试全部通过**（0 failures/errors/skipped）。新增：`core.hazard.EscapePlannerTest` 9 项、`runtime.HazardRuntimeTest` 4 项；`review.pvp.DamageGateTest` 更新为新伤害规则仍 7 项通过；原有 129 项全部回归通过。
+- 新实现：
+  - 战斗期间（arena `fighting()==true`）允许环境/火/岩浆/跌落/玩家/TNT/第三方等非友军来源伤害；倒计时/非战斗保持免疫；同阵营友伤仍取消。实机短引信 TNT 已证实真实扣血/死亡。
+  - 危险扫描每 3 tick：PrimedTnt/MinecartTnt 爆炸半径 12，LAVA 3，FIRE/营火 2，MAGMA 2；`EscapePlanner` 计算逃离方向/候选路径，`HazardSensor` 抢占角色移动/禁止开火/逃离，离开后恢复原命令；长/短引信 TNT 实机日志均出现检测/规避。
+  - `TacticalTrace` 写入世界 `tacztactical/tactical-trace.log`，覆盖 ARENA_*、ORDER、COMMAND_CLEAR/INTERRUPTED、CAPTAIN_DOWN、RETREAT_REAR、TARGET/SIGHT、AIM_WAIT/AIM_READY、FIRE、MOVE_MODE、RELOCATE、HAZARD_DETECT/AVOID/CLEAR、DAMAGE、DEATH 等；`enableTacticalTrace` 默认 true。
+
+## 12. 真实客户端以创造模式加入 + 创造玩家区块加载的实战
+
+详见独立记录 [LIVE_TEST_SESSION.md](LIVE_TEST_SESSION.md) 与 1088 行原始日志 [live-tactical-trace.log](live-tactical-trace.log)。要点：
+
+- `gradlew runServer --offline` + `gradlew runClient --offline -PquickPlay=127.0.0.1:25565` 同时启动；NVIDIA OpenGL 4.6 真实客户端，服务器日志 `Dev[/127.0.0.1:58172] logged in ... Dev joined the game`（12:51:15）。
+- RCON `forceload remove all` 后执行 `gamemode creative Dev`、建玻璃观察台并 TP 创造玩家至 `(0.5,113.0,34.5)`；等待后再次查询位置保持不变，证明真实创造玩家在区块加载；客户端裁切截图见 docs/live-client-arena.png / live-client-combat.png / live-client-tnt.png（可见观察台、多名持枪掠夺者/红色名牌/曳光弹道）。
+- 无 forceload 条件下执行 `execute positioned 0 101 0 run tacztactical arena start ... 4 5` 完成 4 场真实 5v5：
+  1. line_infantry(红) 76 tick RED_WIN 4/0 存活；红 66 发 17 命中，蓝 10 发 2 命中。
+  2. line_infantry(红) vs fire_support(蓝) + 长引信 TNT(fuse80)：红 5 人 HAZARD_DETECT/AVOID RUN 逃离并 HAZARD_CLEAR，随后恢复 SUPPRESS；蓝方 83 tick BLUE_WIN，存活 5/0，开火 25/48，命中 5/15。
+  3. line_infantry(红) vs assault(蓝) + 短引信 TNT(fuse6)：红 5 人检测并尝试逃离；tick11245 真实 `DAMAGE cause=explosion via=TNT attacker=ENVIRONMENT`：RIFLEMAN 9d70ad -23.60→0.40，ASSAULTER 276a71 -27.54→0 DEATH，RIFLEMAN 777205 -12.15→11.85，CAPTAIN 48c158 -2.33→21.67；之后蓝方 139 tick BLUE_WIN 存活 1/0。证明外部伤害在战斗中生效且计入战局。
+  4. fire_support(红含 MACHINE_GUNNER tacz:m249 75 发) vs overwatch(蓝无特殊位)：红 134 tick RED_WIN 存活 3/0，开火 78/37，命中 16/11。
+- 全量 trace：1088 行、236,780 字节；FIRE 349、DAMAGE 183、MOVE_MODE 125、AIM_WAIT 112、SIGHT 88、AIM_READY 85、DEATH 27、TARGET 23、HAZARD_* 36、ORDER 9、RETREAT_REAR 8、RELOCATE 7、CAPTAIN_DOWN/COMMAND_INTERRUPTED 各 4、ARENA_* 20。事件明细与代码关联分析见 Astra 的 [LIVE_COMBAT_ANALYSIS.md](LIVE_COMBAT_ANALYSIS.md)。
+- 本轮无 RELOAD_START/WARNING_SHOT/SHOT_FAILED/BOLT 日志：4 场均短且随机未抽中狙击手，M249 未打空；这些分支仍未实机验证。环境伤害实机只触发 TNT（爆炸），岩浆/跌落/火焰仅由代码与单测覆盖。客户端输出两条无法删除服务端占用日志文件的 Console 错误，仅因同用 run/ 目录，不影响游戏；服务器无 ERROR/Exception。
+- 客户端/服务器已正常 stop；所有 `run/` 临时文件仍被 Git 忽略，持久化证据仅 docs/ 下归档。

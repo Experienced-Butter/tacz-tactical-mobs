@@ -19,16 +19,18 @@ final class FireControl {
     private FireControl() {}
 
     /** Service a real gun; do not overwrite the stack or fabricate a damage event. */
-    static boolean service(Encounter.Member m, Pillager p, long now, boolean safeWindow) {
+    static boolean service(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean safeWindow) {
         var state = TaczGunAdapter.snapshot(p).orElse(null);
+        observedReload(level, e, m, now, state);
         if (state == null) {
             m.needsDraw = true;
             m.nextDraw = now + 40;
             return false;
         }
+        m.weapon = state.gunId().toString();
         if (state.reloading() || state.bolting() || state.drawCooldownMs() > 0) return false;
         if (state.needsBolt()) {
-            TaczGunAdapter.bolt(p);
+            bolt(level, e, m, p);
             return false;
         }
         boolean empty = state.loadedRounds() == 0;
@@ -36,6 +38,11 @@ final class FireControl {
             boolean started = empty ? TaczGunAdapter.requestReload(p) : TaczGunAdapter.requestTacticalReload(p);
             if (started) {
                 m.reloads++;
+                m.reloadStarted = now;
+                m.reloadWeapon = m.weapon;
+                m.beforeReload = state.loadedRounds();
+                TacticalTrace.log(level, e, m, "RELOAD_START", "weapon", m.weapon, "rounds", m.beforeReload,
+                        "empty", empty, "reloads", m.reloads);
                 m.aimSince = -1;
                 m.burst = 0;
                 int window = m.role != Role.MACHINE_GUNNER ? 12 : m.reloads % 3 == 0 ? 600 : 120;
@@ -48,6 +55,25 @@ final class FireControl {
         return state.shootCooldownMs() <= 0;
     }
 
+    private static void bolt(ServerLevel level, Encounter e, Encounter.Member m, Pillager p) {
+        if (TaczGunAdapter.bolt(p)) TacticalTrace.log(level, e, m, "BOLT", "weapon", m.weapon);
+    }
+
+    /** Observe completion even when the brain is running or the machine gun is in its long cooldown. */
+    static void pollReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (m.reloadStarted >= 0 && (now - m.reloadStarted) % 4 == 0) {
+            observedReload(level, e, m, now, TaczGunAdapter.snapshot(p).orElse(null));
+        }
+    }
+
+    private static void observedReload(ServerLevel level, Encounter e, Encounter.Member m, long now, TaczGunAdapter.State state) {
+        if (m.reloadStarted < 0 || state != null && state.reloading()) return;
+        int rounds = state != null && m.reloadWeapon.equals(state.gunId().toString()) ? state.loadedRounds() : -1;
+        TacticalTrace.log(level, e, m, rounds > m.beforeReload ? "RELOAD_DONE" : "RELOAD_INTERRUPTED",
+                "weapon", m.reloadWeapon, "rounds", rounds, "started", m.reloadStarted, "observedAfter", now - m.reloadStarted);
+        m.reloadStarted = -1;
+    }
+
     static void fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                      TacticAdvisor.Advice advice, OrderType order, boolean walking) {
         if (!m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
@@ -58,8 +84,13 @@ final class FireControl {
         int delay = m.role.needsWarningShot() ? 24 : suppress ? 7 : advice.cautiousPeek() ? 14 : 10;
         if (!suppress && !m.role.needsWarningShot() && e.profile.caution() >= .8) delay += 3;
         if (aimTicks < delay) return;
+        if (m.readyAim != m.aimSince) {
+            m.readyAim = m.aimSince;
+            TacticalTrace.log(level, e, m, "AIM_READY", "order", order, "aimTicks", aimTicks, "delay", delay,
+                    "targetDist", p.position().distanceTo(m.sight));
+        }
         m.nextShot = now + 2;
-        if (!service(m, p, now, false)) return;
+        if (!service(level, e, m, p, now, false)) return;
         LivingEntity target = CombatTarget.resolve(level, e);
         double range = switch (m.role) {
             case SHOTGUNNER -> 12;
@@ -81,6 +112,7 @@ final class FireControl {
         var aim = AccuracyModel.sample(input, ThreadLocalRandom.current());
         if (!aim.allowLiveRound()) {
             warn(level, p, point, Math.signum(aim.yawDegrees()));
+            TacticalTrace.log(level, e, m, "WARNING_SHOT", "live", false, "weapon", m.weapon, "targetDist", delta.length());
             m.warned = true;
             m.nextShot = now + 54;
             relocate(m, now, 22);
@@ -92,10 +124,14 @@ final class FireControl {
         p.setYRot(yaw);
         p.setYHeadRot(yaw);
         p.setXRot(pitch);
-        switch (TaczGunAdapter.shoot(p, yaw, pitch)) {
+        var result = TaczGunAdapter.shoot(p, yaw, pitch);
+        switch (result) {
             case SUCCESS -> {
                 m.shots++;
                 m.burst++;
+                m.lastFailure = null;
+                TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
+                        "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement);
                 int length = switch (m.role) {
                     case SNIPER, BOUNTY_HUNTER, SHOTGUNNER -> 1;
                     case MACHINE_GUNNER -> 30;
@@ -111,10 +147,18 @@ final class FireControl {
                             && (advice.reposition() || m.shots % 6 == 0)) relocate(m, now, 14);
                 }
             }
-            case NEED_BOLT -> TaczGunAdapter.bolt(p);
-            case NO_AMMO -> service(m, p, now, false);
-            case NOT_DRAW -> m.needsDraw = true;
-            case ID_NOT_EXIST, NOT_GUN, INVALID_SHOOTER, UNKNOWN_FAIL -> m.nextShot = now + 40;
+            case NEED_BOLT, NO_AMMO, NOT_DRAW, ID_NOT_EXIST, NOT_GUN, INVALID_SHOOTER, UNKNOWN_FAIL -> {
+                if (!result.name().equals(m.lastFailure)) {
+                    m.lastFailure = result.name();
+                    TacticalTrace.log(level, e, m, "SHOT_FAILED", "result", result, "weapon", m.weapon, "targetDist", delta.length());
+                }
+                switch (result) {
+                    case NEED_BOLT -> bolt(level, e, m, p);
+                    case NO_AMMO -> service(level, e, m, p, now, false);
+                    case NOT_DRAW -> m.needsDraw = true;
+                    default -> m.nextShot = now + 40;
+                }
+            }
             default -> { /* TaCZ still owns cooldown, drawing, cycling, and cancelled shots. */ }
         }
     }

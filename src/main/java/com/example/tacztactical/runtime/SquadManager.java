@@ -34,6 +34,7 @@ final class SquadManager extends SavedData {
     private static final Factory<SquadManager> FACTORY = new Factory<>(SquadManager::new, SquadManager::load);
     final Map<UUID, Encounter> squads = new LinkedHashMap<>();
     final ArenaDirector arena = new ArenaDirector();
+    final TacticalTrace trace = new TacticalTrace();
     final NaturalEncounterDirector.Clock naturalClock = new NaturalEncounterDirector.Clock();
     private final TimeSlicedScheduler senses = new TimeSlicedScheduler(12, 2);
 
@@ -111,8 +112,12 @@ final class SquadManager extends SavedData {
         e.proposedRear = null;
         e.checkedRoutes = 0;
         if (id.equals(e.captain)) {
+            var earlier = e.command;
             e.captain = null;
             e.clearOrders();
+            if (died) TacticalTrace.log(level, e, member, "CAPTAIN_DOWN", "alive", e.members.size());
+            TacticalTrace.commandClear(level, e, earlier, "captain_lost");
+            TacticalTrace.log(level, e, member, "COMMAND_INTERRUPTED", "reason", died ? "captain_down" : "captain_missing");
             if (died) notifyParticipants(level, e, "队长阵亡，敌方指挥中断。");
         } else if (member.role == Role.SHOTGUNNER || member.role.isSpecial()) {
             e.lostSpecialist = true;
@@ -134,10 +139,18 @@ final class SquadManager extends SavedData {
         long now = level.getGameTime();
         for (Encounter e : List.copyOf(squads.values())) {
             if (!e.playerMode() || !player.getUUID().equals(e.target)) continue;
-            if (logout) e.suspend(now);
+            if (logout) suspend(level, e, now);
             else reconcile(level, e, player, now);
             setDirty();
         }
+    }
+
+    private static void suspend(ServerLevel level, Encounter e, long now) {
+        if (e.paused()) return;
+        var earlier = e.command;
+        e.suspend(now);
+        TacticalTrace.commandClear(level, e, earlier, "offline");
+        TacticalTrace.log(level, e, null, "SUSPEND", "reason", "offline");
     }
 
     private boolean reconcile(ServerLevel level, Encounter e, ServerPlayer player, long now) {
@@ -147,21 +160,31 @@ final class SquadManager extends SavedData {
             return false;
         }
         if (player == null) {
-            if (!e.paused()) e.suspend(now);
+            if (!e.paused()) suspend(level, e, now);
             return true;
         }
+        if (e.paused()) TacticalTrace.log(level, e, null, "RESUME", "pausedAt", e.pausedAt);
         e.resume(now);
         if (e.waiting() && now >= e.waitUntil) {
             retire(level, e);
             return false;
         }
         if (player.level().dimension() == Level.NETHER) {
-            if (!e.waiting()) e.enterNether(now, TacticalConfig.SPEC.isLoaded()
-                    ? TacticalConfig.NETHER_WAIT_TICKS.get() : Encounter.NETHER_WAIT);
+            if (!e.waiting()) {
+                var earlier = e.command;
+                e.enterNether(now, TacticalConfig.SPEC.isLoaded() ? TacticalConfig.NETHER_WAIT_TICKS.get() : Encounter.NETHER_WAIT);
+                TacticalTrace.commandClear(level, e, earlier, "nether_wait");
+                TacticalTrace.log(level, e, null, "WAIT", "until", e.waitUntil);
+            }
         } else if (player.level().dimension() != Level.OVERWORLD) {
             retire(level, e);
             return false;
-        } else if (!Perception.valid(player)) e.patrol();
+        } else if (!Perception.valid(player)) {
+            var earlier = e.command;
+            e.patrol();
+            TacticalTrace.commandClear(level, e, earlier, "invalid_player");
+            TacticalTrace.log(level, e, null, "PATROL", "reason", "invalid_player");
+        }
         else e.returnHome(now);
         return true;
     }
@@ -193,6 +216,7 @@ final class SquadManager extends SavedData {
             }
             e.unloadPending = false;
             if (e.withdrawing() && now >= e.withdrawUntil) {
+                TacticalTrace.log(level, e, null, "WITHDRAW_TIMEOUT", "alive", e.members.size());
                 if (e.arena) { e.withdrawn = true; continue; }
                 retire(level, e); // Timed out / no usable path: no supplies.
                 continue;
@@ -202,12 +226,17 @@ final class SquadManager extends SavedData {
             if (active && e.target != null) {
                 e.hits.expire(now);
                 if (!e.withdrawing()) {
+                    var earlier = e.command;
                     if (e.expireSearch(now)) {
-                        // patrol() cleared target/orders; member ticks below see an idle squad.
+                        TacticalTrace.commandClear(level, e, earlier, "search_expired");
+                        TacticalTrace.log(level, e, null, "PATROL", "reason", "search_expired");
+                    } else if (now >= e.alertUntil && e.state != CombatState.SEARCH) {
+                        e.state = CombatState.SEARCH;
+                        TacticalTrace.log(level, e, null, "SEARCH_START", "seenAt", e.seenAt, "until", e.searchUntil);
                     }
-                    else if (now >= e.alertUntil) e.state = CombatState.SEARCH;
                 }
                 if (e.target != null && SquadTactics.update(level, e, now)) {
+                    TacticalTrace.log(level, e, null, "WITHDRAW_COMPLETE", "rear", e.rear, "alive", e.members.size());
                     if (e.arena) { e.withdrawn = true; continue; }
                     if (e.playerMode()) settle(level, e);
                     retire(level, e);
@@ -217,10 +246,13 @@ final class SquadManager extends SavedData {
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
                 Pillager p = loaded(level, e, member.id);
+                if (p != null) FireControl.pollReload(level, e, member, p, now);
                 if (p == null || !active) {
                     if (member.perceptionTask != 0) unloaded(member);
                     if (p != null) {
-                        if (budget > 0 && (e.waiting() || e.paused())) GunnerBrain.guard(level, e, member, p, now);
+                        if (budget > 0 && (e.waiting() || e.paused())) {
+                            if (!member.hazards.avoid(level, e, member, p, now)) GunnerBrain.guard(level, e, member, p, now);
+                        }
                         else GunnerBrain.halt(member, p);
                         member.missingSince = -1;
                     } else {
@@ -240,6 +272,7 @@ final class SquadManager extends SavedData {
                         GunnerBrain.halt(member, p);
                         member.nextGuard = 0;
                     }
+                    if (member.hazards.avoid(level, e, member, p, now)) { index++; continue; }
                     if (member.needsDraw) {
                         if (now < member.nextDraw) { index++; continue; }
                         member.needsDraw = !TaczGunAdapter.draw(p);

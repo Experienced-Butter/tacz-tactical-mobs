@@ -7,6 +7,7 @@ import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
+import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.level.ClipContext;
@@ -59,10 +60,14 @@ final class GunnerBrain {
         if (!aim) {
             m.aimSince = -1;
             m.burst = 0;
-            if (Math.floorMod(now + m.slot, 20) == 0) FireControl.service(m, p, now, true);
+            if (Math.floorMod(now + m.slot, 20) == 0) FireControl.service(level, e, m, p, now, true);
             return;
         }
-        if (m.aimSince < 0) m.aimSince = now;
+        if (m.aimSince < 0) {
+            m.aimSince = now;
+            TacticalTrace.log(level, e, m, "AIM_WAIT", "order", order, "targetDist", p.position().distanceTo(contact),
+                    "prone", m.prone, "stationary", stationary);
+        }
         if (now >= m.nextShot) FireControl.fire(level, e, m, p, now, advice, order, !stationary);
     }
 
@@ -86,6 +91,7 @@ final class GunnerBrain {
                 if (rear != null && Math.abs(rear.y - here.y) <= 3 && SquadTactics.reachable(level, p, rear)) {
                     m.fallback = rear;
                     m.fallbackUntil = now + 80;
+                    TacticalTrace.log(level, e, m, "RETREAT_REAR", "goal", rear, "until", m.fallbackUntil, "health", p.getHealth());
                 } else m.fallback = here; // No real route: hold. Never pick a new point every frame.
             }
             if (now < m.fallbackUntil && here.distanceToSqr(m.fallback) > 4) move(level, m, p, m.fallback, true);
@@ -94,7 +100,10 @@ final class GunnerBrain {
         }
         if (now < e.holdUntil) { stop(m, p); return; }
         if (now < m.relocateUntil) {
-            move(level, m, p, cover(level, p, here.add(flank.scale(3)), contact, flank), true);
+            Vec3 destination = cover(level, p, here.add(flank.scale(3)), contact, flank);
+            move(level, m, p, destination, true);
+            TacticalTrace.log(level, e, m, "RELOCATE", "goal", destination, "until", m.relocateUntil,
+                    "moving", !p.getNavigation().isDone(), "order", order);
             m.nextMove = m.relocateUntil;
             return;
         }
@@ -159,7 +168,8 @@ final class GunnerBrain {
         Vec3 delta = destination.subtract(p.position());
         if (delta.lengthSqr() > 14 * 14) destination = p.position().add(delta.normalize().scale(14));
         Vec3 goal = SquadTactics.surface(level, destination);
-        if (goal == null || p.position().distanceToSqr(goal) < 1 || !Perception.loadedBetween(level, p.position(), goal)) {
+        if (goal == null || p.position().distanceToSqr(goal) < 1 || !Perception.loadedBetween(level, p.position(), goal)
+                || !HazardSensor.cool(level, BlockPos.containing(goal))) {
             stop(m, p);
             return;
         }
@@ -172,7 +182,12 @@ final class GunnerBrain {
         p.getLookControl().setLookAt(point.x, point.y, point.z, 30F, 25F);
     }
 
-    private static void movement(Encounter.Member m, Pillager p, MovementState mode) {
+    static void movement(Encounter.Member m, Pillager p, MovementState mode) {
+        if (m.movement != mode && p.level() instanceof ServerLevel level && TacticalTrace.enabled()) {
+            Encounter e = SquadManager.get(level).owner(p);
+            if (e != null) TacticalTrace.log(level, e, m, "MOVE_MODE", "from", m.movement, "to", mode, "pos", p.position(),
+                    "issuedOrder", e.command == null ? null : e.command.type());
+        }
         m.movement = mode;
         if (p.isSprinting() != (mode == MovementState.RUN)) p.setSprinting(mode == MovementState.RUN);
     }
@@ -182,7 +197,7 @@ final class GunnerBrain {
         movement(m, p, MovementState.WALK);
     }
 
-    private static void stance(Encounter.Member m, Pillager p, boolean aiming, boolean prone) {
+    static void stance(Encounter.Member m, Pillager p, boolean aiming, boolean prone) {
         if (m.prone != prone && TaczGunAdapter.setProne(p, prone)) m.prone = prone;
         if (m.aiming != aiming && TaczGunAdapter.setAiming(p, aiming)) m.aiming = aiming;
     }

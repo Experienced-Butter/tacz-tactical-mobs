@@ -13,7 +13,12 @@ java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 neoForge {
     version = "${neo_version}"
     runs {
-        client { client() }
+        client {
+            client()
+            if (project.hasProperty('quickPlay')) {
+                programArguments.addAll '--quickPlayMultiplayer', project.property('quickPlay').toString()
+            }
+        }
         server { server() }
         data {
             data()
