@@ -12,6 +12,7 @@ import com.example.tacztactical.core.terrain.BattlefieldPlanner;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import com.mojang.logging.LogUtils;
 import net.minecraft.ChatFormatting;
+import net.minecraft.network.chat.Component;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -43,10 +44,16 @@ final class ArenaDirector {
     private static final int RADIUS = (TerrainSurvey.ARENA_RADIUS + 15) / 16 + 2;
     private record Match(Encounter red, Encounter blue, ChunkPos center, UUID ticket, TerrainMap terrain,
                          BattleEnvironment environment, long start) {}
+    /** Target opening for controlled monster tests; narrower terrain degrades through two fallback tiers. */
+    static final int ARENA_MIN_OPENING_BLOCKS = 48, ARENA_MAX_OPENING_BLOCKS = 54;
+    static final double ARENA_PREFERRED_OPENING_BLOCKS = 50.0;
     private record Strength(int alive, double health) {}
     private Match match;
     private boolean fighting;
     private final Set<UUID> playerCombatants = new HashSet<>();
+    private long cleanupAt = -1;
+    private ArenaOutcome decidedOutcome;
+    private boolean contactAnnounced;
     private String lastResult;
     final Set<UUID> projectiles = new HashSet<>();
 
@@ -89,9 +96,15 @@ final class ArenaDirector {
             }
             TerrainMap map = TerrainSurvey.sample(level, center, r);
             BitSet excluded = playerExclusions(level, map);
-            var site = BattlefieldPlanner.plan(map, redTemplate.size(), excluded).orElse(null);
+            var wide = BattlefieldPlanner.plan(map, redTemplate.size(), excluded,
+                    ARENA_MIN_OPENING_BLOCKS, ARENA_MAX_OPENING_BLOCKS, ARENA_PREFERRED_OPENING_BLOCKS);
+            String openingRange = wide.isPresent() ? "target_48_54" : "fallback";
+            var site = wide.or(() -> BattlefieldPlanner.plan(map, redTemplate.size(), excluded,
+                    24, 40, 32.0)).or(() -> BattlefieldPlanner.plan(map, redTemplate.size(), excluded)).orElse(null);
+            if (site != null && "fallback".equals(openingRange))
+                openingRange = site.separation() >= 24 ? "fallback_24_40" : "fallback_14_30";
             archive(level, map, excluded.cardinality());
-            if (site == null) return "附近没有可供双方部署的连通安全阵地。请换到有树干、缓坡或小山脊等自然掩体的地表，远离岩浆、陡崖和玩家。";
+            if (site == null) return "附近没有可供双方生成的安全地表位置。请换到有树干、缓坡或小山脊等自然掩体的地表，远离岩浆、陡崖和玩家。";
             var environment = BattleEnvironment.assess(map, site);
             var redRoles = TacticalRoster.adaptForLargeBattle(redTemplate, environment);
             var blueRoles = TacticalRoster.adaptForLargeBattle(blueTemplate, environment);
@@ -118,6 +131,7 @@ final class ArenaDirector {
                     "ridgeOnAxis", site.ridgeOnAxis(), "waterOnAxis", site.waterOnAxis(),
                     "elevationDifference", site.elevationDifference(), "heightRangeRed", site.heightRangeRed(),
                     "heightRangeBlue", site.heightRangeBlue(), "environment", environment.kind(),
+                    "openingRange", openingRange, "preferredOpening", ARENA_PREFERRED_OPENING_BLOCKS,
                     "summary", environment.summary(), "cqbWeight", EnvironmentTactics.cqbWeight(environment));
             TacticalTrace.log(level, null, null, "STRATEGY_ROSTER", "environment", environment.kind(),
                     "redId", red.code(), "redTemplate", redTemplate, "redRoles", redRoles,
@@ -127,6 +141,10 @@ final class ArenaDirector {
                     "blueId", blue.code(), "blueFaction", blue.faction, "blueDoctrine", blueDoctrine.id(), "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_COUNTDOWN_START", "redId", red.code(), "blueId", blue.code(), "fightAt", start);
             match = new Match(red, blue, chunk, ticket, map, environment, start);
+            cleanupAt = -1;
+            decidedOutcome = null;
+            contactAnnounced = false;
+            announceSpawn(level, red, blue, redRoles.size(), blueRoles.size());
             return null;
         } finally {
             if (match == null) {
@@ -183,21 +201,96 @@ final class ArenaDirector {
 
     void tick(ServerLevel level, SquadManager manager, long now) {
         if (!active()) return;
+        level.resetEmptyTime(); // Keep the arena chunks/entities alive through countdown, fight and aftermath.
+        if (cleanupAt >= 0) {
+            if (now >= cleanupAt) {
+                announceCleanup(level, match);
+                stop(level, manager);
+            }
+            return;
+        }
         if (SquadManager.limit() == 0 || level.getDifficulty() == Difficulty.PEACEFUL) {
             stop(level, manager);
             return;
         }
-        level.resetEmptyTime(); // A console-only match must keep ticking the entities, not just the clock.
         if (now < match.start) return;
         if (!fighting) {
             fighting = true;
-            // Deployment is not contact. Encounter.engage starts each side's progress clock.
+            // Field squads have no base or command post. Encounter.anchor is only the transient
+            // coordinate where this formation appeared; it is never built, held or used for respawn.
+            // Deployment is not contact: search roughly toward the opponent's starting direction,
+            // and only real Perception contact grants a target.
+            match.red.state = CombatState.SEARCH;
+            match.blue.state = CombatState.SEARCH;
             TacticalTrace.log(level, null, null, "ARENA_FIGHT", "redId", match.red.code(), "blueId", match.blue.code(),
-                    "maxTicks", TacticalConfig.ARENA_MAX_MATCH_TICKS.get());
-            CombatTarget.refresh(level, match.red, now);
-            CombatTarget.refresh(level, match.blue, now);
+                    "maxTicks", TacticalConfig.ARENA_MAX_MATCH_TICKS.get(), "approach", "mutual_spawn_search",
+                    "separation", openingSeparation(match), "redSpawn", match.red.anchor, "blueSpawn", match.blue.anchor);
+            announceSearch(level);
+        }
+        if (!contactAnnounced && (match.red.target != null || match.blue.target != null)) {
+            contactAnnounced = true;
+            var snapshot = snapshot(level, now);
+            long elapsed = Math.max(0, now - match.start);
+            TacticalTrace.log(level, null, null, "ARENA_CONTACT", "redId", match.red.code(), "blueId", match.blue.code(),
+                    "ticks", elapsed, "redSighted", match.red.target != null, "blueSighted", match.blue.target != null);
+            chat(level, Component.literal("首次真实接敌：").withStyle(ChatFormatting.YELLOW)
+                    .append(Component.literal(contactDescription(match.red.target != null, match.blue.target != null,
+                            snapshot.redAlive(), snapshot.blueAlive(), elapsed)).withStyle(ChatFormatting.WHITE)));
         }
         evaluate(level, manager, now);
+    }
+
+    private static double openingSeparation(Match match) {
+        return Math.hypot(match.red.anchor.x - match.blue.anchor.x, match.red.anchor.z - match.blue.anchor.z);
+    }
+
+    private static String contactDescription(boolean red, boolean blue, int redAlive, int blueAlive, long ticks) {
+        String who = red && blue ? "红蓝双方均已发现敌人" : red ? "红队已发现蓝队" : "蓝队已发现红队";
+        return who + "（第 " + ticks + " tick；当前红" + redAlive + "人、蓝" + blueAlive + "人）。";
+    }
+
+    private static String point(Vec3 p) {
+        return String.format(Locale.ROOT, "(%.1f, %.1f, %.1f)", p.x, p.y, p.z);
+    }
+
+    private static void chat(ServerLevel level, Component message) {
+        Component line = Component.literal("[测试对抗] ").withStyle(ChatFormatting.GOLD).append(message);
+        for (ServerPlayer player : List.copyOf(level.players())) player.sendSystemMessage(line);
+    }
+
+    private static void announceSpawn(ServerLevel level, Encounter red, Encounter blue, int redCount, int blueCount) {
+        chat(level, Component.literal("红队 " + red.doctrine.id() + "（" + redCount + "人）已生成于 "
+                        + point(red.anchor) + "。").withStyle(ChatFormatting.RED));
+        chat(level, Component.literal("蓝队 " + blue.doctrine.id() + "（" + blueCount + "人）已生成于 "
+                        + point(blue.anchor) + "；两队相距 " + String.format(Locale.ROOT, "%.1f", Math.hypot(
+                        red.anchor.x - blue.anchor.x, red.anchor.z - blue.anchor.z)) + " 格。").withStyle(ChatFormatting.BLUE));
+        chat(level, Component.literal("倒计时结束后，双方将从各自生成处朝对方生成处方向搜索接敌。").withStyle(ChatFormatting.GRAY));
+    }
+
+    private static void announceSearch(ServerLevel level) {
+        chat(level, Component.literal("倒计时结束，双方开始向对方生成处搜索，首次真实目击前不锁定目标。")
+                .withStyle(ChatFormatting.YELLOW));
+    }
+
+    private static void announceResult(ServerLevel level, ArenaRules.Snapshot snapshot, ArenaOutcome outcome) {
+        String verdict = switch (outcome) {
+            case RED_WIN -> "红队胜利！";
+            case BLUE_WIN -> "蓝队胜利！";
+            case DRAW -> "双方战平！";
+            default -> outcome.name();
+        };
+        ChatFormatting color = outcome == ArenaOutcome.RED_WIN ? ChatFormatting.RED
+                : outcome == ArenaOutcome.BLUE_WIN ? ChatFormatting.BLUE : ChatFormatting.GOLD;
+        String seconds = String.format(Locale.ROOT, "%.1f", snapshot.elapsedTicks() / 20.0);
+        chat(level, Component.literal(verdict + " ").withStyle(color)
+                .append(Component.literal("用时 " + snapshot.elapsedTicks() + " tick（" + seconds + " 秒），存活红"
+                        + snapshot.redAlive() + " : 蓝" + snapshot.blueAlive() + "。实体保留3秒供观察后清理。")
+                        .withStyle(ChatFormatting.WHITE)));
+    }
+
+    private static void announceCleanup(ServerLevel level, Match match) {
+        chat(level, Component.literal("战后展示3秒结束，双方 " + (match.red.initialSize + match.blue.initialSize)
+                + " 名成员实体及弹丸已清理。可用 /tacztactical arena start 再次测试。").withStyle(ChatFormatting.GRAY));
     }
 
     /**
@@ -257,6 +350,7 @@ final class ArenaDirector {
     }
 
     private void evaluate(ServerLevel level, SquadManager manager, long now) {
+        if (cleanupAt >= 0) return;
         var snapshot = snapshot(level, now);
         ArenaOutcome outcome = ArenaRules.evaluate(snapshot);
         if (!ArenaRules.finished(outcome)) return;
@@ -264,14 +358,23 @@ final class ArenaDirector {
         lastResult = "ARENA_RESULT " + fields;
         TacticalTrace.result(level, fields);
         LOGGER.info("{}", lastResult);
-        stop(level, manager);
+        // Announce and freeze immediately, but leave the resolved scene in place for 3 seconds.
+        decidedOutcome = outcome;
+        cleanupAt = now + ArenaRules.RESULT_LINGER_TICKS;
+        fighting = false;
+        TacticalTrace.log(level, null, null, "ARENA_AFTERMATH", "redId", match.red.code(), "blueId", match.blue.code(),
+                "winner", outcome, "cleanupAt", cleanupAt, "lingerTicks", ArenaRules.RESULT_LINGER_TICKS);
+        announceResult(level, snapshot, outcome);
     }
 
     String status(ServerLevel level) {
         if (!active()) return "arena=idle";
         long now = level.getGameTime();
-        return (fighting ? "arena=fighting " : "arena=countdown remaining=" + Math.max(0, match.start - now) + " ")
-                + report(match.red, match.blue, snapshot(level, now), ArenaOutcome.ONGOING);
+        String state = cleanupAt >= 0
+                ? "arena=aftermath winner=" + decidedOutcome + " cleanupIn=" + Math.max(0, cleanupAt - now) + " "
+                : fighting ? "arena=fighting " : "arena=countdown remaining=" + Math.max(0, match.start - now) + " ";
+        return state + report(match.red, match.blue, snapshot(level, now),
+                decidedOutcome == null ? ArenaOutcome.ONGOING : decidedOutcome);
     }
 
     static String report(Encounter red, Encounter blue, ArenaRules.Snapshot s, ArenaOutcome outcome) {
@@ -291,6 +394,9 @@ final class ArenaDirector {
                 "fighting", fighting, "projectiles", projectiles.size());
         match = null;
         fighting = false;
+        cleanupAt = -1;
+        decidedOutcome = null;
+        contactAnnounced = false;
         playerCombatants.clear();
         try {
             retireBoth(level, manager, old.red, old.blue);

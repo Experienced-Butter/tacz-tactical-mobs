@@ -7,6 +7,8 @@ public final class ArenaRules {
     private static final double HEALTH_EPSILON = 1e-6;
     /** Ten minutes at Minecraft's nominal 20 ticks/second. */
     public static final int DEFAULT_MONSTER_LIMIT_TICKS = 20 * 60 * 10;
+    /** Keep the resolved teams visible and frozen for three seconds before arena cleanup. */
+    public static final int RESULT_LINGER_TICKS = 20 * 3;
 
     private ArenaRules() {}
 

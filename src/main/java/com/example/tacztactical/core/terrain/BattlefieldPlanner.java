@@ -57,7 +57,19 @@ public final class BattlefieldPlanner {
      *                 Excluded cells still act as terrain/obstacles for sight-line evaluation.
      */
     public static Optional<Deployment> plan(TerrainMap map, int teamSize, BitSet excluded) {
+        return plan(map, teamSize, excluded, MIN_SEPARATION, MAX_SEPARATION, 20.0);
+    }
+
+    /**
+     * Explicit opening-distance range for controlled encounters. The default plan keeps its
+     * historical 14..30 / preferred-20 policy; arena tests can ask for a wider spawn opening
+     * without changing natural or existing planning.
+     */
+    public static Optional<Deployment> plan(TerrainMap map, int teamSize, BitSet excluded,
+                                            int minimumSeparation, int maximumSeparation, double preferredSeparation) {
         if (map == null || teamSize < 1 || teamSize > 16) throw new IllegalArgumentException("teamSize must be in [1,16]");
+        if (minimumSeparation < 0 || maximumSeparation < minimumSeparation || !Double.isFinite(preferredSeparation))
+            throw new IllegalArgumentException("invalid opening separation range");
         if (map.width() < 2 * (SITE_RADIUS + 1) || map.depth() < 2 * (SITE_RADIUS + 1)) return Optional.empty();
         int centerX = map.width() / 2, centerZ = map.depth() / 2;
         int anchorRadius = Math.max(0, Math.min(map.width(), map.depth()) / 2 - SITE_RADIUS - 2);
@@ -101,7 +113,7 @@ public final class BattlefieldPlanner {
             for (int j = i + 1; j < sites.size(); j++) {
                 Site b = sites.get(j);
                 double separation = Math.hypot(a.x - b.x, a.z - b.z);
-                if (separation < MIN_SEPARATION || separation > MAX_SEPARATION) continue;
+                if (separation < minimumSeparation || separation > maximumSeparation) continue;
                 int elevation = Math.abs(a.height - b.height);
                 if (elevation > MAX_ANCHOR_HEIGHT_DIFFERENCE) continue;
                 if (tooClose(a.positions, b.positions, 6.0)) continue;
@@ -120,7 +132,7 @@ public final class BattlefieldPlanner {
                         - 1.2 * Math.abs(a.cover - b.cover)
                         - 0.35 * elevation
                         - 0.08 * axis.water
-                        - 0.05 * Math.abs(separation - 20.0)
+                        - 0.05 * Math.abs(separation - preferredSeparation)
                         - 0.02 * Math.hypot((a.x + b.x) * 0.5 - centerX, (a.z + b.z) * 0.5 - centerZ);
                 if (best == null || score > best.score() + 1e-9) {
                     best = new Deployment(a.positions, b.positions, score, a.cover, b.cover,

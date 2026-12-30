@@ -18,7 +18,8 @@ import java.util.BitSet;
 
 /** Read-only, server-thread snapshot. Arena code owns tickets; ordinary scouts never load chunks. */
 final class TerrainSurvey {
-    static final int ARENA_RADIUS = 36;
+    /** 85x85 survey: enough room for two valid bases roughly fifty blocks apart without map-edge bias. */
+    static final int ARENA_RADIUS = 42;
     private TerrainSurvey() {}
 
     private static boolean hot(BlockState state) {
