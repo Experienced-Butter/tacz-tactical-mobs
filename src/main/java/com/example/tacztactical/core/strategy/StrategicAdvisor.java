@@ -107,6 +107,30 @@ public final class StrategicAdvisor {
                 s.underFire ? "broken_under_fire" : "broken_rotation", cadence, order == FLANK, true);
     }
 
+    /**
+     * Runtime squad fallback: with a living captain and at least one healthy support buddy,
+     * losing every close-weapon soldier must not freeze the whole squad. Promote one surviving
+     * rifleman (then machine gunner/captain if needed) to bound while the rest stay base of fire.
+     * The original pure advisories above remain unchanged for independent single-role snapshots.
+     */
+    public static Directive ensureSupportManeuver(Directive chosen, BattleEnvironment env, Snapshot s) {
+        if (!s.captainAlive() || s.aliveRoles().size() < 2 || env.kind() == OPEN) return chosen;
+        if (chosen.advance() || !chosen.maneuverRoles().isEmpty()) return chosen;
+        if (!chosen.reason().equals("no_maneuver_element") && !chosen.reason().equals("severe_losses")) return chosen;
+        if (s.meanHealth() <= .40 || s.critical >= 2) return chosen;
+        Role support = null;
+        for (Role candidate : List.of(Role.RIFLEMAN, Role.MACHINE_GUNNER, Role.CAPTAIN)) {
+            if (s.aliveRoles().contains(candidate)) { support = candidate; break; }
+        }
+        if (support == null) return chosen;
+        var mobile = EnumSet.of(support);
+        var base = EnumSet.copyOf(s.aliveRoles());
+        base.removeAll(mobile);
+        if (base.isEmpty()) return chosen;
+        return new Directive(FLANK, env.kind() == CLOSE ? CLOSE_BOUNDING : BROKEN_FIRE_MOVEMENT,
+                mobile, base, "support_bound", 48, true, true);
+    }
+
     /** Mirrors the pre-environment SquadTactics rotation, including the two initial support beats. */
     private static OrderType doctrineOrder(DoctrineProfile profile, int index) {
         int phase = Math.floorMod(index, 3);

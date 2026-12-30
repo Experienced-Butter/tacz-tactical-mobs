@@ -3,6 +3,7 @@ package com.example.tacztactical.runtime;
 import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.cover.CoverTactics;
@@ -234,7 +235,7 @@ final class CoverCoordinator {
     void replan() { nextPlan = 0; }
 
     void update(ServerLevel level, Encounter e, TerrainMap map, long now) {
-        if (!e.arena || map == null || e.target == null || e.withdrawing()) return;
+        if (!e.arena || map == null || e.target == null || e.withdrawing() || e.reactingToFirstContact(now)) return;
         var rival = SquadManager.get(level).squads.get(e.rival);
         if (rival != null) reportsChanged |= reports.keySet().retainAll(rival.members.keySet());
         refreshReports(e.target, e.lastSeen, e.seenAt, now);
@@ -266,7 +267,8 @@ final class CoverCoordinator {
             if (p == null || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) continue;
             var feet = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
             if (!map.ground(feet.x() - map.originX(), feet.z() - map.originZ())) continue;
-            boolean linked = captain != null && captain.distanceToSqr(p) <= 40 * 40;
+            boolean linked = captain != null && captain.isAlive()
+                    && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
             if (e.awaitingDirective(now, linked)) continue;
             var order = e.command != null && e.command.canStart(now, captain != null, linked) ? e.command.type() : OrderType.HOLD;
             var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));

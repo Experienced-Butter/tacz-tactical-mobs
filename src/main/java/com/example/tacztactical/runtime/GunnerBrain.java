@@ -5,6 +5,9 @@ import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.PlayerPace;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.RunTurnPolicy;
+import com.example.tacztactical.core.ContactManeuverPolicy;
+import com.example.tacztactical.core.ContactReactionPolicy;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.doctrine.DoctrineProfile;
@@ -56,23 +59,28 @@ final class GunnerBrain {
             }
             return;
         }
+        if (e.reactingToFirstContact(now)) {
+            reactToFirstContact(level, e, m, p, now);
+            return;
+        }
         Pillager captain = SquadManager.loaded(level, e, e.captain);
-        boolean linked = captain != null && captain.distanceToSqr(p) <= 40 * 40;
+        boolean linked = captain != null && captain.isAlive()
+                && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
         OrderType order = e.command != null && e.command.canStart(now, captain != null, linked)
                 ? e.command.type() : OrderType.HOLD;
         var advice = TacticAdvisor.advise((linked ? e.reports : m.local).primary(now));
-        // A real sighting inside the weapon's engagement envelope outranks choreography.
-        // Stop, expose the gun and take the shot; no RUN state or cover sortie may veto it.
-        boolean directFire = shouldStopForShot(m.role, e.environment, sighted,
-                m.sight == null ? Double.POSITIVE_INFINITY : m.sight.distanceTo(p.getEyePosition()),
-                SquadTactics.health(p));
+        // A clean sighting can provide fallback direct fire, but it must not erase the reaction
+        // to cover. PeekController owns approach, hide, peek and trigger whenever it is assigned.
+        double targetDistance = m.sight == null ? Double.POSITIVE_INFINITY : m.sight.distanceTo(p.getEyePosition());
+        boolean canStopForShot = shouldStopForShot(m.role, e.environment, sighted, targetDistance, SquadTactics.health(p));
+        boolean directFire = canStopForShot && ContactManeuverPolicy.mayStopMovementToFire(targetDistance);
         if (directFire) {
             if (m.directFireSince < 0) {
                 m.directFireSince = now;
                 TacticalTrace.log(level, e, m, "FIRE_PRIORITY", "distance", m.sight.distanceTo(p.getEyePosition()),
                         "range", FireControl.range(m.role, e.environment), "pos", p.position(), "order", order);
             }
-            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "clear_shot", false);
+            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "close_range", false);
             if (!p.getNavigation().isDone() || m.movement != MovementState.WALK || p.isSprinting()) stop(m, p);
             m.coverAfter = now + 20;
         } else {
@@ -95,8 +103,11 @@ final class GunnerBrain {
         }
         look(p, contact);
         boolean stationary = p.getNavigation().isDone() && p.getDeltaMovement().horizontalDistanceSqr() < 0.003;
-        boolean aim = sighted && (stationary || (m.role != Role.MACHINE_GUNNER && !m.role.needsWarningShot()))
-                && (directFire || now >= m.relocateUntil);
+        // Stationary open-ground fire is only the close-range direct-fire exception. Cover fire is
+        // owned by PeekController above. Outside it, only a moving gunner may take a penalised shot.
+        boolean movingFire = !stationary && m.movement == MovementState.WALK && now >= m.relocateUntil
+                && m.role != Role.MACHINE_GUNNER && !m.role.needsWarningShot();
+        boolean aim = sighted && (directFire || movingFire);
         stance(m, p, aim, m.role.needsWarningShot() && stationary && contact.distanceToSqr(p.position()) > 12 * 12);
         if (!aim) {
             m.aimSince = -1;
@@ -112,7 +123,7 @@ final class GunnerBrain {
         if (now >= m.nextShot) FireControl.fire(level, e, m, p, now, advice, order, !stationary);
     }
 
-    /** Own confirmed sighting plus role range; critical health still prefers survival. */
+    /** Pure direct-fire eligibility from own confirmed sighting, role range and survival. */
     static boolean shouldStopForShot(Role role, BattleEnvironment environment, boolean sighted, double distance, double health) {
         return sighted && health > WithdrawalPolicy.CRITICAL_HEALTH
                 && distance <= FireControl.range(role, environment);
@@ -277,7 +288,9 @@ final class GunnerBrain {
                 TacticalTrace.log(level, e, m, "SUPPORT_STEP", "goal", goal, "order", order, "seenAt", e.seenAt);
                 return;
             }
-            stop(m, p);
+            if (sighted && !ContactManeuverPolicy.mayStopMovementToFire(distance)) {
+                shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);
+            } else stop(m, p);
             return;
         }
         boolean push = bound || CoverCoordinator.pushes(e, m.role, advice, linked, now);
@@ -306,23 +319,32 @@ final class GunnerBrain {
             case SHOTGUNNER -> {
                 int spacing = open ? 4 : preferred;
                 if (distance > spacing + (open ? 2 : 1)) move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(2)), distance > 11);
-                else stop(m, p);
+                else if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
+                else move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(2)), false);
             }
             case ASSAULTER -> {
                 if (open) push = e.profile.aggression() >= .75 && !advice.keepDistance();
                 int spacing = open ? (push ? 5 : e.profile.caution() >= .8 ? 13 : 7) : preferred;
                 if (!open && (distance <= spacing + 1 || !push && distance <= FireControl.range(m.role, e.environment))) {
-                    stop(m, p);
+                    if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
+                    else {
+                        int width = open ? 5 : e.environment.kind() == EnvironmentKind.CLOSE ? 2 : 4;
+                        move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(width)), false);
+                    }
                     return;
                 }
                 int width = open ? (order == OrderType.FLANK || push ? 9 : 5) : e.environment.kind() == EnvironmentKind.CLOSE ? 2 : 4;
                 Vec3 goal = contact.add(away.scale(spacing)).add(flank.scale(width));
                 move(level, e, m, p, goal, distance > 15);
             }
-            case MACHINE_GUNNER -> stop(m, p);
+            case MACHINE_GUNNER -> {
+                if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
+                else shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);
+            }
             case SNIPER, BOUNTY_HUNTER -> {
                 if (distance < 9 && here.distanceToSqr(e.anchor) < 12 * 12) move(level, e, m, p, here.add(away.scale(6)), true);
-                else stop(m, p);
+                else if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
+                else shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);
             }
             case RIFLEMAN, CAPTAIN -> {
                 boolean stepBack = open ? advice.keepDistance() && distance < 13 || e.profile.caution() >= .8 && distance < 18
@@ -335,9 +357,50 @@ final class GunnerBrain {
                     move(level, e, m, p, goal, distance > 40);
                 } else if (open && m.role == Role.CAPTAIN && e.profile.aggression() < .75 && here.distanceToSqr(e.anchor) > 7 * 7) {
                     move(level, e, m, p, e.anchor, false);
-                } else stop(m, p);
+                } else if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
+                else shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);
             }
         }
+    }
+
+    /** No safe firing stop is available: keep a bounded lateral bound instead of freezing in the open. */
+    private static void shiftInsteadOfStanding(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                               Vec3 here, Vec3 away, Vec3 flank, long now) {
+        int side = Math.floorMod((long) m.slot + m.shots / 3 + now / 40, 2) == 0 ? 1 : -1;
+        Vec3 goal = here.add(flank.scale(4 * side)).add(away.scale(1.5));
+        move(level, e, m, p, goal, false);
+    }
+
+    /**
+     * Opening reaction to real contact: break away from the enemy's bearing into the nearest
+     * rearward cover. No trigger pull or forward relay is allowed during this one bounded bound.
+     */
+    private static void reactToFirstContact(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        Vec3 contact = e.lastSeen != null ? e.lastSeen : m.sight;
+        if (contact == null) { halt(m, p); return; }
+        stance(m, p, false, false);
+        m.aimSince = -1;
+        m.burst = 0;
+        if (m.reactionGoal == null) {
+            Vec3 here = p.position();
+            Vec3 away = SquadTactics.away(here, contact);
+            int side = (m.slot & 1) == 0 ? 1 : -1;
+            Vec3 flank = new Vec3(away.z * side, 0, -away.x * side);
+            double lane = (m.slot % 3 - 1) * 1.2;
+            Vec3 proposal = here.add(away.scale(ContactReactionPolicy.RETREAT_BLOCKS)).add(flank.scale(lane));
+            Vec3 covered = cover(level, p, proposal, contact, flank);
+            Vec3 goal = SquadTactics.surface(level, covered);
+            if (goal == null || Math.abs(goal.y - here.y) > 3 || !SquadTactics.reachable(level, p, goal)) {
+                goal = SquadTactics.surface(level, here.add(away.scale(3)).add(flank.scale(lane)));
+            }
+            if (goal == null) goal = here;
+            m.reactionGoal = goal;
+            TacticalTrace.log(level, e, m, "CONTACT_RETREAT", "goal", goal, "contact", contact,
+                    "cover", !goal.equals(SquadTactics.surface(level, proposal)),
+                    "until", ContactReactionPolicy.retreatUntil(now), "range", now < e.contactReactionUntil);
+        }
+        if (p.position().distanceToSqr(m.reactionGoal) > 2.25) move(level, e, m, p, m.reactionGoal, true);
+        else stop(m, p);
     }
 
     /** Even an assault team respects a positively identified close-range threat. */

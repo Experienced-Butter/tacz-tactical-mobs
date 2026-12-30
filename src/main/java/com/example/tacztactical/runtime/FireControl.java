@@ -3,6 +3,7 @@ package com.example.tacztactical.runtime;
 import com.example.tacztactical.core.AccuracyModel;
 import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentKind;
@@ -246,8 +247,13 @@ final class FireControl {
                 m.shots++;
                 m.burst++;
                 m.lastFailure = null;
+                Pillager captain = SquadManager.loaded(level, e, e.captain);
+                double commandDistance = captain == null ? -1 : Math.sqrt(captain.distanceToSqr(p));
+                boolean commandLinked = captain != null && captain.isAlive()
+                        && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
-                        "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement);
+                        "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
+                        "walking", walking, "commandLinked", commandLinked, "commandDistance", commandDistance, "pos", p.position());
                 if (outcome == Outcome.LAST_SHOT) {
                     m.burst = 0;
                     m.aimSince = -1;

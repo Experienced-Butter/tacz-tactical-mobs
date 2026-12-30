@@ -1,7 +1,9 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.CombatState;
+import com.example.tacztactical.core.FocusPolicy;
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.WeaponObservation;
 import com.example.tacztactical.core.situation.ImpactBearing;
@@ -18,6 +20,8 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 final class Perception {
+    /** Arena squads start alert to a rival force, so passive idle eyesight is not used there. */
+    static final double ARENA_SIGHT_RANGE = 56, ARENA_SPECIALIST_SIGHT_RANGE = 80;
     private Perception() {}
 
     static boolean valid(ServerPlayer p) {
@@ -47,14 +51,21 @@ final class Perception {
         return delta.lengthSqr() <= 9 || look.dot(delta) >= 0.5 * delta.length();
     }
 
+    /** Sight envelope only. FireControl still applies the shorter weapon/environment envelope. */
+    static double scanRange(boolean arena, Role role, boolean idle) {
+        if (arena) return role.needsWarningShot() ? ARENA_SPECIALIST_SIGHT_RANGE : ARENA_SIGHT_RANGE;
+        if (idle) return role.needsWarningShot() ? 48 : 16;
+        return role.needsWarningShot() ? 80 : 56;
+    }
+
     static void scan(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, long now) {
         boolean idle = e.target == null;
         LivingEntity enemy = CombatTarget.resolve(level, e);
-        double range = m.role.needsWarningShot() ? 80 : 56;
+        double range = scanRange(e.arena, m.role, false);
         if (idle || !visible(level, e, mob, enemy, range)) {
             m.sight = null;
             if (!idle && (e.playerMode() || (e.lastSeen != null && now - e.seenAt < 30))) return;
-            if (idle) range = m.role.needsWarningShot() ? 48 : 16;
+            range = scanRange(e.arena, m.role, idle);
             LivingEntity alreadyChecked = enemy;
             enemy = null;
             double best = range * range;
@@ -81,8 +92,8 @@ final class Perception {
                 }
                 return;
             }
-            if (idle && m.role == Role.SNIPER && best > 16 * 16) {
-                // Only this observer may pre-aim; no squad target, participant or fire authority.
+            if (idle && !e.arena && m.role == Role.SNIPER && best > 16 * 16) {
+                // Outside tests, a lone overwatch observer may pre-aim without opening the squad fight.
                 m.sight = enemy.getBoundingBox().getCenter();
                 m.sightAt = now;
                 e.state = CombatState.ALERT;
@@ -91,7 +102,28 @@ final class Perception {
             }
             if (enemy instanceof Pillager p) e.rival = SquadManager.get(level).owner(p).id;
         }
+        if (!idle && e.arena && enemy.getUUID() != null && !enemy.getUUID().equals(e.target)
+                && CombatTarget.resolve(level, e) != null
+                && !FocusPolicy.maySwitchArenaTarget(now, e.seenAt)) {
+            secondary(level, e, m, mob, enemy, now);
+            return;
+        }
         observe(level, e, m, mob, enemy, now);
+    }
+
+    /** A non-focus enemy is still a real threat to this observer's cover, just not a new team target yet. */
+    private static void secondary(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob,
+                                  LivingEntity enemy, long now) {
+        // WeaponKnowledge is keyed to the squad's single primary opponent and rejects any other
+        // UUID. A secondary contact belongs only in cover threat memory, never in that ledger.
+        e.cover.remember(enemy.getUUID(), CoverCoordinator.point(enemy.getEyePosition()), now);
+        if (m.secondarySightAt < 0 || now < m.secondarySightAt || now - m.secondarySightAt > 20) {
+            m.secondarySightAt = now;
+            var owner = enemy instanceof Pillager pillager ? SquadManager.get(level).owner(pillager) : null;
+            TacticalTrace.log(level, e, m, "SIGHT_SECONDARY", "targetDist", mob.distanceTo(enemy),
+                    "enemy", owner == null ? null : owner.code(),
+                    "focus", e.target == null ? null : e.target.toString().substring(0, 6));
+        }
     }
 
     private static void observe(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, LivingEntity enemy, long now) {
@@ -99,8 +131,10 @@ final class Perception {
         var earlier = e.command;
         e.engage(enemy.getUUID(), now);
         TacticalTrace.target(level, e, previous, earlier, "sight");
-        if (m.sightAt < 0 || now - m.sightAt > 20) TacticalTrace.log(level, e, m, "SIGHT",
-                "kind", e.targetKind, "targetDist", mob.distanceTo(enemy), "weaponClass", weapon(enemy.getMainHandItem()));
+        if (m.sightAt < 0 || now < m.sightAt || now - m.sightAt > 20) {
+            TacticalTrace.log(level, e, m, "SIGHT", "kind", e.targetKind, "targetDist", mob.distanceTo(enemy),
+                    "weaponClass", weapon(enemy.getMainHandItem()), "pos", mob.position());
+        }
         e.lastSeen = enemy.position();
         e.seenAt = now;
         e.clue = null;
@@ -116,7 +150,8 @@ final class Perception {
         WeaponObservation report = new WeaponObservation(enemy.getUUID(), weapon(enemy.getMainHandItem()), now, m.visibility);
         m.local.observe(report);
         Pillager captain = SquadManager.loaded(level, e, e.captain);
-        if (captain != null && captain.distanceToSqr(mob) < 40 * 40) e.reports.observe(report);
+        if (captain != null && captain.isAlive()
+                && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(mob))) e.reports.observe(report);
     }
 
     static boolean hit(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, LivingEntity attacker,

@@ -5,6 +5,7 @@ import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.WithdrawalPolicy;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.cover.CoverTactics;
 import com.example.tacztactical.core.cover.CoverTactics.*;
 import com.example.tacztactical.core.cover.PeekCycle;
@@ -68,10 +69,17 @@ final class PeekController {
 
     void trace(ServerLevel level, Encounter e, Encounter.Member m, String event, Object reason) {
         if (!TacticalTrace.enabled()) return;
+        Pillager p = SquadManager.loaded(level, e, m.id);
+        Pillager captain = SquadManager.loaded(level, e, e.captain);
+        double commandDistance = p == null || captain == null ? -1 : Math.sqrt(captain.distanceToSqr(p));
+        boolean commandLinked = p != null && captain != null && captain.isAlive()
+                && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
         TacticalTrace.log(level, e, m, event, "cover", assignment.cover().id(), "order", issued,
                 "purpose", assignment.member().purpose(), "status", status, "hide", CoverField.center(hide),
                 "peek", peek == null ? null : CoverField.center(peek.feet()), "stance", peek == null ? null : peek.stance(),
                 "side", peek == null ? null : peek.side(), "reason", reason, "threats", e.cover.threats.size(),
+                "pos", p == null ? null : p.position(), "aiming", m.aiming, "sprinting", p != null && p.isSprinting(),
+                "commandLinked", commandLinked, "commandDistance", commandDistance,
                 "shot", m.shots, "burst", state == null ? 0 : state.shots(),
                 "maxShots", state == null ? 0 : state.budget().maxShots());
     }
@@ -237,7 +245,11 @@ final class PeekController {
                 push, environment, directive);
         if (desired == null) return true;
         if (member.purpose() == Purpose.STATION) {
-            return desired != Purpose.STATION || CoverCoordinator.sweeping(e, member.role(), directive);
+            if (desired == null) return true;
+            if (CoverCoordinator.sweeping(e, member.role(), directive)) return true;
+            // Once the muzzle is leaving cover, finish this short exposure before acting on a new
+            // movement role. Withdrawals/critical health and lost targets are still handled above.
+            return state == null && desired != Purpose.STATION;
         }
         // A completed advance is already a safe firing position. Never abort its sortie to stand still.
         return state == null && desired != member.purpose();
@@ -415,7 +427,7 @@ final class PeekController {
             boolean busy = gun == null || m.needsDraw || gun.reloading() || gun.bolting() || gun.needsBolt()
                     || gun.drawCooldownMs() > 0 || gun.loadedRounds() == 0;
             boolean posed = gun != null && gun.aiming() && gun.prone() == prone && m.aiming && m.prone == prone;
-            if (!hidden && (busy || !posed)) signal = Signal.BURST_END;
+            if (!hidden && busy) signal = Signal.BURST_END;
             if (hidden && prone && !busy && !posed && now - state.sinceTick() >= 10) {
                 m.noProne = true;
                 cease(m, p); // Try a standing window at this hide on the next tick.
@@ -441,7 +453,7 @@ final class PeekController {
             if (atPeek && state.phase() == Phase.EXPOSED && ready) clear = FireControl.clearShot(level, e, m, p, now);
         }
         var input = new PeekCycle.Input(atHide, atPeek, ready, known, clear, releaseOnReturn, false, status);
-        var step = PeekCycle.event(state, now, input, signal);
+        var step = PeekCycle.tick(state, now, input, PeekCycle.RUNTIME_OUT_TICKS, PeekCycle.RUNTIME_STALL_TICKS);
         consume(level, e, m, step);
         if (step.action() == Action.FIRE) {
             boolean walking = !p.getNavigation().isDone() || p.getDeltaMovement().horizontalDistanceSqr() >= .003;
@@ -453,7 +465,12 @@ final class PeekController {
             consume(level, e, m, step);
         }
         switch (step.action()) {
-            case MOVE_OUT -> move(level, e, m, p, peek.feet(), MovementState.WALK);
+            case MOVE_OUT -> {
+                // Keep the already-settled aim clock, but never crawl out prone: machine gunners
+                // stand at the knee and keep the gun ready for the short physical step.
+                GunnerBrain.stance(m, p, true, false);
+                move(level, e, m, p, peek.feet(), MovementState.WALK);
+            }
             case MOVE_BACK -> {
                 if (step.events().contains(Event.PEEK_RETREAT) && retryExhausted(state.shots(), step.reason(), lostWindow)) {
                     releaseOnReturn = true;

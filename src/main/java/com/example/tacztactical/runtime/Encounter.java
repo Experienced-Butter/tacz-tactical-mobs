@@ -2,6 +2,7 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.CommandState;
+import com.example.tacztactical.core.ContactReactionPolicy;
 import com.example.tacztactical.core.HitTracker;
 import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.Role;
@@ -46,6 +47,7 @@ final class Encounter {
     transient BattleEnvironment environment = BattleEnvironment.of(EnvironmentKind.OPEN);
     transient Directive directive;
     transient long engagedSince = -1, lastHitAt = -1, lastVisualAt = -1;
+    transient long contactReactionUntil = -1;
     transient int progressHits;
     transient int enemyInitialSize = 1;
     transient double inflictedDamage;
@@ -93,6 +95,7 @@ final class Encounter {
     boolean paused() { return playerMode() && pausedAt >= 0; }
     boolean waiting() { return playerMode() && state == CombatState.WAITING; }
     boolean withdrawing() { return state == CombatState.WITHDRAWING; }
+    boolean reactingToFirstContact(long now) { return ContactReactionPolicy.active(now, contactReactionUntil); }
     // The estimate follows the opposing squad, not the current target within its roster.
     void beginForceEstimate(UUID opponent, int size) {
         if (opponent != null && opponent.equals(forceOpponent)) return;
@@ -163,9 +166,11 @@ final class Encounter {
 
     void engage(UUID opponent, long now) {
         if (opponent == null || paused() || waiting() || state == CombatState.ENDED) return;
+        boolean firstContact = target == null;
         if (playerMode()) beginForceEstimate(opponent, 1);
         if (engagedSince < 0) trackProgress(now);
         if (!opponent.equals(target)) {
+            if (firstContact) contactReactionUntil = ContactReactionPolicy.retreatUntil(now);
             target = opponent;
             lastSeen = clue = null;
             seenAt = lastVisualAt = -1;
@@ -193,6 +198,7 @@ final class Encounter {
         }
         state = CombatState.PATROL;
         engagedSince = lastHitAt = lastVisualAt = -1;
+        contactReactionUntil = -1;
         progressHits = confirmedHits;
         orderIndex = 0;
         reports = null;
@@ -315,11 +321,13 @@ final class Encounter {
         transient long coverAfter, unavailableAt, avoidUntil;
         transient String avoidCover;
         transient boolean noProne;
+        transient Vec3 reactionGoal;
         // Tactical sprint gait: windup resets on entry and sharp reroutes; never saved.
         transient boolean runGaitActive, runTurning;
         transient long runTurnUntil;
         transient float runHeading;
         transient long directFireSince = -1;
+        transient long secondarySightAt = -1;
         // Derived from the actual main hand, never saved or inferred from the role.
         private transient WeaponHandling weaponHandling = UNKNOWN_HANDLING;
         transient String weapon;
@@ -357,8 +365,10 @@ final class Encounter {
             searchSince = -1;
             sight = null;
             sightAt = aimSince = -1;
+            secondarySightAt = -1;
             targetSpeed = 0;
             visibility = 1;
+            reactionGoal = null;
             burst = 0;
             nextMove = relocateUntil = 0;
         }

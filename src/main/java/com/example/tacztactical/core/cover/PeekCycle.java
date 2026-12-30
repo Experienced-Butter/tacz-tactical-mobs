@@ -9,6 +9,10 @@ import java.util.Objects;
 
 /** Pure per-member controller. Call once per server tick and report successful fire before navigation. */
 public final class PeekCycle {
+    /** Runtime movement has acceleration and path alignment, so it uses a longer bounded exit. */
+    public static final int RUNTIME_OUT_TICKS = 40;
+    /** Let the real weapon settle after standing up at the firing point before judging a stall. */
+    public static final int RUNTIME_STALL_TICKS = 24;
     public static final int PREPARE_TICKS = 8, OUT_TICKS = 20, STALL_TICKS = 5, RETURN_TICKS = 30;
     public static final Budget DEFAULT = new Budget(8, 3);
 
@@ -74,8 +78,28 @@ public final class PeekCycle {
         return event(state, now, input, Signal.TICK);
     }
 
+    public static Step tick(State state, long now, Input input, int exitTicks) {
+        return event(state, now, input, Signal.TICK, exitTicks, STALL_TICKS);
+    }
+
+    public static Step tick(State state, long now, Input input, int exitTicks, int stallTicks) {
+        return event(state, now, input, Signal.TICK, exitTicks, stallTicks);
+    }
+
     public static Step event(State s, long now, Input in, Signal signal) {
+        return event(s, now, in, signal, OUT_TICKS, STALL_TICKS);
+    }
+
+    /** Legacy bounded exit; keeps the original stall horizon for the pure state-machine callers. */
+    public static Step event(State s, long now, Input in, Signal signal, int exitTicks) {
+        return event(s, now, in, signal, exitTicks, STALL_TICKS);
+    }
+
+    /** Same exposure/trigger budgets, with explicit physical exit and weapon-settling allowances. */
+    public static Step event(State s, long now, Input in, Signal signal, int exitTicks, int stallTicks) {
         Objects.requireNonNull(signal);
+        if (exitTicks < 1 || exitTicks > 80) throw new IllegalArgumentException("Expected a bounded exit window of 1..80 ticks");
+        if (stallTicks < 1 || stallTicks > 40) throw new IllegalArgumentException("Expected a bounded stall window of 1..40 ticks");
         if (now < s.sinceTick() || now < s.lastShotTick() || now < s.permitTick()) {
             throw new IllegalArgumentException("Time moved backwards");
         }
@@ -109,8 +133,8 @@ public final class PeekCycle {
             }
             return step(new State(Phase.PEEK_OUT, now, now, s.budget()), Action.MOVE_OUT, Reason.STARTED, Event.PEEK_START);
         }
-        if (now - s.startTick() >= OUT_TICKS + s.budget().exposedTicks()
-                || age >= (s.phase() == Phase.PEEK_OUT ? OUT_TICKS : s.budget().exposedTicks())) {
+        if (now - s.startTick() >= exitTicks + s.budget().exposedTicks()
+                || age >= (s.phase() == Phase.PEEK_OUT ? exitTicks : s.budget().exposedTicks())) {
             return retreat(s, now, Reason.TIMEOUT, Action.MOVE_BACK);
         }
         if (s.phase() == Phase.PEEK_OUT) {
@@ -121,7 +145,7 @@ public final class PeekCycle {
             return step(s, Action.MOVE_OUT, Reason.MOVING);
         }
         if (!in.atPeek()) return retreat(s, now, Reason.LEFT_PEEK, Action.MOVE_BACK);
-        if (now - Math.max(s.sinceTick(), s.lastShotTick()) >= STALL_TICKS) {
+        if (now - Math.max(s.sinceTick(), s.lastShotTick()) >= stallTicks) {
             return retreat(s, now, Reason.STALLED, Action.MOVE_BACK);
         }
         boolean fire = age > 0 && in.ready() && in.clearShot() && s.lastShotTick() != now

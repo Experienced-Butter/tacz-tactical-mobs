@@ -101,6 +101,7 @@ final class SquadTactics {
     static boolean rotate(Encounter e, long now, Snapshot snapshot) {
         if (e.withdrawing() || now < e.holdUntil || now < e.nextOrder) return false;
         var directive = StrategicAdvisor.advise(e.environment, e.profile, snapshot);
+        directive = StrategicAdvisor.ensureSupportManeuver(directive, e.environment, snapshot);
         if (!directive.coordinated()) {
             if (directive.tempo() == StrategicAdvisor.Tempo.INDEPENDENT) {
                 e.clearCommand();
