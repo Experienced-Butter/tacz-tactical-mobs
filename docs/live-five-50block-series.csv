@@ -1,0 +1,6 @@
+round,red_doctrine,blue_doctrine,environment,opening_range,separation,fight_tick,contact_elapsed_ticks,first_sighted_side,first_fire_after_fight_ticks,first_fire_after_contact_ticks,first_fire_side_role,winner,result_ticks,red_alive,blue_alive,red_health,blue_health,red_shots,blue_shots,red_hits,blue_hits,fire_events,priority_red,priority_blue,deaths_red,deaths_blue,aftermath_to_stop_ticks,wall_seconds
+01,fire_support,assault,BROKEN,target_48_54,48.55,705061,122,red,132,10,red_ASSAULTER,RED_WIN,357,4,0,96.00,0.00,29,18,22,11,47,15,18,3,7,60,24.3
+02,line_infantry,overwatch,BROKEN,target_48_54,48.55,705565,120,red,133,13,red_ASSAULTER,RED_WIN,418,5,0,102.50,0.00,47,14,22,8,61,27,13,2,7,60,26.9
+03,overwatch,line_infantry,BROKEN,target_48_54,48.55,706120,119,blue,130,11,blue_RIFLEMAN,RED_WIN,681,2,0,27.49,0.00,42,41,25,22,83,36,14,5,7,60,40.3
+04,assault,line_infantry,BROKEN,target_48_54,48.55,706945,116,red,131,15,red_ASSAULTER,RED_WIN,369,5,0,75.00,0.00,61,26,28,14,87,24,13,2,7,60,24.9
+05,fire_support,fire_support,BROKEN,target_48_54,48.55,707466,129,red,142,13,red_RIFLEMAN,RED_WIN,336,4,0,61.51,0.00,46,39,24,17,85,33,10,3,7,60,22.9
