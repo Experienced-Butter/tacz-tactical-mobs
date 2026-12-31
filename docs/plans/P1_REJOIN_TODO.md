@@ -1,0 +1,30 @@
+# P1后续：换弹完成后的有界归队复进
+
+基线 `main 8fcb124`。P1硬化（`32dbd4c`）已证明旧成功样本没有再开火的主因是射程：BROKEN环境M4A1 42格，目标39.91，后撤约5.15格至约44.97/惯性后45.14；之后本人236份readiness均有效持枪但双线OUTOFRANGE。不是授权锁死，也不能强发FIRE。
+
+## 已失败代理记录
+
+- 旧 `astra-open-reload-hardening`：交付P1硬化代码/报告后 `INVALID_REQUEST`，本地16响应步骤，未达17硬底线，已失效不续派。
+- 新 `astra-open-reload-rejoin`：调研阶段触250K上限，`INVALID_REQUEST`，本地19响应步骤，未写任何源码/测试，已失效不重试。
+
+当前没有可用Astra；按协议先搁置，主代理接管。
+
+## 下一实现契约（建议）
+
+新增 `OpenReloadReturnPolicy` 纯策略并接线，仅在arena且`OpenReloadMode`实验开关开启、且允许移动的WALK模式下启用：
+
+1. 起点仅来自同一指挥对象下真实`OPEN_RELOAD_END COMPLETED` + `OPEN_RELOAD_OBSERVED sameStack=true,gained=true`的成员；必须有原始请求记录（成员、起始XZ、威胁XZ、起始距离、武器有效射程/余量、完成tick）。
+2. 目标：沿来路/已验证安全可走平地朝原起点附近归队，最多回到初始接敌距离以内；不得越过原起点、不得突入近威胁、不得越出队伍通信/arena边界。返程总时长、总距离有硬上限。
+3. 开始前和每tick要求：指挥仍有效（SquadCommand active、队长活着）、焦点/计划合法、返程者健康、未受压/未打断、同枪已增弹且非reloading；有至少一名其他正式武装队友真实压制/直射coverers与原最低火力，有真实TEAM_SHOT回执。
+4. 返程者不计正式火力、不得射击、不得伪造掩体；移动意图保持已实测的WALK级别，未经验证不开放RUN/sprint。返程使用真实直线/占地/边界/爆炸物/通信检查，不能用原路自动绕路穿过未检查区域。
+5. 结束：到达目标或已回到自身有效射程内且正常planner重新接管，立即停返程；不自动授予AIMED/SUPPRESS，不延长计划。受伤、压力、失去覆盖、命令解散、焦点变化、换枪、超时、距离上限、路线不安全立即撤销。
+6. 控制优先级：紧急规避/CQB/硬掩体换弹/恢复机动仍高于返程；若正常正式计划能安全让该成员回归/开火，应由正常planner处理，不并发返程。
+7. 诊断：`OPEN_RELOAD_RETURN_REQUEST/GRANT/TICK/END`，含command/request/member/start/goal/current/range/weaponRange/deadline/coverers/shotTicks/reason；只读，不把移动或授权当FIRE。
+8. 测试：纯策略覆盖未COMPLETED/未真实增弹/换枪/不健康/受压拒绝；目标不越过起点/近威胁/边界/时限/距离；失去覆盖/受伤/命令撤权即停；到达/进入射程结束；不自动授权火力；默认关闭时零行为变化。运行时新增测试需保持旧107套件682项全绿。
+
+## 实机验收目标
+
+- 重跑相同`line_infantry`人工岛WALK实验，优先保留初始目标30–34格（或至少后撤后仍在自身射程内）的场景，观察低弹者完成装填后是否在真实掩护下回到有效射程/队形。
+- 最终正向证据必须包含同一成员的真实`OPEN_RELOAD_OBSERVED gained=true`之后，经正常规划产生合法`TEAM_ASSIGN`与`FIRE SUCCESS`/对应`TEAM_SHOT`和真实DAMAGE；若条件仍不成立则如实失败。
+- 真实验证至少一种撤销：覆盖丢失、受伤/压力、计划/指挥撤销；其余由回归覆盖并注明。
+- 默认继续关闭，不推远端/不合并其他环境；主代理独立test build和日志验收。
