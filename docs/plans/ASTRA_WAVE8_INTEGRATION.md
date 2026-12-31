@@ -47,3 +47,11 @@
 - 第2局红`69bb9e`蓝`8362c7`，约11036tick：红2蓝5、红39.75/168蓝100.75/168、红95发11中蓝111发22中；FIRE206/TEAM_SHOT131/DAMAGE60/DEATH7。日志[live-successor-v2-no-request-11036.log](../astra/live-successor-v2-no-request-11036.log)。`OPEN_RELOAD_REQUEST=0`；旧硬掩体换弹请求`NO_HARD_COVER=529`，没有进入开放换弹。`TEAM_COMMAND_GAP=762`：红有弹215/UNFIT1；蓝有弹439/空匣106/UNFIT1。`TEAM_RECOVERY_SCAN=1`红`NO_ADJACENT`。P3 `OFFER_REJECTED=2`全`LANE_ALLY|NOT_SINGLE_STEP`，无接受/实弹。P4 `PROXIMITY_SCAN=224`：OPEN8/NO_CAPTAIN216，CQB全0。
 
 截至本轮修订版累计两局正常回归均无合格GRANT；连同前版四局，共六局显式successor启用均没有得到可执行续行的真实窗口。不能据此评价可达性修复在实机上的恢复率，也不能将任何授权/移动/计划重发当作复出实弹；需继续等待健康低弹、独立压制或直射覆盖、计划租期与返程同时满足的真实局。
+
+## 6. 第22轮修订版追加一局：仍无GRANT
+
+原始日志：[live-successor-v2-no-grant-11063.log](../astra/live-successor-v2-no-grant-11063.log)。同一dbe7467构建/JAR788104/4AC01DED…，红`d9a98e`蓝`f0b70c`，约546s到开战约11063tick手动停，无自然终局：红6蓝3、红105.21/168蓝43.50/168、红103发21中蓝48发10中；FIRE151/TEAM_SHOT139/DAMAGE59/DEATH5。
+
+- `OPEN_RELOAD_REQUEST=22, GRANT=0`：蓝CAPTAIN `f0b70c UNSAFE_ROUTE cover=UNAVAILABLE safe=false`4次、红CAPTAIN `d9a98e NO_COVERAGE cover=UNAVAILABLE safe=true`10次、红RIFLEMAN `d9a98e UNSAFE_ROUTE cover=UNAVAILABLE safe=false`8次。`RETURN_*`及`OPEN_RELOAD_RETURN_SUCCESSOR=0`。
+- `TEAM_COMMAND_GAP=321`全蓝`f0b70c`有弹215/UNFIT106。`TEAM_RECOVERY_SCAN=104`：蓝`f0b70c NO_ADJACENT=2`、红`d9a98e NO_ADJACENT=102`。P3本局无offer接受/拒绝事件；P4 `PROXIMITY_SCAN=225`全远距（OPEN117/NO_CAPTAIN108），CQB全0。
+- 修订版累计三局正常回归仍无合格GRANT；连同前版四局共七局显式successor启用均无可执行续行窗口。无新增Astra代码，JAR不变；未推送/未部署、无Java进程，目标active，继续不把未触发写成续行成功或失败。
