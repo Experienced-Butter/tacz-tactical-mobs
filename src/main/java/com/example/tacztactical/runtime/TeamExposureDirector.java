@@ -251,7 +251,14 @@ final class TeamExposureDirector {
     }
 
     private boolean windowOpen(ServerLevel level, Encounter e, CoverField field, Pillager p, Encounter.Member m, long now) {
-        return windowOpen(level, e, field, p, m, now, null);
+        var failed = TacticalTrace.enabled() ? new LinkedHashSet<String>() : null;
+        boolean open = windowOpen(level, e, field, p, m, now, failed);
+        if (!open && failed != null) TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_RECHECK_REJECTED",
+                "plan", issued, "sector", focus, "phase", phase, "side", window.side(),
+                "hide", cover.hide(), "exit", window.feet(), "pos", p.position(), "shots", burst.shots,
+                "grantedAge", now - granted, "entryAge", now - entry.tick(),
+                "reason", failed.isEmpty() ? "WINDOW_RECHECK" : String.join("|", failed));
+        return open;
     }
 
     private static boolean blocked(Set<String> failed, String reason) {
@@ -337,16 +344,19 @@ final class TeamExposureDirector {
             trace(level, e, "start", "ready", now);
         }
         if (!posed || m.aimSince < 0) return "stance_lost";
-        boolean at = PeekController.atFiringPoint(field, p.position(), window, m.role, e.cover.threats, e.environment);
+        var firingPoint = PeekController.firingPointCheck(field, p.position(), window, m.role, e.cover.threats, e.environment);
+        boolean at = firingPoint == PeekController.FiringPoint.PASS;
         if (phase == Phase.PEEK_OUT) {
             if (now - granted >= 14 || !ready) return "exit_timeout_or_unready";
             if (!at) {
-                if (!PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) {
+                var protection = PeekController.protectionCheck(field, p.position(), STANDING, e.cover.threats);
+                if (protection != PeekController.Protection.COVERED) {
                     if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_EARLY",
                             "plan", issued, "sector", focus, "phase", phase, "pos", p.position(),
                             "block", p.blockPosition(), "hide", cover.hide(), "exit", window.feet(),
                             "exitCenter", CoverField.center(window.feet()), "grantedAge", now - granted,
-                            "windowSide", window.side(), "shots", burst.shots);
+                            "windowSide", window.side(), "shots", burst.shots,
+                            "firingPoint", firingPoint, "protection", protection, "entryAge", now - entry.tick());
                     return "early_exposure";
                 }
                 var aim = entry.point();
@@ -384,6 +394,7 @@ final class TeamExposureDirector {
         boolean fired = burst.record(intent, result, now);
         TacticalTrace.log(level, e, m, "TEAM_EXPOSURE", "plan", issued, "sector", focus, "stage", "attempt",
                 "intent", intent, "result", result, "shots", burst.shots, "visible", visible,
+                "burstRecorded", fired, "side", window.side(), "grantedAge", now - granted,
                 "source", intent == Intent.SUPPRESSIVE_ENTRY ? origin.source() : Source.SELF_BODY,
                 "sampleAge", now - point.tick(), "exposedTicks", now - exposed);
         if (!fired) return "trigger_" + result;

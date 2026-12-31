@@ -123,32 +123,54 @@ final class PeekController {
 
     /** A grid-centre ray is not a witness for the actor's actual position, even within the arrival radius. */
     static boolean protectedAt(Field field, Vec3 pos, Stance stance, List<Point> enemies) {
-        if (enemies.isEmpty()) return false;
+        return protectionCheck(field, pos, stance, enemies) == Protection.COVERED;
+    }
+
+    enum Protection { COVERED, NO_THREAT, HEAD_CLEAR, HEAD_UNKNOWN, TORSO_CLEAR, TORSO_UNKNOWN }
+
+    /** Report the first failed ray, without tracing any rays that the boolean gate would skip. */
+    static Protection protectionCheck(Field field, Vec3 pos, Stance stance, List<Point> enemies) {
+        if (enemies.isEmpty()) return Protection.NO_THREAT;
         var eye = new Point(pos.x, pos.y + stance.eyeHeight, pos.z);
         var torso = new Point(pos.x, pos.y + stance.torsoHeight, pos.z);
         for (var enemy : enemies) {
-            if (CoverTactics.ray(field, eye, enemy) != Sight.BLOCKED
-                    || CoverTactics.ray(field, torso, enemy) != Sight.BLOCKED) return false;
+            var head = CoverTactics.ray(field, eye, enemy);
+            if (head != Sight.BLOCKED) return head == Sight.CLEAR ? Protection.HEAD_CLEAR : Protection.HEAD_UNKNOWN;
+            var body = CoverTactics.ray(field, torso, enemy);
+            if (body != Sight.BLOCKED) return body == Sight.CLEAR ? Protection.TORSO_CLEAR : Protection.TORSO_UNKNOWN;
         }
-        return true;
+        return Protection.COVERED;
     }
 
+    enum FiringPoint { PASS, NOT_ARRIVED, NO_THREAT, OUT_OF_RANGE, UNKNOWN_RAY, PRIMARY_BLOCKED, EXCESS_EXPOSURE }
+
     static boolean atFiringPoint(Field field, Vec3 pos, Peek peek, Role role, List<Point> enemies) {
-        return atFiringPoint(field, pos, peek, role, enemies, BattleEnvironment.of(EnvironmentKind.OPEN));
+        return firingPointCheck(field, pos, peek, role, enemies) == FiringPoint.PASS;
+    }
+
+    static FiringPoint firingPointCheck(Field field, Vec3 pos, Peek peek, Role role, List<Point> enemies) {
+        return firingPointCheck(field, pos, peek, role, enemies, BattleEnvironment.of(EnvironmentKind.OPEN));
     }
 
     static boolean atFiringPoint(Field field, Vec3 pos, Peek peek, Role role, List<Point> enemies, BattleEnvironment env) {
-        if (!arrived(pos, peek.feet()) || enemies.isEmpty() || !CoverCoordinator.inRange(role, pos, enemies.getFirst(), env)) return false;
+        return firingPointCheck(field, pos, peek, role, enemies, env) == FiringPoint.PASS;
+    }
+
+    static FiringPoint firingPointCheck(Field field, Vec3 pos, Peek peek, Role role, List<Point> enemies, BattleEnvironment env) {
+        if (!arrived(pos, peek.feet())) return FiringPoint.NOT_ARRIVED;
+        if (enemies.isEmpty()) return FiringPoint.NO_THREAT;
+        if (!CoverCoordinator.inRange(role, pos, enemies.getFirst(), env)) return FiringPoint.OUT_OF_RANGE;
         var eye = new Point(pos.x, pos.y + peek.stance().eyeHeight, pos.z);
         var torso = new Point(pos.x, pos.y + peek.stance().torsoHeight, pos.z);
         int exposure = 0;
         for (int i = 0; i < enemies.size(); i++) {
             Sight head = CoverTactics.ray(field, eye, enemies.get(i));
             Sight body = CoverTactics.ray(field, torso, enemies.get(i));
-            if (head == Sight.UNKNOWN || body == Sight.UNKNOWN || i == 0 && head != Sight.CLEAR) return false;
+            if (head == Sight.UNKNOWN || body == Sight.UNKNOWN) return FiringPoint.UNKNOWN_RAY;
+            if (i == 0 && head != Sight.CLEAR) return FiringPoint.PRIMARY_BLOCKED;
             if (head == Sight.CLEAR || body == Sight.CLEAR) exposure++;
         }
-        return exposure <= peek.exposure();
+        return exposure <= peek.exposure() ? FiringPoint.PASS : FiringPoint.EXCESS_EXPOSURE;
     }
 
     static boolean settled(boolean navigationDone, Vec3 velocity) {
