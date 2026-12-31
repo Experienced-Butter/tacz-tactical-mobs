@@ -21,3 +21,9 @@
 3. 历史焦点超过4个后，最旧状态被淘汰，新焦点从头开始，而近期焦点保留自己的游标。
 
 原有 `RecoveryProbeBudgetTest` 8项断言未修改。主代理执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`，exit 0，99套件609项，0失败/错误/跳过。JAR 690059字节，SHA-256 `CEAB49007E4587AD38D534310FD50A41BC631E2FE7004C3CD82E0493BD5BBCB6`。这些测试只证明调度覆盖与上限，不证明实机可找到安全路线或会开火。
+
+## 主线实机采集（P0S）
+
+用户要求不创建Astra期间，主代理在P0S构建上启动全新真实专服，首次arena start即正常通过就绪门：`DEPLOYED`时红missing=0、蓝missing=7，到`OPEN`双方均missing=0后才`FIGHT`。运行约201秒到开战后4026 tick仍ONGOING，人工停止并归档 [live-p0s-budget-4026.log](astra/live-p0s-budget-4026.log)。最终快照红6、蓝4；红138/168、蓝87/168；红61发12命中、蓝51发4命中；换弹均0，无自然结算。
+
+原始日志统计：FIRE=112（同人同tick配对TEAM_SHOT=110；主代理未进一步对账差额），DAMAGE=30、DEATH=4；红杀3蓝杀1（按DEATH队别，序列为蓝RIFLEMAN +563、蓝SHOTGUNNER +688、蓝ASSAULTER +760、红CAPTAIN +847）。正式计划35/结束35；准备GRANT6/END6；HOLD复核446；恢复GRANT11/ARRIVED9/END11/DENY200；出现step2、step3接力；`TEAM_RECOVERY_LANDING_TRANSFER=0`，本局没有触发P0R回执迁移或P0S动态焦点游标分支，因此只证明该构建能正常冷启动并产生较强双方交火，不证明P0S新调度分支的实机效果。FIRE含精瞄与区域压制，不能从发弹数推断压制效果；日志无ARENA_RESULT，目标未完成。
