@@ -15,6 +15,7 @@ import java.util.*;
 public final class RecoveryManeuverPolicy {
     public static final int MAX_ETA = 48, SEEK_ETA = 32, BACKOFF = 15;
     public static final int SCREENED_ADVANCE_ETA = 64, MAX_STEPS = 4;
+    public static final int EXTENDED_ETA = 80, EXTRA_PATHS_PER_MOVER = 2;
     public enum Origin { SAFE, SCREENED, EXPOSED }
     /** Selection priority, never a fire or support order. */
     public enum Purpose { FORWARD, RELAY, REPOSITION, SEEK_COVER }
@@ -49,7 +50,15 @@ public final class RecoveryManeuverPolicy {
         }
     }
     private final Map<Key, Chain> history = new HashMap<>();
+    // A yield is permission to compete in a fresh search, never a landing or a saved route.
+    private final Set<Key> yielded = new HashSet<>();
     public Chain chain(UUID focus, UUID member) { return history.getOrDefault(new Key(focus, member), Chain.EMPTY); }
+    public boolean retryPending(UUID focus, UUID member) { return yielded.contains(new Key(focus, member)); }
+    public boolean permitsStart(UUID focus, UUID member, Origin origin, Foot feet) {
+        var chain = chain(focus, member);
+        return chain.permits(origin, feet) || feet != null && (origin == Origin.SAFE || origin == Origin.SCREENED)
+                && chain.issued() < MAX_STEPS && retryPending(focus, member);
+    }
     private Lease active;
     private long nextSearch;
 
@@ -58,7 +67,19 @@ public final class RecoveryManeuverPolicy {
     public void defer(long now) { nextSearch = Math.max(nextSearch, now + BACKOFF); }
     public void finish(long now) { active = null; defer(now); }
 
-    /** Only the director's measured, protected arrival can reopen this member/focus. */
+    /** Unknown, hazardous, exposed, late and stalled exits fail closed. A yield never refunds a step. */
+    public boolean interrupt(long now, String reason, int exposedTicks) {
+        boolean allow = active != null && now > active.start() && now < active.until()
+                && active.origin() != Origin.EXPOSED && exposedTicks == 0
+                && chain(active.focus(), active.mover()).issued() < MAX_STEPS
+                && ("stationary_lane_restored".equals(reason) || "reservation_lost".equals(reason)
+                    || "command_preempted".equals(reason));
+        if (allow) yielded.add(new Key(active.focus(), active.mover()));
+        finish(now);
+        return allow;
+    }
+
+    /** Only the director's measured, protected arrival can produce a landing receipt. */
     public void finish(long now, Foot actual, boolean protectedHere) {
         if (active != null && now > active.start() && active.check(now, true,
                 active.destination().feet().equals(actual), protectedHere) == Outcome.RESAMPLE) {
@@ -107,7 +128,7 @@ public final class RecoveryManeuverPolicy {
 
     public boolean eligibleStep(Gate gate, Member m, Origin origin, Foot feet, boolean busy, long now) {
         return origin != null && (origin == Origin.SAFE) == m.hardCover() && fitToMove(gate, m, busy, now)
-                && chain(gate.focus(), UUID.fromString(m.id())).permits(origin, feet);
+                && permitsStart(gate.focus(), UUID.fromString(m.id()), origin, feet);
     }
 
     public static boolean destination(Member m, Origin origin, Destination dest, double exposed) {
@@ -159,12 +180,25 @@ public final class RecoveryManeuverPolicy {
 
     // A relay may cross ideal by at most two blocks, not charge indefinitely once inside it.
     public static Purpose stepPurpose(Origin origin, EngagementBand band, double here, double remaining, int issued) {
-        if (issued < 0 || issued >= MAX_STEPS || issued > 0 && origin != Origin.SAFE) return null;
+        if (issued > 0 && origin != Origin.SAFE) return null;
+        return routePurpose(origin, band, here, remaining, issued);
+    }
+
+    // Only permitsStart can admit a subsequent SCREENED start (a preemption, not an arrival).
+    public static Purpose routePurpose(Origin origin, EngagementBand band, double here, double remaining, int issued) {
+        if (issued < 0 || issued >= MAX_STEPS || issued > 0 && origin == Origin.EXPOSED) return null;
         var ordinary = purpose(origin, band, here, remaining);
         if ((origin == Origin.SAFE || origin == Origin.SCREENED) && Double.isFinite(here) && Double.isFinite(remaining)
                 && remaining + .5 < here && remaining >= band.ideal() - 2 && remaining > FocusPolicy.IMMEDIATE_THREAT_RANGE_BLOCKS)
             return issued == 0 && ordinary == Purpose.FORWARD ? Purpose.FORWARD : Purpose.RELAY;
         return issued < 2 ? ordinary : null;
+    }
+
+    /** Fire ceiling is the actual role/environment limit, not the gun's ideal positioning band. */
+    public static boolean useful(Purpose purpose, double here, double remaining, int fireRange) {
+        if (purpose == null || fireRange <= 0 || !Double.isFinite(here) || !Double.isFinite(remaining)) return false;
+        if (purpose == Purpose.SEEK_COVER || here <= fireRange) return true;
+        return remaining <= fireRange || purpose != Purpose.REPOSITION && here - remaining >= 1.5;
     }
 
     public static int stepMaxEta(Origin origin, Purpose purpose) {
@@ -174,6 +208,24 @@ public final class RecoveryManeuverPolicy {
 
     public static int exposureLimit(Lease lease) {
         return lease.destination().etaTicks() > MAX_ETA ? 0 : exposureTicks(lease.origin());
+    }
+
+    /** Extra path budget is reserved for substantial, fully protected advances only. */
+    public static int routeMaxEta(Origin origin, Purpose purpose, double gain) {
+        return (origin == Origin.SAFE || origin == Origin.SCREENED)
+                && (purpose == Purpose.FORWARD || purpose == Purpose.RELAY) && Double.isFinite(gain) && gain >= 2
+                ? EXTENDED_ETA : stepMaxEta(origin, purpose);
+    }
+
+    public static boolean routeCost(Origin origin, Purpose purpose, Destination dest, double exposed, double here) {
+        if (dest == null || dest.etaTicks() <= SCREENED_ADVANCE_ETA) return stepCost(origin, purpose, dest, exposed);
+        return dest.hardCover() && exposed == 0 && dest.remainingDistance() > FocusPolicy.IMMEDIATE_THREAT_RANGE_BLOCKS
+                && dest.etaTicks() <= routeMaxEta(origin, purpose, here - dest.remainingDistance());
+    }
+
+    public static int repathCeiling(Lease lease) {
+        int eta = lease.destination().etaTicks();
+        return eta > SCREENED_ADVANCE_ETA ? EXTENDED_ETA : eta > MAX_ETA ? SCREENED_ADVANCE_ETA : maxEta(lease.origin());
     }
 
     /** Recheck on every path change. A long lease stays zero-exposure even on the last short segment. */
@@ -192,8 +244,19 @@ public final class RecoveryManeuverPolicy {
         return stepCost(origin, purpose, dest, exposed) && issue(gate, m, origin, dest, now);
     }
 
+    public boolean grantRoute(Gate gate, Member m, Origin origin, Foot feet, boolean busy, Destination dest,
+                              double exposed, int fireRange, long now) {
+        if (!eligibleStep(gate, m, origin, feet, busy, now) || dest == null || dest.feet().equals(feet)) return false;
+        double here = m.contact().distance();
+        var purpose = routePurpose(origin, m.gun().band(), here, dest.remainingDistance(),
+                chain(gate.focus(), UUID.fromString(m.id())).issued());
+        return useful(purpose, here, dest.remainingDistance(), fireRange) && routeCost(origin, purpose, dest, exposed, here)
+                && issue(gate, m, origin, dest, now);
+    }
+
     private boolean issue(Gate gate, Member m, Origin origin, Destination dest, long now) {
         UUID id = UUID.fromString(m.id());
+        yielded.remove(new Key(gate.focus(), id));
         history.put(new Key(gate.focus(), id), new Chain(chain(gate.focus(), id).issued() + 1, null));
         active = new Lease(gate.captain(), gate.focus(), gate.linked(), id, dest, origin, now, now + dest.etaTicks());
         return true;
