@@ -10,6 +10,9 @@
 ## 授权与验收
 
 1. 仅已开始的返程在精确自然到期边界重验旧队列、当前伤情/枪/路径与旧掩护，合格也只能停步、清空旧计划和全部射击回执。检查 `OPEN_RELOAD_RETURN_SUCCESSOR` 的 command/request、oldPlan、newPlan（-1 表示无）、reason、travelled、deadline；`PLAN_EXPIRED` 当 tick 不得有 RETURN_TICK。
-2. 只观察下一 tick 正常规划结果，不改变任何岗位、强造压制或提高火力。必须原指挥/焦点/全员、合法 HOLD、无并发动作，返程者非火力 OVERWATCH，其他人独立满足 floor 且已有 SUPPRESS 岗。纯瞄准的新 HOLD 将拒绝，旧样本未证明会出现合格新压制；应统计 `no_successor`、`successor_ineligible`，不可把拒绝当成功。
-3. `WAIT_NEW_SUPPRESS` 最多静止 8 tick，严核新 plan 签发以来的同枪、仍可用、非本人的真实压制 SHOT/LAST_SHOT（≤8 tick）；只有 `RESUME_NEW_SUPPRESS` 后允许单 tick 步行。逐 tick 核查未被压制、未受伤、安全走廊、报告、射线及新枪况。检查丢掩护后立即 END、不再等待；检验中断/撤回/失联/变员/换枪/CQB 负例。
+2. 只观察下一 tick 正常规划结果，不改变岗位或提高火力。必须原指挥/焦点/全员、合法 HOLD、无并发动作，返程者仍为 OVERWATCH。仅其他队员对同目标的正式 AIMED_FIRE 或 SUPPRESS 岗位计入本次续行的 minimumFire，达标只允许等待。记录 `no_successor`、`successor_ineligible` 等拒绝原因。
+3. `WAIT_NEW_COVER` 最多静止 8 tick。核对 `RESUME_NEW_COVER` 的 newPlan、shooter、shotTick 与 `TEAM_SHOT`：必须同计划、非本人、固定射手、非出击、结果 SHOT/LAST_SHOT；岗位与意图必须为 AIMED_FIRE + AIMED_FIRE（`support=DIRECT_FIRE`，不计压制）或 SUPPRESS + SUPPRESSIVE_BURST（`support=SUPPRESSIVE_FIRE`）。延续射击、旁队、旧回执均不算。射手仍须同枪、健康、有余弹且未装填；LAST_SHOT 本身不能让空枪合格。原计划及到期检查仍只接受压制。
+   首次支撑必须在到期后第 1–8 tick 发出，第 8 tick 的射击最迟可在第 9 tick 更新时消费；没有回执就结束，不能再等待。恢复后逐 tick 复验回执年龄 ≤8 tick、枪况、伤情、报告、射线和路径；丢掩护立即 END。验证中断/撤回/失联/变员/换枪/CQB 负例。
 4. 全程同一 request，原始 60 tick 和累计 8 格不重置（含暂停漂移），不得二次接力。核查返程者不作为 cover、extra、aimed 或保底，不开火；到位或入射程后走正常重规划，另行核实首次合法复出射击，不保证发生。对照组关闭新开关复验原到期立即结束。
+
+主线提供的 118853 样本中队长独立直射、minimumFire=1，足以通过岗位检查，但不证明有及时回执。118852 到期对应的首发窗口是 118853–118860；118859 重签后的 118863 首枪既跨计划又超窗，不能倒推恢复。等待期间不会主动进行 HOLD review 重签。验证成功必须另取同一新计划窗口内真实射击、随后恢复且位置变化的样本。
