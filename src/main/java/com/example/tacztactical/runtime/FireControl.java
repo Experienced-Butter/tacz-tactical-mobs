@@ -295,7 +295,7 @@ final class FireControl {
                         TacticAdvisor.Advice advice, OrderType order, boolean walking, int maximum) {
         boolean peek = maximum != Integer.MAX_VALUE;
         if (peek && (walking || !e.cover.knows(e.target, now))) return Outcome.WAIT;
-        if (e.phase.openReloading(m.id) || !m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
+        if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return Outcome.WAIT;
         int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
         boolean suppress = !e.phase.aimed(m.id) && suppressing(e, m, order);
@@ -402,7 +402,7 @@ final class FireControl {
     static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                    long now, OrderType order, Vec3 aimPoint, boolean walking) {
         if (e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
-        if (e.phase.openReloading(m.id) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
+        if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
         m.nextShot = now + 2;
         if (!service(level, e, m, p, now, false)) return Outcome.END;

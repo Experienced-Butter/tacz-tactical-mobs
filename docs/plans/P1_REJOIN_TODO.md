@@ -34,3 +34,10 @@
 - 已新增纯Java `OpenReloadRejoinPolicy`：只对启用模式、有效SquadCommand与队长、健康且落地未受压、同枪已真实rearm、存在其他武装覆盖、平地安全路线通过；返回途中距原起点≤0.5格为ARRIVED，或进入自身射程（含0.5格余量）为IN_RANGE；60tick/8格为硬上限，任何输入缺失/非有限值fail-closed，不产出任何开火授权。
 - 新增7项纯测试覆盖disabled/command loss/未rearm/不健康或受压/无cover/坏路径/边界入程/回到起点/时限距离硬截断。主代理独立强制全量：exit0，108套件689项，0失败/错误/跳过；JAR749127字节，SHA-256 `53C9ECB54D2C61C0636B9AD33FC3D5C090D03594CCDE7186D272024E26CE33F6`。
 - **尚未接入运行时/未实机**：下一步需要把OBSERVED gained=true作为唯一起点，在TeamPhaseDirector中保存原始startXZ、威胁XZ、武器射程、request/command，逐tick用真实地面/走廊/覆盖者回执填Gate与Route，WALK级有界返程并让正常planner决定复出；当前没有任何代码声明复出成功。
+
+### 主线运行时第一版（尚未实机）
+
+- `observeOpenReloads`只有在真实同栈、已增弹且`WALK && arena && 指挥有效`时建立唯一`Rejoin`候选；记录原起点/威胁/枪对象/枪型/重装前弹量/武器射程/command/request。
+- `updateRejoin`逐tick按真实位置与累计位移评估；其他队员近8tick内必须有正式SUPPRESS的真实成功发射回执且仍可战有弹，才满足掩护；回程者自己开火被FireControl拦截，并在覆盖统计中排除。
+- `rejoinPath`只允许朝原起点缩短的直线/平地走廊，逐样本检查footprint、真实方块、爆炸物、占位、碰撞、队伍通信与即时威胁；超8格/60tick/失去覆盖/健康/受压/指挥/同枪即停。
+- 到达自身有效射程或原起点后结束返程并交回原planner，不授予射击。当前退出前只完成编译/旧回归，尚需补针对运行时接线的非MC测试并做实机验证，不能据编译通过声称复出成功。
