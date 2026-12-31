@@ -41,3 +41,12 @@
 - P2 `TEAM_RECOVERY_SCAN=80`全为红`1c8dc7 NO_ADJACENT`；`TEAM_COMMAND_GAP=588`。再次说明当前瓶颈包含真实地形无硬障碍邻接格，不能归因于96/32预算；自然终局未证。
 - P4 `PROXIMITY_SCAN=200`全`OUTSIDE_ENVELOPE`（OPEN102、NO_CAPTAIN98），CQB_*全0。真实CQB正向仍0。
 - 本轮仅主线验收，无新增Astra代码。最新代码提交a59fefa、文档/证据提交随后；未推送/未部署、无Java进程，目标active。
+
+## 4. 第15轮追加两局：自然授予未出现，但原因码与approach拒绝继续复现
+
+两局均使用最新main含`TeamPhaseValidity`与P3 approach修复的同一JAR（781106字节/SHA-5A48E2F5…），显式`openReload=true,walk=true`，人工岛line_infantry镜像真实部署后清内部墙；各运行约486s/9872tick以内后手动停，无自然终局。均为随机窗口未获合法GRANT，不构成返程或出弹失败样本。
+
+- 第1局红`e2390b`蓝`aec44b`，开战约9841tick：红4蓝5、红42.50/168蓝108/168、红49发11中蓝114发20中；FIRE163/TEAM_SHOT113/DAMAGE58/DEATH5。日志[live-wave7-no-grant-9841.log](../astra/live-wave7-no-grant-9841.log)。`OPEN_RELOAD_REQUEST=25, GRANT=0`：蓝MG `aec44b` `UNSAFE_ROUTE cover=UNAVAILABLE safe=false`22次、`BUSY cover=UNAVAILABLE safe=false`3次。`TEAM_COMMAND_GAP=870`：红`e2390b`有弹299/UNFIT96；蓝`aec44b`有弹380/空匣95。P3 `OFFER_REJECTED=8`：`LANE_ALLY|NOT_SINGLE_STEP`5、`FIRING_POINT|NOT_SINGLE_STEP`3；无ACCEPTED/OUTBOUND/TEAM_EXPOSURE射击。P2 `TEAM_RECOVERY_SCAN=0`（本局无抽样起点）；P4 CQB全0。
+- 第2局红`da7aec`蓝`a5f69b`，开战约9872tick：红4蓝3、红84.71/168蓝54/168、红62发20中蓝108发13中；FIRE170/TEAM_SHOT129/DAMAGE60/DEATH7。日志[live-wave7b-no-grant-9872.log](../astra/live-wave7b-no-grant-9872.log)。`OPEN_RELOAD_REQUEST=16, GRANT=0`：全为红CAPTAIN `da7aec` `NO_COVERAGE cover=UNAVAILABLE safe=true`。`TEAM_COMMAND_GAP=291`，`TEAM_RECOVERY_SCAN=93`：红`da7aec NO_ADJACENT=91, ENDPOINT_FILTERED=1`，蓝`a5f69b NO_ADJACENT=1`；继续说明采样中的真实掩体供给不足。P3 `OFFER_REJECTED=4`，**全为`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`**，无ACCEPTED，真实出弹仍0。P4 `PROXIMITY_SCAN=200`全`OUTSIDE_ENVELOPE`（OPEN104/NO_CAPTAIN96），`CQB_*`全0。
+- 第2局`TEAM_PHASE_END.reason`真实分布：`PLAN_EXPIRED=5, ROSTER_CHANGED=1, FOCUS_CHANGED=2, arrived=2, pinned_or_defensive=1, gun_or_health=3`。新增`FOCUS_CHANGED`首次真实出现，证明复合原因已可细分。加上前两次approach拒绝，累计7次真实候选被预检拒绝，仍无另一侧合法获准或实弹；这是安全负例，不是P3正向成果。
+- 最新main仍为a59fefa代码；这两个原始日志随后提交。无Java残留、未推送/未部署，目标active，等待下一轮真实健康且租期/焦点存续/候选合法窗口。
