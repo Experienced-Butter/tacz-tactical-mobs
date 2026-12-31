@@ -2209,7 +2209,7 @@ final class TeamPhaseDirector {
         boolean supported = covered(level, e, null, now, null, FloorUse.SORTIE);
         if (TacticalTrace.enabled()) TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_EXPOSURE_REVIEW",
                 "plan", plan.issuedAt(), "age", now - plan.issuedAt(), "minimumFire", plan.minimumFire(),
-                "supported", supported);
+                "supported", supported, "supportAudit", supported ? "SUPPORTED" : floorAudit(level, e, now));
         if (!supported) return;
         var field = new CoverField(level, map);
         var offerOrder = new ArrayList<>(team.keySet());
