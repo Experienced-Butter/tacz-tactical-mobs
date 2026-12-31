@@ -42,7 +42,7 @@ public final class RecoveryManeuverPolicy {
         }
     }
     private record Key(UUID focus, UUID member) {}
-    // A receipt belongs to the last issued leg only. No time, focus or origin change refunds a grant.
+    // Only a successful landing can be carried through a verified formal move. Never refund a grant.
     public record Chain(int issued, Foot landed) {
         private static final Chain EMPTY = new Chain(0, null);
         public boolean permits(Origin origin, Foot feet) {
@@ -59,6 +59,24 @@ public final class RecoveryManeuverPolicy {
         return chain.permits(origin, feet) || feet != null && (origin == Origin.SAFE || origin == Origin.SCREENED)
                 && chain.issued() < MAX_STEPS && retryPending(focus, member);
     }
+
+    /** A covered formal advance may have been ordered against a different focus. Carry only
+     * receipts at its exact departure cell; this is not a new landing for a failed recovery.
+     * The caller verifies the live plan, movement, reservation and physical protection. */
+    public int transferLanding(UUID mover, Foot departure, Destination ordered, Foot actual) {
+        if (active != null || mover == null || departure == null || ordered == null || !ordered.hardCover()
+                || !ordered.feet().equals(actual) || departure.equals(actual)) return 0;
+        int changed = 0;
+        for (var entry : history.entrySet()) {
+            var chain = entry.getValue();
+            if (mover.equals(entry.getKey().member()) && departure.equals(chain.landed()) && chain.issued() < MAX_STEPS) {
+                entry.setValue(new Chain(chain.issued(), actual));
+                changed++;
+            }
+        }
+        return changed;
+    }
+
     private Lease active;
     private long nextSearch;
 

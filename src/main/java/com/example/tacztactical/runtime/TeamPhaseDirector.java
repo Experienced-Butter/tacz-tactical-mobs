@@ -94,7 +94,8 @@ final class TeamPhaseDirector {
     private P0Diagnostics.Stamp lastTrace;
     // Kept until the end of the lease, including after release. A spent sortie never becomes a fixed gun.
     private UUID extra;
-    private record Progress(double remaining, long tick) {}
+    // Only formal movement can carry an earlier recovery receipt from its measured departure.
+    private record Progress(double remaining, long tick, Foot departure) {}
     private record Leg(Path path, int eta, double length) {}
 
     boolean localRecovery() { return recovering && !emergency && plan == null && preparation.order() == null
@@ -1065,7 +1066,7 @@ final class TeamPhaseDirector {
                 endRecovery(level, e, now, "navigation_refused"); return;
             }
         }
-        if (recoveryProgress == null || d < recoveryProgress.remaining() - .1) recoveryProgress = new Progress(d, now);
+        if (recoveryProgress == null || d < recoveryProgress.remaining() - .1) recoveryProgress = new Progress(d, now, null);
         GunnerBrain.movement(m, p, MovementState.RUN);
     }
 
@@ -1524,7 +1525,15 @@ final class TeamPhaseDirector {
                     if (PeekController.arrived(p.position(), c.hide())) {
                         var field = new CoverField(level, SquadManager.get(level).arena.terrain());
                         if (!protectedHere(field, p, e.cover.threats)) return "hide_exposed";
-                        if (a.destination().orElseThrow().reliefWindow()) {
+                        var destination = a.destination().orElseThrow();
+                        var progress = moving.get(m.id);
+                        if (progress != null && c.hide().equals(foot(p))
+                                && SquadManager.get(level).occupancy.owns(e.id, m.id, c.hide(), false, now)) {
+                            int transferred = recoveryMove.transferLanding(m.id, progress.departure(), destination, foot(p));
+                            if (transferred > 0) TacticalTrace.log(level, e, m, "TEAM_RECOVERY_LANDING_TRANSFER",
+                                    "plan", plan.issuedAt(), "from", progress.departure(), "feet", c.hide(), "receipts", transferred);
+                        }
+                        if (destination.reliefWindow()) {
                             reliefArrival = m.id;
                             reliefFocus = focus;
                             reliefUntil = now + 8;
@@ -1685,7 +1694,8 @@ final class TeamPhaseDirector {
             m.lastAdvanceAt = now;
             TacticalTrace.log(level, e, m, "TEAM_MOVE_START", "plan", plan.issuedAt(), "profile", a.profile(), "feet", c.hide());
         }
-        if (progress == null || d < progress.remaining() - .1) moving.put(m.id, new Progress(d, now));
+        if (progress == null || d < progress.remaining() - .1)
+            moving.put(m.id, new Progress(d, now, progress == null ? foot(p) : progress.departure()));
         GunnerBrain.movement(m, p, mode);
         if (walk) shoot(level, e, m, p, now, true, true);
         else lower(m, p);
