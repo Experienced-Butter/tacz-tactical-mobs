@@ -19,6 +19,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
@@ -105,6 +106,10 @@ final class TeamExposureDirector {
     private final Burst burst = new Burst();
     private Phase phase = Phase.HIDDEN;
     private long exposed = -1, back = -1;
+    // Trace only. Never used for steering, authorizing a shot or extending a lease.
+    private Vec3 departure, previousStep;
+    private long previousStepAt = -1;
+    private List<Point> departureThreats;
 
     private TeamExposureDirector(UUID id, TeamPhasePlan plan, Candidate cover, Peek window, Entry origin, long now) {
         this.id = id;
@@ -320,6 +325,57 @@ final class TeamExposureDirector {
         p.getMoveControl().setWantedPosition(goal.x, goal.y, goal.z, MovementState.WALK.speedMultiplier());
     }
 
+    /** Compare the same longitudinal coordinate and height, not a point closer to the exit.
+     * Single cardinal step only. A missing first sample or overshoot must not invent a path. */
+    record OutboundPath(Vec3 axis, Vec3 straight) {
+        static OutboundPath at(Foot hide, Foot exit, Vec3 start, Vec3 pos) {
+            var goal = CoverField.center(exit);
+            boolean alongX = hide.x() != exit.x();
+            var axis = alongX ? new Vec3(pos.x, pos.y, goal.z) : new Vec3(goal.x, pos.y, pos.z);
+            if (start == null) return new OutboundPath(axis, null);
+            double fraction = alongX ? (pos.x - start.x) / (goal.x - start.x)
+                                     : (pos.z - start.z) / (goal.z - start.z);
+            if (!(fraction >= 0 && fraction <= 1)) return new OutboundPath(axis, null);
+            var straight = alongX ? new Vec3(pos.x, pos.y, start.z + fraction * (goal.z - start.z))
+                                  : new Vec3(start.x + fraction * (goal.x - start.x), pos.y, pos.z);
+            return new OutboundPath(axis, straight);
+        }
+    }
+
+    /** Sample before overwriting MoveControl. Only an already vetoed step pays for comparison rays. */
+    private void traceOutbound(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, CoverField field,
+                               long now, PeekController.Protection protection) {
+        var pos = p.position();
+        var goal = CoverField.center(window.feet());
+        var control = p.getMoveControl();
+        var threats = e.cover.threats;
+        boolean walking = protection == PeekController.Protection.COVERED;
+        TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_OUTBOUND", "plan", issued, "sector", focus,
+                "action", walking ? "STEP" : "VETO", "grantedAge", now - granted, "pos", pos, "goal", goal,
+                "gap", previousStep == null ? -1 : now - previousStepAt,
+                "moved", previousStep == null ? null : pos.subtract(previousStep), "velocity", p.getDeltaMovement(),
+                "remainingMilli", Math.round(1000 * pos.subtract(goal).horizontalDistance()),
+                "collision", p.horizontalCollision, "yaw", p.getYRot(), "speed", p.getSpeed(),
+                "walkModifier", MovementState.WALK.speedMultiplier(), "wantedActive", control.hasWanted(),
+                "wantedBefore", new Vec3(control.getWantedX(), control.getWantedY(), control.getWantedZ()),
+                "modifierBefore", control.getSpeedModifier());
+        if (walking) {
+            previousStep = pos;
+            previousStepAt = now;
+            return;
+        }
+        var path = OutboundPath.at(cover.hide(), window.feet(), departure, pos);
+        TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_PATH_AUDIT", "plan", issued, "sector", focus,
+                "actual", protection, "start", departure, "previous", previousStep,
+                "previousNow", previousStep == null ? null : PeekController.protectionCheck(field, previousStep, STANDING, threats),
+                "sameThreats", departureThreats == null ? null : departureThreats.equals(threats),
+                "actualVsStartThreats", departureThreats == null ? null : PeekController.protectionCheck(field, pos, STANDING, departureThreats),
+                "straight", path.straight(), "straightProtection", path.straight() == null ? null
+                        : PeekController.protectionCheck(field, path.straight(), STANDING, threats),
+                "axis", path.axis(), "axisProtection", PeekController.protectionCheck(field, path.axis(), STANDING, threats),
+                "axisArrived", PeekController.arrived(path.axis(), window.feet()));
+    }
+
     private String expose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, CoverField field, long now) {
         if (!focus.equals(e.target) || now >= until || e.withdrawing()) return "order_lost";
         if (until - now <= 14) return "return_budget";
@@ -341,6 +397,10 @@ final class TeamExposureDirector {
             m.aimSince = now;
             m.burst = 0;
             phase = Phase.PEEK_OUT;
+            if (TacticalTrace.enabled()) {
+                departure = p.position();
+                departureThreats = List.copyOf(e.cover.threats);
+            }
             trace(level, e, "start", "ready", now);
         }
         if (!posed || m.aimSince < 0) return "stance_lost";
@@ -350,6 +410,7 @@ final class TeamExposureDirector {
             if (now - granted >= 14 || !ready) return "exit_timeout_or_unready";
             if (!at) {
                 var protection = PeekController.protectionCheck(field, p.position(), STANDING, e.cover.threats);
+                if (TacticalTrace.enabled()) traceOutbound(level, e, m, p, field, now, protection);
                 if (protection != PeekController.Protection.COVERED) {
                     if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_EARLY",
                             "plan", issued, "sector", focus, "phase", phase, "pos", p.position(),
