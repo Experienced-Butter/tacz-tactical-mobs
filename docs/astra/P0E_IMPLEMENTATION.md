@@ -30,3 +30,7 @@ P0B 的准备令只恢复枪态，P0C 已证明 ready 不推出有线，P0D 接�
 ## 主代理P0E实机验证
 
 真实专服开战后约818 tick状态：红6:蓝2，红135.75/168、蓝48/168；红47发17命中、蓝36发4命中；已6次阵亡；818tick时尚未自然结束。trace [live-p0e-recovery-818.log](live-p0e-recovery-818.log)：TEAM_RECOVERY_MOVE_GRANT=2、END=2、ARRIVED=0、DENY=15(如NO_SAFE_FORWARD_LEG、LANE_EXISTS)；TEAM_PREPARE_GRANT=4、HOLD_REVIEW=269；TEAM_PHASE=25；职责含 AIMED_FIRE19、SUPPRESS7、MOVE6、OVERWATCH120，另有恢复/准备无火力状态；FIRE86：真实精瞄DIRECT分别由红机枪7、红步枪7、红队长15、蓝机枪15、蓝队长9发出（共53），其余33发区域压制；DAMAGE38、DEATH6。说明两队均恢复有效交火，恢复机动能真实授权并在队友重新有射界时让位(LANE_EXISTS)，不再单侧闷死。边界：恢复机动ARRIVED0、精瞄侧探接受0、RELIEF_ARRIVED0、CQB未触发、无自然ARENA_RESULT；继续目标需完整自然局及侧探/CQB验收。
+
+## 主代理完整自然运行：长局稳定性未通过
+
+P0E在真实专服一直运行到墙钟170.5秒（约3386 fight tick）仍未结束，手动停止：[live-p0e-natural-3386.log](live-p0e-natural-3386.log)。最终7v7全活、红147/168血、蓝145.25/168血；红53发3中、蓝24发3中，无阵亡。全场77发、12条DAMAGE：准备GRANT6、HOLD_REVIEW408、25正式计划；AIMED/DIRECT真实由红MG15、红步枪26、蓝MG15、蓝步枪15发出，说明精瞄机制有效；但所有FIRET发生在接触后144–884 tick，最后约2500 tick再无实弹。恢复机动GRANT0/ARRIVED0/DENY366，全部因LANE_EXISTS拒签；NO_ACTIVE_FIRE决策287次、TEAM_RECOVERY1099次。说明直接原因之一：恢复机动把‘某条真实静态射界存在’误当成队伍仍有可用火力，而该持线者可能已低弹/未处于可执行姿态或仅静态存在，导致既不正式开火也不允许谨慎换位，长局仍退化为双队对峙。下一步必须统一‘可用火力/静态射界/恢复机动可申请’判据，避免LANE_EXISTS与NO_ACTIVE_FIRE互相矛盾，并继续自然结果验收。
