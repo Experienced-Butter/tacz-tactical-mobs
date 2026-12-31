@@ -16,6 +16,8 @@ import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
 import com.example.tacztactical.core.strategy.WeaponHandling;
+import com.example.tacztactical.core.team.SquadCommand;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.LinkedHashMap;
@@ -47,6 +49,8 @@ final class Encounter {
     final transient CoverConflictDirector conflict = new CoverConflictDirector();
     final transient TeamPhaseDirector phase = new TeamPhaseDirector();
     final transient AdvanceCoordinator advance = new AdvanceCoordinator();
+    /** Team-owned command identity. Never stored on the captain entity; null after decapitation. */
+    transient SquadCommand squadCommand;
     transient BattleEnvironment environment = BattleEnvironment.of(EnvironmentKind.OPEN);
     transient Directive directive;
     transient long engagedSince = -1, lastHitAt = -1, lastVisualAt = -1;
@@ -69,6 +73,23 @@ final class Encounter {
     int orderIndex, leg;
     Vec3 scoutPoint, proposedRear;
     int checkedRoutes;
+
+    void openSquadCommand(ServerLevel level, UUID captainId, long now) {
+        if (squadCommand != null && squadCommand.active()) throw new IllegalStateException("command already active");
+        squadCommand = SquadCommand.open(id, captainId, now);
+        if (level != null) TacticalTrace.log(level, this, null, "SQUAD_COMMAND_OPEN",
+                "command", squadCommand.id(), "captain", captainId, "at", now);
+    }
+
+    boolean disbandSquadCommand(ServerLevel level, long now, String reason) {
+        var command = squadCommand;
+        if (command == null || !command.disband(now, reason)) return false;
+        if (level != null) TacticalTrace.log(level, this, null, "SQUAD_COMMAND_DISBAND",
+                "command", command.id(), "captain", command.captainId(), "openedAt", command.openedAt(),
+                "at", command.disbandedAt(), "reason", command.disbandReason());
+        if (squadCommand == command) squadCommand = null;
+        return true;
+    }
 
     Encounter(UUID id, Vec3 anchor, int initialSize) {
         this(id, anchor, initialSize, id, TacticalDoctrine.defaultDoctrine(), false);

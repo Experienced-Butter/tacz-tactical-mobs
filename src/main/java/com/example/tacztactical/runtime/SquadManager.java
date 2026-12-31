@@ -91,6 +91,8 @@ final class SquadManager extends SavedData {
 
     void retire(ServerLevel level, Encounter e) {
         if (!squads.remove(e.id, e)) return;
+        long now = level != null ? level.getGameTime() : e.squadCommand == null ? 0 : e.squadCommand.openedAt();
+        e.phase.disbandCommand(level, e, now, "encounter_ended");
         occupancy.retire(e.id);
         e.state = CombatState.ENDED;
         for (var member : e.members.values()) {
@@ -113,6 +115,8 @@ final class SquadManager extends SavedData {
     }
 
     void lost(ServerLevel level, Encounter e, UUID id, boolean died) {
+        if (level != null && e.members.containsKey(id)) e.phase.cancelOpen(level, e,
+                id.equals(e.captain) ? (died ? "captain_down" : "captain_missing") : "roster_changed");
         var member = e.members.remove(id);
         if (member == null) return;
         var released = occupancy.remove(id);
@@ -128,6 +132,8 @@ final class SquadManager extends SavedData {
             var earlier = e.command;
             e.captain = null;
             e.clearOrders();
+            long now = level != null ? level.getGameTime() : e.squadCommand == null ? 0 : e.squadCommand.openedAt();
+            e.phase.disbandCommand(level, e, now, died ? "captain_down" : "captain_missing");
             if (died) TacticalTrace.log(level, e, member, "CAPTAIN_DOWN", "alive", e.members.size());
             TacticalTrace.commandClear(level, e, earlier, "captain_lost");
             TacticalTrace.log(level, e, member, "COMMAND_INTERRUPTED", "reason", died ? "captain_down" : "captain_missing");
@@ -203,6 +209,19 @@ final class SquadManager extends SavedData {
     }
 
     void tick(ServerLevel level) {
+        try {
+            tickSquads(level);
+        } catch (RuntimeException | Error failure) {
+            // Never carry a partially sampled tactical authorization into another frame.
+            for (var e : squads.values()) if (e.arena) {
+                try { e.phase.cancelOpen(level, e, "tick_exception"); }
+                catch (RuntimeException cleanup) { failure.addSuppressed(cleanup); }
+            }
+            throw failure;
+        }
+    }
+
+    private void tickSquads(ServerLevel level) {
         long now = level.getGameTime();
         int budget = limit(), remaining = budget;
         arena.tick(level, this, now);
@@ -218,6 +237,7 @@ final class SquadManager extends SavedData {
         }
         for (Encounter e : List.copyOf(squads.values())) {
             if (e.arena && !arena.fighting()) {
+                e.phase.cancelOpen(level, e, "arena_inactive");
                 for (var m : e.members.values()) {
                     Pillager p = loaded(level, e, m.id);
                     if (p != null) {
@@ -241,7 +261,7 @@ final class SquadManager extends SavedData {
             e.unloadPending = false;
             if (e.withdrawing() && now >= e.withdrawUntil) {
                 TacticalTrace.log(level, e, null, "WITHDRAW_TIMEOUT", "alive", e.members.size());
-                if (e.arena) { e.withdrawn = true; continue; }
+                if (e.arena) { e.phase.cancelOpen(level, e, "withdraw_timeout"); e.withdrawn = true; continue; }
                 retire(level, e); // Timed out / no usable path: no supplies.
                 continue;
             }
@@ -262,7 +282,7 @@ final class SquadManager extends SavedData {
                 }
                 if (e.target != null && SquadTactics.update(level, e, now)) {
                     TacticalTrace.log(level, e, null, "WITHDRAW_COMPLETE", "rear", e.rear, "alive", e.members.size());
-                    if (e.arena) { e.withdrawn = true; continue; }
+                    if (e.arena) { e.phase.cancelOpen(level, e, "withdraw_complete"); e.withdrawn = true; continue; }
                     if (e.playerMode()) settle(level, e);
                     retire(level, e);
                     continue;
