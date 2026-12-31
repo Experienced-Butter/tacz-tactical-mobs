@@ -6,7 +6,7 @@ import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.cover.CoverTactics;
 import com.example.tacztactical.core.cover.CoverTactics.*;
 import com.example.tacztactical.core.cover.PeekCycle.Phase;
-import com.example.tacztactical.core.team.ExposureWindowAudit;
+import com.example.tacztactical.core.team.ExposureWindowEvidence;
 import com.example.tacztactical.core.team.TeamPhasePlan;
 import com.example.tacztactical.core.team.TeamSnapshot;
 import com.example.tacztactical.core.terrain.TerrainMap;
@@ -209,12 +209,14 @@ final class TeamExposureDirector {
             if (TacticalTrace.enabled()) {
                 // Observe the same primary as peeks(), not necessarily the entry sample or live target.
                 var primary = e.cover.threats.getFirst(); // a face requires a nonempty threat list
+                var left = ExposureWindowEvidence.inspect(field, hide, assessment, Side.LEFT, primary);
+                var right = ExposureWindowEvidence.inspect(field, hide, assessment, Side.RIGHT, primary);
                 TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_WINDOW", "plan", draft.issuedAt(),
                         "age", now - draft.issuedAt(), "source", source.source(), "sampleAge", now - own.tick(),
                         "hide", hide, "face", face, "hideStatus", assessment.status(),
                         "threats", e.cover.threats.size(), "primary", primary,
-                        "left", ExposureWindowAudit.inspect(field, hide, assessment, Side.LEFT, primary),
-                        "right", ExposureWindowAudit.inspect(field, hide, assessment, Side.RIGHT, primary));
+                        "left", left.finding(), "right", right.finding(), "coverKey", key,
+                        "leftBlocker", left.blocker(), "rightBlocker", right.blocker());
             }
             return rejected(level, e, m, draft, now, own, "NO_PEEK");
         }
