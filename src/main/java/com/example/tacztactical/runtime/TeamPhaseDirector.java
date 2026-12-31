@@ -1863,9 +1863,9 @@ final class TeamPhaseDirector {
                     "range", m == null ? null : FireControl.range(m.role, e.environment),
                     "sameFocus", watch.lease().focus().equals(e.target),
                     "observedXZ", seen == null || p == null ? null : distance(p.position(), seen));
-            if (gained && WALK && e.arena && same && p != null
-                    && rejoin == null && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
-                    && watch.lease().commandId().equals(e.squadCommand.id())) {
+            if (p != null && mayStartRejoin(e.arena, WALK, e.squadCommand != null
+                    && e.squadCommand.activeFor(e.captain, now), same, gained, watch.lease().commandId(),
+                    e.squadCommand == null ? null : e.squadCommand.id(), rejoin == null)) {
                 rejoin = new Rejoin(watch.lease().commandId(), watch.lease().requestId(), id, watch.lease().focus(),
                         watch.start(), watch.threat(), watch.hand(), watch.before().weapon(),
                         watch.before().loaded(), watch.weaponRange(), now);
@@ -1961,6 +1961,13 @@ final class TeamPhaseDirector {
                 "member", c.member, "reason", reason, "pos", p == null ? null : p.position(),
                 "travelled", c.travelled, "elapsed", now - c.started);
         if (rejoin == c) rejoin = null;
+    }
+
+    /** Pure gate used at the real post-reload observation point. No movement or fire is authorized here. */
+    static boolean mayStartRejoin(boolean arena, boolean walk, boolean commandActive, boolean sameStack,
+                                  boolean gained, UUID leaseCommand, UUID commandId, boolean alreadyReturning) {
+        return arena && walk && commandActive && sameStack && gained && !alreadyReturning
+                && leaseCommand != null && leaseCommand.equals(commandId);
     }
 
     private void runRejoin(Encounter.Member m, Pillager p, long now) {

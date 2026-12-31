@@ -55,3 +55,7 @@
 - `line_infantry`镜像第二局：[live-p1-rejoin-not-triggered-4898.log](../astra/live-p1-rejoin-not-triggered-4898.log)，约4898 tick手动停，红4蓝7，红71发8中蓝114发19中，FIRE185/DAMAGE52/DEATH3；`OPEN_RELOAD_REQUEST=31`,所有GRANT/RETURN均0；该局大量请求没有通过预检。
 - `fire_support`镜像：[live-p1-rejoin-not-triggered-4886.log](../astra/live-p1-rejoin-not-triggered-4886.log)，约4886 tick手动停，红5蓝6，红21发7中蓝69发17中，FIRE90/DAMAGE45/DEATH3；`OPEN_RELOAD_REQUEST=9`：蓝步枪手5次`HARD_COVER_FIRST cover=REACHABLE`（其中3次已有候选coverer）、4次`NO_COVERAGE cover=UNAVAILABLE`。仍无GRANT，不能说明返程代码出错；只是该随机编成/站位没有同时满足旧硬掩体优先、平原、独立固定压制和低弹请求者。
 - 连续两局说明实验命中率低且依赖把特定角色打低弹/双方站位；下一轮不应继续纯碰随机局，优先补运行时专项测试、可复现的受控初始配置/更长时间直到合法窗口，或评估在不降低安全条件下允许机枪长弹链自然成为低弹请求者。不得把无请求当成功。
+
+### 运行时启动闸门回归（已通过）
+
+将真实`observeOpenReloads`使用的返程创建条件收敛为包内纯函数`TeamPhaseDirector.mayStartRejoin`，并新增`OpenReloadRejoinRuntimeTest` 4项：仅arena+WALK+有效command+同栈真实gained+commandId匹配+无既有返程可建立；关闭、非arena、非walk、指挥失效、错/null command、未同栈或未实际增弹、已有返程一律拒绝。主代理`test build --offline --console=plain` exit0：109套件693项，0失败/错误/跳过；JAR754080字节，SHA-256 `4567D268F621B2344E4C8C51651C3D711CAD29AC13304F99A37762781D3E104C`。这验证了启动闸门，不替代返程路径跟随、撤销和复出实弹实机样本。
