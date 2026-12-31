@@ -116,11 +116,17 @@ public final class RecoveryManeuverPolicy {
         return fitToMove(gate, m, busy, now) && chain(gate.focus(), UUID.fromString(m.id())).issued() < 2;
     }
 
+    // The same veto applies to the squad and the mover. A clear pressure ray alone
+    // cannot keep a live gun on station below the planner's six-round minimum.
+    public static boolean hasUsableLane(Member m) {
+        return m.gun().live() && (m.contact().aimedLane() || m.contact().suppressionLane() && m.gun().rounds() >= 6);
+    }
+
     private boolean fitToMove(Gate gate, Member m, boolean busy, long now) {
         if (!available(now) || !gate.open() || busy || !m.gun().live() || m.closeConflict()
                 || m.health() <= MovementThreatPolicy.LOW_HEALTH || m.contact().recentlyHit()
                 || m.contact().nearMissStress() >= MovementThreatPolicy.NEAR_MISS_RUN_THRESHOLD
-                || m.contact().aimedLane() || m.contact().suppressionLane()
+                || hasUsableLane(m)
                 || !m.contact().sector().equals(gate.focus().toString())) return false;
         var id = UUID.fromString(m.id());
         return gate.linked().contains(id) && (m.role() == Role.CAPTAIN) == id.equals(gate.captain());
