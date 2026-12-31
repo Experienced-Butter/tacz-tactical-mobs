@@ -17,7 +17,10 @@ import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.Optional;
+import java.util.Set;
+import java.util.StringJoiner;
 import java.util.UUID;
 
 import static com.example.tacztactical.core.team.TeamPhasePlan.Duty.*;
@@ -99,6 +102,28 @@ final class TeamExposureDirector {
                 && FireControl.burstLimit(member.role(), true, 6) >= 2;
     }
 
+    /** Only called after eligible rejected a member of a covered HOLD draft; NOT an offer. */
+    static void traceSkipped(ServerLevel level, Encounter e, TeamPhasePlan draft, TeamSnapshot.Member member) {
+        var a = draft.assignments().get(member.id());
+        var why = new StringJoiner("|").setEmptyValue("UNKNOWN");
+        if (a == null || a.duty() != OVERWATCH) why.add("NOT_OVERWATCH");
+        if (!member.hardCover()) why.add("NO_HARD_COVER");
+        if (!member.gun().live()) why.add("NOT_LIVE");
+        if (member.gun().rounds() < 6) why.add("LOW_AMMO");
+        if (member.contact().recentlyHit()) why.add("INJURED");
+        if (member.contact().distance() <= PeekController.CLOSE_COVER_BREAK) why.add("TOO_CLOSE");
+        if (FireControl.burstLimit(member.role(), true, 6) < 2) why.add("BURST_LIMIT");
+        TacticalTrace.log(level, e, e.members.get(UUID.fromString(member.id())), "TEAM_EXPOSURE_SKIPPED",
+                "plan", draft.issuedAt(), "offered", false, "reasons", why);
+    }
+
+    private static TeamExposureDirector rejected(ServerLevel level, Encounter e, Encounter.Member m,
+            TeamPhasePlan draft, long now, Observation own, String reasons) {
+        TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_OFFER_REJECTED", "plan", draft.issuedAt(),
+                "offered", true, "reasons", reasons, "ownAge", own == null ? -1 : P0Diagnostics.age(now, own.tick()));
+        return null;
+    }
+
     static TeamPhasePlan publish(TeamPhasePlan draft, String member) {
         var old = draft.assignments().get(member);
         if (draft.phase() != HOLD_FIRE || old == null || old.duty() != OVERWATCH) return draft;
@@ -114,54 +139,100 @@ final class TeamExposureDirector {
                 && Math.abs(hide.x() - out.x()) + Math.abs(hide.z() - out.z()) == 1;
     }
 
+    // An already failed initial check. Only reread cheap predicates, never the protection geometry.
+    private static String initialReasons(Encounter e, Encounter.Member m, Pillager p, Foot hide, Observation own, long now) {
+        var why = new StringJoiner("|").setEmptyValue("NOT_PROTECTED");
+        if (own == null) why.add("NO_FRESH_SELF");
+        else if (!own.fresh(e.target, now, 12)) why.add("STALE_OR_OTHER_FOCUS");
+        if (TeamPhaseDirector.pinned(m, now)) why.add("PINNED");
+        if (m.peek != null) why.add("PEEK_BUSY");
+        if (m.needsDraw) why.add("DRAW");
+        if (m.reloadStarted >= 0) why.add("RELOAD");
+        if (now < m.coverAfter) why.add("COVER_COOLDOWN");
+        if (m.prone) why.add("PRONE");
+        if (p.isSprinting()) why.add("SPRINT");
+        if (!PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement())) why.add("UNSETTLED");
+        if (!PeekController.arrived(p.position(), hide)) why.add("OFF_CENTER");
+        return why.toString();
+    }
+
     static TeamExposureDirector offer(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
             TerrainMap map, CoverField field, TeamPhasePlan draft, Observation own, long now) {
         var hide = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
         if (own == null || !own.fresh(e.target, now, 12) || TeamPhaseDirector.pinned(m, now)
                 || m.peek != null || m.needsDraw || m.reloadStarted >= 0 || now < m.coverAfter || m.prone
                 || p.isSprinting() || !PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement())
-                || !PeekController.arrived(p.position(), hide) || !PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats))
-            return null;
+                || !PeekController.arrived(p.position(), hide) || !PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) {
+            if (!TacticalTrace.enabled()) return null;
+            return rejected(level, e, m, draft, now, own, initialReasons(e, m, p, hide, own, now));
+        }
         var face = CoverTactics.assess(field, hide, e.cover.threats).face().orElse(null);
-        if (face == null) return null;
+        if (face == null) return rejected(level, e, m, draft, now, own, "NO_FACE");
         int x = hide.x() + face.dx() - map.originX(), z = hide.z() + face.dz() - map.originZ();
-        if (!map.inside(x, z)) return null;
+        if (!map.inside(x, z)) return rejected(level, e, m, draft, now, own, "OUTSIDE_MAP");
         int root = e.cover.segments(map)[map.index(x, z)];
-        if (root < 0) return null;
+        if (root < 0) return rejected(level, e, m, draft, now, own, "NO_SEGMENT");
         // Same segmented obstacle key as CoverField.candidates; never reserve a synthetic second member.
         var key = (map.originX() + root % map.width()) + ":" + (map.originZ() + root / map.width());
-        if (now < m.avoidUntil && key.equals(m.avoidCover)) return null;
+        if (now < m.avoidUntil && key.equals(m.avoidCover)) return rejected(level, e, m, draft, now, own, "AVOID_COVER");
+        var failed = new LinkedHashSet<String>();
         for (var peek : CoverTactics.peeks(field, hide, e.cover.threats, m.role, false)) {
-            if (!singleStep(hide, peek)) continue;
+            if (!singleStep(hide, peek)) { failed.add("NOT_SINGLE_STEP"); continue; }
             var candidate = new TeamExposureDirector(m.id, draft, new Candidate(key, hide), peek, own);
-            if (candidate.windowOpen(level, e, field, p, m, now)
-                    && CoverCoordinator.reserve(level, e, m, key, hide, now)) return candidate;
+            if (!candidate.windowOpen(level, e, field, p, m, now, failed)) continue;
+            if (!CoverCoordinator.reserve(level, e, m, key, hide, now)) { failed.add("RESERVATION"); continue; }
+            TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_OFFER_ACCEPTED", "plan", draft.issuedAt(),
+                    "offered", true, "ownAge", P0Diagnostics.age(now, own.tick()), "side", peek.side());
+            return candidate;
         }
-        return null;
+        return rejected(level, e, m, draft, now, own, failed.isEmpty() ? "NO_PEEK" : String.join("|", failed));
     }
 
     private boolean walkable(ServerLevel level, CoverField field, Pillager p, Foot goal) {
+        return walkable(level, field, p, goal, null, "");
+    }
+
+    private boolean walkable(ServerLevel level, CoverField field, Pillager p, Foot goal, Set<String> failed, String leg) {
         var delta = CoverField.center(goal).subtract(p.position());
         var swept = p.getBoundingBox().expandTowards(delta);
-        return Math.abs(delta.y) <= .2 && delta.horizontalDistanceSqr() <= 2.25 && field.walkable(goal)
-                && HazardSensor.cool(level, new BlockPos(goal.x(), goal.y(), goal.z()))
-                && level.noCollision(p, swept) && level.getEntities(p, swept,
-                other -> other instanceof LivingEntity && other.isAlive() && !other.isSpectator()).isEmpty();
+        if (!(Math.abs(delta.y) <= .2 && delta.horizontalDistanceSqr() <= 2.25)) return blocked(failed, leg + "STEP");
+        if (!field.walkable(goal)) return blocked(failed, leg + "TERRAIN");
+        if (!HazardSensor.cool(level, new BlockPos(goal.x(), goal.y(), goal.z()))) return blocked(failed, leg + "HAZARD");
+        if (!level.noCollision(p, swept)) return blocked(failed, leg + "COLLISION");
+        if (!level.getEntities(p, swept, other -> other instanceof LivingEntity && other.isAlive() && !other.isSpectator())
+                .isEmpty()) return blocked(failed, leg + "ENTITY");
+        return true;
     }
 
     private boolean windowOpen(ServerLevel level, Encounter e, CoverField field, Pillager p, Encounter.Member m, long now) {
+        return windowOpen(level, e, field, p, m, now, null);
+    }
+
+    private static boolean blocked(Set<String> failed, String reason) {
+        if (failed != null) failed.add(reason);
+        return false;
+    }
+
+    private boolean windowOpen(ServerLevel level, Encounter e, CoverField field, Pillager p, Encounter.Member m,
+                               long now, Set<String> failed) {
         var end = CoverField.center(window.feet());
         var eye = end.add(0, p.getEyeHeight(), 0);
         var threats = e.cover.threats;
-        return !threats.isEmpty() && !PeekController.closeQuarters(end, threats.getFirst())
-                && !PeekController.closeQuarters(p.position(), threats.getFirst())
-                && PeekController.corridor(field, cover.hide(), window, threats)
-                && PeekController.atFiringPoint(field, end, window, m.role, threats, e.environment)
-                && walkable(level, field, p, cover.hide()) && walkable(level, field, p, window.feet())
-                && SquadManager.get(level).occupancy.free(e.id, id, null, window.feet(), now)
-                && (phase == Phase.EXPOSED || entry.fresh(e.target, now, 12)
-                && eye.distanceTo(entry.point()) <= FireControl.range(m.role, e.environment)
-                && FireControl.laneFrom(level, e, p, eye, entry.point()));
+        if (threats.isEmpty()) return blocked(failed, "NO_THREAT");
+        if (PeekController.closeQuarters(end, threats.getFirst())) return blocked(failed, "CLOSE_EXIT");
+        if (PeekController.closeQuarters(p.position(), threats.getFirst())) return blocked(failed, "CLOSE_HIDE");
+        if (!PeekController.corridor(field, cover.hide(), window, threats)) return blocked(failed, "CORRIDOR");
+        if (!PeekController.atFiringPoint(field, end, window, m.role, threats, e.environment))
+            return blocked(failed, "FIRING_POINT");
+        if (!walkable(level, field, p, cover.hide(), failed, "HIDE_")) return false;
+        if (!walkable(level, field, p, window.feet(), failed, "EXIT_")) return false;
+        if (!SquadManager.get(level).occupancy.free(e.id, id, null, window.feet(), now)) return blocked(failed, "OCCUPIED");
+        if (phase == Phase.EXPOSED) return true;
+        if (!entry.fresh(e.target, now, 12)) return blocked(failed, "STALE");
+        if (!(eye.distanceTo(entry.point()) <= FireControl.range(m.role, e.environment))) return blocked(failed, "OUTOFRANGE");
+        return FireControl.laneFrom(level, e, p, eye, entry.point(), failed == null ? null : verdict -> {
+            if (verdict != P0Diagnostics.Lane.PASS) failed.add("LANE_" + verdict);
+        });
     }
 
     private void trace(ServerLevel level, Encounter e, String stage, Object reason, long now) {

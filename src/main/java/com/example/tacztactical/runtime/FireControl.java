@@ -170,13 +170,30 @@ final class FireControl {
     }
 
     static boolean laneFrom(ServerLevel level, Encounter e, Pillager p, Vec3 start, Vec3 end) {
-        if (!Perception.loadedBetween(level, start, end) || level.clip(new ClipContext(start, end,
-                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p)).getType() != HitResult.Type.MISS) return false;
+        return laneFrom(level, e, p, start, end, null);
+    }
+
+    /** Report the first actual failing check without a second clip or ally sweep. */
+    static boolean laneFrom(ServerLevel level, Encounter e, Pillager p, Vec3 start, Vec3 end,
+                            java.util.function.Consumer<P0Diagnostics.Lane> trace) {
+        if (!Perception.loadedBetween(level, start, end)) {
+            if (trace != null) trace.accept(P0Diagnostics.Lane.UNLOADED);
+            return false;
+        }
+        if (level.clip(new ClipContext(start, end, ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, p))
+                .getType() != HitResult.Type.MISS) {
+            if (trace != null) trace.accept(P0Diagnostics.Lane.BLOCK);
+            return false;
+        }
         for (var id : e.members.keySet()) {
             if (id.equals(p.getUUID())) continue;
             var ally = SquadManager.loaded(level, e, id);
-            if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) return false;
+            if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) {
+                if (trace != null) trace.accept(P0Diagnostics.Lane.ALLY);
+                return false;
+            }
         }
+        if (trace != null) trace.accept(P0Diagnostics.Lane.PASS);
         return true;
     }
 

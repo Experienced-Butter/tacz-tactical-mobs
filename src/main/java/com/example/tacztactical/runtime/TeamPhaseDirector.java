@@ -22,6 +22,7 @@ import com.example.tacztactical.core.team.TeamSnapshot;
 import com.example.tacztactical.core.team.TeamSnapshot.*;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
+import com.example.tacztactical.runtime.P0Diagnostics.Lane;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.entity.monster.Pillager;
@@ -29,6 +30,7 @@ import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
+import java.util.function.Consumer;
 
 import static com.example.tacztactical.core.team.TeamPhasePlan.Duty.*;
 import static com.example.tacztactical.core.team.TeamPhasePlan.Phase.*;
@@ -51,6 +53,10 @@ final class TeamPhaseDirector {
     private final Map<UUID, TeamExposureDirector.Observation> personal = new HashMap<>();
     private final Map<UUID, TeamExposureDirector.Burst> aimedBursts = new HashMap<>();
     private TeamExposureDirector exposure;
+    // Diagnostics only. Never consulted for an order, retry, lease, target or shot.
+    private long attempts, lastReportedAttempt;
+    private int probeCursor;
+    private P0Diagnostics.Stamp lastTrace;
     // Kept until the end of the lease, including after release. A spent sortie never becomes a fixed gun.
     private UUID extra;
     private record Progress(double remaining, long tick) {}
@@ -78,11 +84,24 @@ final class TeamPhaseDirector {
     // In particular neither zero damage nor a successful trigger pull is evidence of suppression.
     static Optional<TeamPhasePlan> decide(String captain, long now, Posture posture, boolean pinned,
                                           List<Member> members, boolean observed) {
-        if (captain == null || !observed || members.stream().noneMatch(m -> m.id().equals(captain)
-                && m.role() == Role.CAPTAIN) || members.stream().anyMatch(Member::closeConflict)) return Optional.empty();
+        return decision(captain, now, posture, pinned, members, observed).plan();
+    }
+
+    record Decision(TeamPhasePlanner.Status status, String reason, Optional<TeamPhasePlan> plan) {}
+
+    static Decision decision(String captain, long now, Posture posture, boolean pinned,
+                             List<Member> members, boolean observed) {
+        if (captain == null) return new Decision(null, "NO_COMMANDER", Optional.empty());
+        if (!observed) return new Decision(null, "NO_REPORT", Optional.empty());
+        if (members.stream().noneMatch(m -> m.id().equals(captain) && m.role() == Role.CAPTAIN))
+            return new Decision(null, "NO_COMMANDER", Optional.empty());
+        if (members.stream().anyMatch(Member::closeConflict)) return new Decision(null, "CQB", Optional.empty());
         var snapshot = new TeamSnapshot(now, true, posture, pinned, members,
                 new Window(true, -1, -1, -1, false), Optional.empty(), Feint.DISABLED);
-        return TeamPhasePlanner.plan(snapshot).plan().filter(p -> p.phase() == HOLD_FIRE || p.phase() == LIMITED_ADVANCE);
+        var result = TeamPhasePlanner.plan(snapshot);
+        var accepted = result.plan().filter(p -> p.phase() == HOLD_FIRE || p.phase() == LIMITED_ADVANCE);
+        return new Decision(result.status(), result.plan().isPresent() && accepted.isEmpty()
+                ? "UNSUPPORTED_PHASE" : result.status().name(), accepted);
     }
 
     static boolean current(TeamPhasePlan plan, long now, UUID issuer, UUID captain, UUID focus, UUID target,
@@ -129,8 +148,8 @@ final class TeamPhaseDirector {
     static boolean operable(Encounter.Member m, TaczGunAdapter.State g) {
         return ammo(g) && !m.needsDraw && !g.reloading() && !g.bolting() && !g.needsBolt() && g.drawCooldownMs() <= 0;
     }
-    private static Gun sample(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
-        var g = TaczGunAdapter.snapshot(p).orElse(null);
+    private static Gun sample(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                              TaczGunAdapter.State g) {
         if (!ammo(g)) return new Gun(MISSING, 0, 0, false, false, false, false);
         FireControl.observeLoadout(level, e, m, g);
         var band = EngagementBand.estimate(m.role, Perception.classify(g.gunId().toString()), m.handling(),
@@ -143,16 +162,133 @@ final class TeamPhaseDirector {
 
     /** Suppression is a point from perception memory. Never resolve a hidden body for this lane. */
     private static Vec3 pressure(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        return pressure(level, e, m, p, now, null);
+    }
+    private static Vec3 pressure(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                 Consumer<Lane> trace) {
         var seen = e.cover.observed(e.target, now, FRESH);
-        if (seen == null || m.role.needsWarningShot() && !m.warned) return null;
+        if (seen == null || m.role.needsWarningShot() && !m.warned) {
+            if (trace != null) trace.accept(seen == null ? Lane.STALE : Lane.WARNING);
+            return null;
+        }
         var end = new Vec3(seen.x(), seen.y(), seen.z());
         double d = p.getEyePosition().distanceTo(end);
-        return d > .2 && d <= FireControl.range(m.role, e.environment) && FireControl.lane(level, e, p, end) ? end : null;
+        if (!(d > .2 && d <= FireControl.range(m.role, e.environment))) {
+            if (trace != null) trace.accept(Lane.OUTOFRANGE);
+            return null;
+        }
+        return FireControl.laneFrom(level, e, p, p.getEyePosition(), end, trace) ? end : null;
     }
     private static boolean direct(ServerLevel level, Encounter e, Encounter.Member m, Pillager p) {
+        return direct(level, e, m, p, null);
+    }
+    private static boolean direct(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Consumer<Lane> trace) {
         var enemy = CombatTarget.resolve(level, e);
-        return Perception.visible(level, e, p, enemy, FireControl.range(m.role, e.environment))
-                && FireControl.lane(level, e, p, enemy.getBoundingBox().getCenter());
+        double range = FireControl.range(m.role, e.environment);
+        if (!Perception.visible(level, e, p, enemy, range)) {
+            // Disambiguate the existing negative result; never retry LOS or read a hidden body point.
+            if (trace != null) trace.accept(!CombatTarget.valid(level, e, p, enemy) ? Lane.NO_TARGET
+                    : enemy.isInvisible() ? Lane.NOLOS : p.distanceToSqr(enemy) > range * range ? Lane.OUTOFRANGE
+                    : !Perception.loadedBetween(level, p.position(), enemy.position()) ? Lane.UNLOADED : Lane.NOLOS);
+            return false;
+        }
+        return FireControl.laneFrom(level, e, p, p.getEyePosition(), enemy.getBoundingBox().getCenter(), trace);
+    }
+
+    /** Local, write-only sinks for the real checks. Their values never feed Contact. */
+    private static final class Lanes {
+        Lane direct = Lane.NOT_SAMPLED, area = Lane.NOT_SAMPLED;
+        void direct(Lane lane) { direct = lane; }
+        void area(Lane lane) { area = lane; }
+    }
+    private record Reading(Gun gun, P0Diagnostics.Readiness state, String reasons, boolean hardCover) {}
+
+    private static Reading reading(Encounter e, Encounter.Member m, Pillager p, long now, TaczGunAdapter.State g,
+                                   Gun gun, Lanes lanes, boolean hardCover) {
+        int delay = g == null || m.local == null ? -1 : FireControl.delay(e, m, TacticAdvisor.advise(m.local.primary(now)), false);
+        var pose = new P0Diagnostics.Pose(m.aiming, m.prone, PeekController.settled(p.getNavigation().isDone(),
+                p.getDeltaMovement()), m.movement.canShoot(), P0Diagnostics.age(now, m.aimSince), delay);
+        var state = new P0Diagnostics.Readiness(g, g == null && p.getMainHandItem().isEmpty(), ammo(g),
+                m.role.needsWarningShot() && !m.warned, m.needsDraw, p.isSprinting(), fit(p),
+                Math.max(0, m.nextShot - now), Math.max(0, m.relocateUntil - now), pose, lanes.direct, lanes.area);
+        return new Reading(gun, state, state.reasons(), hardCover);
+    }
+
+    private void traceDecision(ServerLevel level, Encounter e, long now, String reason, Decision result,
+                               int linked, Map<UUID, Reading> rows) {
+        if (!TacticalTrace.enabled()) return;
+        boolean gate = result == null;
+        var draft = gate ? null : result.plan().orElse(null);
+        var report = e.cover.reportInfo(e.target, now);
+        var key = new StringBuilder(report.source()).append(':').append(linked);
+        int ready = 0, live = 0;
+        if (!gate) for (var member : e.members.values()) {
+            var row = rows.get(member.id);
+            key.append('/').append(member.id).append(':');
+            if (row == null) { key.append("UNLOADED"); continue; }
+            if (row.gun() != null && row.gun().ready()) ready++;
+            if (row.gun() != null && row.gun().live()) live++;
+            key.append(row.gun() != null ? "LINKED" : evading.contains(member.id) ? "EVADING" : "OUT_OF_COMMAND")
+                    .append(':').append(row.reasons());
+        }
+        String evidence = key.toString();
+        if (draft == null && lastTrace != null && !lastTrace.due(now, e.target, e.captain, reason, evidence, gate)) return;
+        lastTrace = new P0Diagnostics.Stamp(now, e.target, e.captain, reason, evidence);
+        String decisionKey = e.code() + ":" + now;
+        TacticalTrace.log(level, e, null, "TEAM_DECISION_TRACE", "decisionKey", decisionKey,
+                "planKey", draft == null ? null : decisionKey, "plan", draft == null ? null : draft.issuedAt(),
+                "stage", gate ? "GATE" : "DECIDE", "status", gate || result.status() == null ? "NOT_RUN" : result.status(),
+                "reason", reason, "attempted", !gate, "attempts", attempts, "attemptDelta", attempts - lastReportedAttempt,
+                "issuer", TacticalTrace.code(e.captain), "focus", e.playerMode() && e.target != null ? "PLAYER" : TacticalTrace.code(e.target),
+                "focusAge", report.age(), "reportSource", report.source(), "reportAge", report.age(),
+                "members", e.members.size(), "linked", linked, "readyCount", gate ? null : ready, "liveCount", gate ? null : live,
+                "activeFireCount", gate ? null : draft == null ? 0 : draft.assignments().values().stream().filter(Assignment::activeFire).count(),
+                "floor", draft == null ? 1 : draft.minimumFire(), "preparing", 0);
+        lastReportedAttempt = attempts;
+        if (gate) return;
+        // At most two skipped, loaded guns per emitted frame. Never scan, refresh or use these in the plan.
+        var skipped = rows.entrySet().stream().filter(v -> v.getValue().gun() != null && !v.getValue().gun().live()
+                && v.getValue().gun().rounds() > 0).map(Map.Entry::getKey).toList();
+        var probes = new HashMap<UUID, Lanes>();
+        for (int i = 0; i < Math.min(2, skipped.size()); i++) {
+            UUID id = skipped.get(Math.floorMod(probeCursor++, skipped.size()));
+            var p = SquadManager.loaded(level, e, id);
+            if (p == null) continue;
+            var probe = new Lanes();
+            direct(level, e, e.members.get(id), p, probe::direct);
+            pressure(level, e, e.members.get(id), p, now, probe::area);
+            probes.put(id, probe);
+        }
+        for (var m : e.members.values()) {
+            var row = rows.get(m.id);
+            if (row == null) {
+                TacticalTrace.log(level, e, m, "TEAM_MEMBER_READINESS", "decisionKey", decisionKey,
+                        "plan", draft == null ? null : draft.issuedAt(), "link", "UNAVAILABLE", "reasons", "UNAVAILABLE",
+                        "direct", Lane.NOT_SAMPLED, "area", Lane.NOT_SAMPLED);
+                continue;
+            }
+            var s = row.state();
+            var g = s.gun();
+            var pose = s.pose();
+            var probe = probes.get(m.id);
+            var own = personal.get(m.id);
+            var assignment = draft == null ? null : draft.assignments().get(m.id.toString());
+            TacticalTrace.log(level, e, m, "TEAM_MEMBER_READINESS", "decisionKey", decisionKey,
+                    "plan", draft == null ? null : draft.issuedAt(), "draftDuty", assignment == null ? null : assignment.duty(),
+                    "link", row.gun() != null ? "LINKED" : evading.contains(m.id) ? "EVADING" : "OUT_OF_COMMAND",
+                    "gunId", g == null ? null : g.gunId(), "rounds", g == null ? null : g.loadedRounds(),
+                    "capacity", g == null ? null : g.capacity(), "warning", s.warning(), "reload", g == null ? null : g.reloading(),
+                    "draw", s.needsDraw(), "drawMs", g == null ? null : g.drawCooldownMs(), "bolt", g == null ? null : g.bolting(),
+                    "needsBolt", g == null ? null : g.needsBolt(), "sprint", s.sprint(), "cooldownMs", g == null ? null : g.shootCooldownMs(),
+                    "nextShot", s.nextShot(), "relocate", s.relocate(), "canFire", g == null ? null : g.canFire(),
+                    "aiming", g == null ? null : g.aiming(), "requestedAim", pose.requested(), "aimAge", pose.age(),
+                    "delay", pose.delay(), "settled", pose.settled(g), "still", pose.still(), "movement", m.movement,
+                    "prone", g == null ? null : g.prone(), "fit", s.fit(), "hardCover", row.gun() == null ? null : row.hardCover(),
+                    "ready", row.gun() == null ? null : row.gun().ready(), "live", row.gun() == null ? null : row.gun().live(),
+                    "ownAge", own == null ? -1 : P0Diagnostics.age(now, own.tick()), "direct", s.direct(), "area", s.area(),
+                    "probeDirect", probe == null ? Lane.NOT_SAMPLED : probe.direct, "probeArea", probe == null ? Lane.NOT_SAMPLED : probe.area,
+                    "reasons", row.reasons());
+        }
     }
 
     // Flat, short, dry legs only. Include the initial support wait, turn windup and acceleration.
@@ -258,6 +394,8 @@ final class TeamPhaseDirector {
         boolean recent = e.cover.knows(e.target, now) || e.clue != null && now >= e.seenAt && now - e.seenAt <= 80;
         managed = cqb || e.target != null && !e.withdrawing() && !e.reactingToFirstContact(now) && recent;
         if (!managed || cqb) {
+            traceDecision(level, e, now, cqb ? "CQB" : e.withdrawing() ? "WITHDRAWING" : e.target == null ? "NO_FOCUS"
+                    : e.reactingToFirstContact(now) ? "REACTING" : "NO_REPORT", null, -1, Map.of());
             noFireFocus = null;
             end(level, e, cqb ? "cqb" : "search_react_or_withdraw");
             return false;
@@ -284,6 +422,9 @@ final class TeamPhaseDirector {
         }
         if (withdrawal || map == null || !team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM
                 || seen == null) {
+            traceDecision(level, e, now, withdrawal ? "WITHDRAWING" : map == null ? "NO_MAP"
+                    : !team.containsKey(e.captain) ? "NO_COMMANDER" : team.size() < WithdrawalPolicy.MIN_TEAM ? "NO_TEAM"
+                    : e.cover.knows(e.target, now) ? "STALE" : "NO_REPORT", null, team.size(), Map.of());
             if (withdrawal) handOff(level, e, "withdraw_order");
             end(level, e, withdrawal ? "withdraw_order" : "no_command_or_observation");
             recovering = !withdrawal && map != null && e.cover.knows(e.target, now);
@@ -308,22 +449,38 @@ final class TeamPhaseDirector {
         var field = new CoverField(level, map);
         var choices = new HashMap<UUID, Candidate>();
         var samples = new ArrayList<Member>();
+        var rows = TacticalTrace.enabled() ? new LinkedHashMap<UUID, Reading>() : null;
         int[] segments = defensive || pinned ? null : e.cover.segments(map);
         for (var entry : team.entrySet()) {
             var m = e.members.get(entry.getKey());
             var p = entry.getValue();
-            var gun = sample(level, e, m, p, now);
-            var contact = new Contact(e.target.toString(), distance(p.position(), seen), gun.live() && direct(level, e, m, p),
-                    gun.live() && pressure(level, e, m, p, now) != null, false, now < m.hurtUntil, m.nearMissStress);
+            var g = TaczGunAdapter.snapshot(p).orElse(null);
+            var gun = sample(level, e, m, p, now, g);
+            var lanes = rows == null ? null : new Lanes();
+            var contact = new Contact(e.target.toString(), distance(p.position(), seen),
+                    gun.live() && direct(level, e, m, p, lanes == null ? null : lanes::direct),
+                    gun.live() && pressure(level, e, m, p, now, lanes == null ? null : lanes::area) != null,
+                    false, now < m.hurtUntil, m.nearMissStress);
             samples.add(new Member(m.id.toString(), m.role, Math.clamp(SquadTactics.health(p), .0001, 1), gun,
                     contact, protectedHere(field, p, e.cover.threats), m.lastAdvanceAt, segments == null ? Map.of()
                     : forward(level, e, m, p, map, field, segments, seen, gun, now, choices)));
+            if (rows != null) rows.put(m.id, reading(e, m, p, now, g, gun, lanes, samples.getLast().hardCover()));
         }
-        plan = decide(e.captain.toString(), now, defensive ? Posture.DEFENSIVE : Posture.FREE, pinned, samples, true).orElse(null);
+        var result = decision(e.captain.toString(), now, defensive ? Posture.DEFENSIVE : Posture.FREE, pinned, samples, true);
+        plan = result.plan().orElse(null);
+        attempts++;
+        if (rows != null) {
+            for (var m : e.members.values()) if (!team.containsKey(m.id)) {
+                var p = SquadManager.loaded(level, e, m.id);
+                if (p != null) rows.put(m.id, reading(e, m, p, now, TaczGunAdapter.snapshot(p).orElse(null), null, new Lanes(), false));
+            }
+            traceDecision(level, e, now, result.reason(), result, team.size(), rows);
+        }
         noFireFocus = plan == null ? e.target : null;
         if (plan == null) {
             recovering = recoveryReload = true;
-            TacticalTrace.log(level, e, e.members.get(e.captain), "TEAM_RECOVERY", "reason", "NO_ACTIVE_FIRE", "members", team.size());
+            TacticalTrace.log(level, e, e.members.get(e.captain), "TEAM_RECOVERY", "reason", result.reason(),
+                    "members", team.size(), "attempts", attempts);
             return true;
         }
         issuer = e.captain;
@@ -345,10 +502,16 @@ final class TeamPhaseDirector {
             }
         }
         // The draft already has independent minimum fire. No hypothetical side window entered its snapshot.
-        if (plan.phase() == HOLD_FIRE && covered(level, e, null, now)) {
+        boolean offerGate = plan.phase() == HOLD_FIRE && covered(level, e, null, now);
+        int offers = 0;
+        if (offerGate) {
             for (var sample : samples) {
-                if (!TeamExposureDirector.eligible(plan, sample)) continue;
+                if (!TeamExposureDirector.eligible(plan, sample)) {
+                    if (TacticalTrace.enabled()) TeamExposureDirector.traceSkipped(level, e, plan, sample);
+                    continue;
+                }
                 var id = UUID.fromString(sample.id());
+                offers++;
                 exposure = TeamExposureDirector.offer(level, e, e.members.get(id), team.get(id), map, field, plan,
                         personal.get(id), now);
                 if (exposure == null) continue;
@@ -358,7 +521,8 @@ final class TeamPhaseDirector {
             }
         }
         TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_PHASE", "plan", now, "phase", plan.phase(),
-                "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire(), "members", team.size(), "movers", reserved.size());
+                "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire(), "members", team.size(), "movers", reserved.size(),
+                "attempts", attempts, "offers", offers, "offerGate", plan.phase() != HOLD_FIRE ? "NOT_HOLD" : offerGate ? "OPEN" : "NO_COVERED");
         for (var id : team.keySet()) {
             var a = order(id);
             TacticalTrace.log(level, e, e.members.get(id), "TEAM_ASSIGN", "plan", now, "duty", a.duty(),

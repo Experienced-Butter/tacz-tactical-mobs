@@ -36,7 +36,7 @@ final class CoverCoordinator {
     /** Twelve seconds without a confirmed hit is the bounded independent pressure fallback. */
     static final long STALE_HIT_TICKS = 240;
     private static final BattleEnvironment OPEN = BattleEnvironment.of(EnvironmentKind.OPEN);
-    private record Report(Point eye, long tick) {}
+    private record Report(Point eye, long tick, String source) {}
     private final Map<UUID, Report> reports = new HashMap<>();
     private UUID focus;
     private long nextPlan;
@@ -49,13 +49,17 @@ final class CoverCoordinator {
     List<Point> threats = List.of();
 
     void remember(UUID enemy, Point eye, long now) {
+        remember(enemy, eye, now, "TEAM_VISUAL_EYE");
+    }
+
+    private void remember(UUID enemy, Point eye, long now, String source) {
         if (enemy == null || eye == null || now < 0 || !Double.isFinite(eye.x())
                 || !Double.isFinite(eye.y()) || !Double.isFinite(eye.z())) return;
         var previous = reports.get(enemy);
         if (previous != null && previous.tick > now) return;
         boolean moved = previous == null || !previous.eye.equals(eye);
         if (!moved && previous.tick == now) return;
-        reports.put(enemy, new Report(eye, now));
+        reports.put(enemy, new Report(eye, now, source));
         // A stationary primary still refreshes its real timestamp, but cannot reorder the flank list.
         if (moved || !enemy.equals(observedPrimary)) reportsChanged = true;
     }
@@ -71,7 +75,7 @@ final class CoverCoordinator {
         // A feet sample is a fallback only. Keep exact eyes on a tie, and never promote a hit sector.
         if (target != null && lastSeen != null && seenAt >= 0 && seenAt <= now && now - seenAt <= MEMORY
                 && (last == null || last.tick < seenAt)) {
-            remember(target, point(lastSeen.add(0, Stance.STANDING.eyeHeight, 0)), seenAt);
+            remember(target, point(lastSeen.add(0, Stance.STANDING.eyeHeight, 0)), seenAt, "LAST_SEEN_FEET");
         }
         snapshotAt = now;
         // Expiry and feet fallback run every tick. Only reuse the immutable geometry, never a firing grant.
@@ -96,6 +100,13 @@ final class CoverCoordinator {
     Point observed(UUID target, long now, int maxAge) {
         var report = reports.get(target);
         return report != null && report.tick <= now && now - report.tick <= maxAge ? report.eye : null;
+    }
+
+    /** No refresh, point lookup by the caller, or implicit promotion of a clue to an observation. */
+    P0Diagnostics.Report reportInfo(UUID target, long now) {
+        var report = reports.get(target);
+        return report == null ? new P0Diagnostics.Report("NONE", -1)
+                : new P0Diagnostics.Report(report.source, P0Diagnostics.age(now, report.tick));
     }
 
     /** Bounded primary-first selection view; the defensive snapshot above is never truncated. */
