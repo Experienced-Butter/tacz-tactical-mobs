@@ -38,3 +38,12 @@
 - `TEAM_COMMAND_GAP=977`：红有弹330/空匣106/UNFIT1；蓝有弹325/空匣215。`TEAM_RECOVERY_SCAN=1`红`ENDPOINT_FILTERED`。
 - P3 `OFFER_REJECTED=8`全`FIRING_POINT|NOT_SINGLE_STEP`；无OFFER_ACCEPTED/TEAM_EXPOSURE射击，真实出弹仍0。P4 `PROXIMITY_SCAN`存在但CQB_*全0，真实CQB正向仍0。
 - 仍需真实健康窗口：核对`OPEN_RELOAD_RETURN_SUCCESSOR PLAN_EXPIRED → WAIT_NEW_COVER → RESUME_NEW_COVER`、同计划独立`TEAM_SHOT`的shooter/shotTick/support=DIRECT_FIRE或SUPPRESSIVE_FIRE、等待期间无移动、恢复后位置缩短与预算不重置，以及最终IN_RANGE/ARRIVED后正常planner真实复出FIRE/TEAM_SHOT/DAMAGE。关闭开关和非arena对照仍待实机/回归确认。目标active、任务板in_progress。
+
+## 5. 第21轮修订版追加两局：仍无合格触发窗口
+
+同一`dbe7467`修订构建/JAR788104/4AC01DED…，三开关、同人工岛与line_infantry镜像，各约545s到开战约11042/11036tick手动停，无自然终局。两局均无GRANT，`OPEN_RELOAD_RETURN_SUCCESSOR=0`，未实际执行新直射支撑。
+
+- 第1局红`6c157d`蓝`072357`，约11042tick：红5蓝6、红83.25/168蓝121.25/168、红48发7中蓝105发15中；FIRE153/TEAM_SHOT125/DAMAGE41/DEATH3。日志[live-successor-v2-no-grant-11042.log](../astra/live-successor-v2-no-grant-11042.log)。`OPEN_RELOAD_REQUEST=2`，均蓝MG `BUSY cover=UNAVAILABLE safe=true`；无GRANT/RETURN。`TEAM_COMMAND_GAP=1188`：红有弹540；蓝有弹541/空匣107。`TEAM_RECOVERY_SCAN=1`红`NO_ADJACENT`。P3 `OFFER_REJECTED=5`：3次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`、2次`PINNED`，无ACCEPTED/实弹。P4 `PROXIMITY_SCAN=224`，CQB全0。
+- 第2局红`69bb9e`蓝`8362c7`，约11036tick：红2蓝5、红39.75/168蓝100.75/168、红95发11中蓝111发22中；FIRE206/TEAM_SHOT131/DAMAGE60/DEATH7。日志[live-successor-v2-no-request-11036.log](../astra/live-successor-v2-no-request-11036.log)。`OPEN_RELOAD_REQUEST=0`；旧硬掩体换弹请求`NO_HARD_COVER=529`，没有进入开放换弹。`TEAM_COMMAND_GAP=762`：红有弹215/UNFIT1；蓝有弹439/空匣106/UNFIT1。`TEAM_RECOVERY_SCAN=1`红`NO_ADJACENT`。P3 `OFFER_REJECTED=2`全`LANE_ALLY|NOT_SINGLE_STEP`，无接受/实弹。P4 `PROXIMITY_SCAN=224`：OPEN8/NO_CAPTAIN216，CQB全0。
+
+截至本轮修订版累计两局正常回归均无合格GRANT；连同前版四局，共六局显式successor启用均没有得到可执行续行的真实窗口。不能据此评价可达性修复在实机上的恢复率，也不能将任何授权/移动/计划重发当作复出实弹；需继续等待健康低弹、独立压制或直射覆盖、计划租期与返程同时满足的真实局。
