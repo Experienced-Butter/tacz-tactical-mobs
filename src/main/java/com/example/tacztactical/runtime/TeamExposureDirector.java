@@ -171,6 +171,21 @@ final class TeamExposureDirector {
                 && Math.abs(hide.x() - out.x()) + Math.abs(hide.z() - out.z()) == 1;
     }
 
+    /** Single cardinal step from an arrived hide. The exit cell starts half a block from
+     * its centre, but the actor still needs cover until arrival. Veto only: two samples
+     * on the intended line cannot guarantee protection on the actual tick-by-tick walk. */
+    static PeekController.Protection approachCheck(Field field, Vec3 start, Foot exit, List<Point> threats) {
+        var end = CoverField.center(exit);
+        var delta = start.subtract(end);
+        double longitudinal = Math.max(Math.abs(delta.x), Math.abs(delta.z));
+        if (!(longitudinal > .5)) throw new IllegalArgumentException("expected adjacent hide");
+        var edge = end.add(delta.scale(.5 / longitudinal));
+        var check = PeekController.protectionCheck(field, edge, STANDING, threats);
+        if (check != PeekController.Protection.COVERED) return check;
+        double middle = (.5 + PeekController.ARRIVAL_RADIUS) / 2;
+        return PeekController.protectionCheck(field, end.add(delta.scale(middle / longitudinal)), STANDING, threats);
+    }
+
     // An already failed initial check. Only reread cheap predicates, never the protection geometry.
     private static String initialReasons(Encounter e, Encounter.Member m, Pillager p, Foot hide, Observation own, long now) {
         var why = new StringJoiner("|").setEmptyValue("NOT_PROTECTED");
@@ -230,6 +245,11 @@ final class TeamExposureDirector {
             if (!singleStep(hide, peek)) { failed.add("NOT_SINGLE_STEP"); continue; }
             var candidate = new TeamExposureDirector(m.id, draft, new Candidate(key, hide), peek, source, now);
             if (!candidate.windowOpen(level, e, field, p, m, now, failed)) continue;
+            var approach = approachCheck(field, p.position(), peek.feet(), e.cover.threats);
+            if (approach != PeekController.Protection.COVERED) {
+                failed.add("APPROACH_" + peek.side() + "_" + approach);
+                continue;
+            }
             if (!CoverCoordinator.reserve(level, e, m, key, hide, now)) { failed.add("RESERVATION"); continue; }
             TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_OFFER_ACCEPTED", "plan", draft.issuedAt(),
                     "offered", true, "source", source.source(), "reporter", source.reporter(),

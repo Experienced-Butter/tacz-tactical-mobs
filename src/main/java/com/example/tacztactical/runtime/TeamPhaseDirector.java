@@ -487,7 +487,9 @@ final class TeamPhaseDirector {
                     || !SquadManager.get(level).occupancy.free(e.id, m.id, null, out, now)
                     || !level.noCollision(p, p.getBoundingBox().move(base.subtract(p.position())).expandTowards(exit.subtract(base))))
                 continue;
-            if (FireControl.laneFrom(level, e, p, eye, report)) return true;
+            if (FireControl.laneFrom(level, e, p, eye, report)
+                    && TeamExposureDirector.approachCheck(field, base, out, e.cover.threats)
+                    == PeekController.Protection.COVERED) return true;
         }
         return false;
     }

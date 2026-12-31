@@ -116,9 +116,11 @@ final class PeekController {
         m.avoidUntil = now + 40;
     }
 
+    static final double ARRIVAL_RADIUS = .32;
+
     static boolean arrived(Vec3 pos, Foot f) {
         return Math.floor(pos.x) == f.x() && Math.floor(pos.z) == f.z() && Math.abs(pos.y - f.y()) <= .2
-                && pos.subtract(CoverField.center(f)).horizontalDistanceSqr() <= .32 * .32;
+                && pos.subtract(CoverField.center(f)).horizontalDistanceSqr() <= ARRIVAL_RADIUS * ARRIVAL_RADIUS;
     }
 
     /** A grid-centre ray is not a witness for the actor's actual position, even within the arrival radius. */
