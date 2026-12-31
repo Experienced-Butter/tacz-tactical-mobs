@@ -83,3 +83,6 @@
 ### 新的Astra审查失败记录
 
 - 应用户建议派 `astra-rejoin-audit`（gpt-6.3-astra，static review only，不构建/不改源码）审查返程运行时的启动、覆盖回执、生命周期、移动/禁射与测试缺口。其运行21个完整响应步骤后因250K上下文上限`INVALID_REQUEST`失败，未写`P1_REJOIN_ASTRA_REVIEW.md`，无交卷。此前 `astra-open-reload-hardening`、`astra-open-reload-rejoin` 也都失效。现阶段不再派会大段读取`TeamPhaseDirector.java`的开放式审查；若再用Astra，应限定为小文件/小片段的单一实现或测试任务，主线负责实机与集成。
+
+- 修复版第三局：红`abf886`蓝`51a987`，约396s到开战后约8098tick手动停；红4蓝5、红53.47/168蓝73.25/168、红60发15中蓝123发19中；`FIRE=183, TEAM_SHOT=140, DAMAGE=64, DEATH=5`。原始 [live-p1-rejoin-fixed-no-grant-8098.log](../astra/live-p1-rejoin-fixed-no-grant-8098.log)。`OPEN_RELOAD_REQUEST=9`：蓝RIFLEMAN `NO_COVERAGE cover=UNAVAILABLE safe=true`2次、红CAPTAIN同类7次；仍无GRANT、无RETURN。修复版累计三局无合法授予窗口；不将无窗口算返程失败或成功。
+- 用户随后明确要求把P1–P4剩余任务交给Astra子代理执行。主代理不再自行抢做实现，只负责隔离工作树/任务派发、集成审查、串行全量构建与真实专服验收。Astra各自在独立工作树工作，禁止触碰主线`run/`或启动共享专服。
