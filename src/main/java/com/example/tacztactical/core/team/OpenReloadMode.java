@@ -1,5 +1,7 @@
 package com.example.tacztactical.core.team;
 
+import java.util.function.Function;
+
 /** Server startup choice only. Neither an opt-in nor a walk request enables non-arena encounters. */
 public enum OpenReloadMode {
     OFF, STATIC_CONTROL, WALK_INTENT;
@@ -18,6 +20,21 @@ public enum OpenReloadMode {
 
     public static OpenReloadMode parse(String enabled, String walk) {
         return resolve(enabled, walk).mode;
+    }
+
+    /** Snapshot only the two experiment flags. Never propagate a property's value or exception text. */
+    public static Startup readStartup(Function<String, String> property) {
+        return resolve(readFlag(property, "tacztactical.openReload"),
+                readFlag(property, "tacztactical.openReload.walk"));
+    }
+
+    private static String readFlag(Function<String, String> property, String key) {
+        try {
+            return property.apply(key);
+        } catch (RuntimeException unreadable) {
+            // Includes SecurityException. Absence (null) would incorrectly enable static control for a failed walk read.
+            return "";
+        }
     }
 
     /** Null denotes absence. Reject malformed flags before evaluating dependencies. */

@@ -16,7 +16,9 @@
 | true | 缺省或 false | `STATIC_OPT_IN` | STATIC_CONTROL |
 | true | true | `WALK_OPT_IN` | WALK_INTENT |
 
-原因码不保留属性原文。本增量不改 `TeamPhaseDirector`，不会自动新增日志。主线可在启动处保留 `resolve` 结果，按遭遇记录原因码、arena 布尔值与生效模式；禁止回显原始属性。当前属性在调用解析器前读取，读取被拒应由主线在读取边界整体回退 OFF，不能将读失败的 walk 当成缺省。解析器只看两个最终值，启动脚本须另查重复 `-D` 或键名拼错。
+`TeamPhaseDirector` 在类初始化时各读取一次两个 JVM 属性，只保留固定原因码。读取抛出运行时异常（包括 `SecurityException`）与该项值非法同样处理：`INVALID_ENABLED` 或 `INVALID_WALK`，模式 OFF；两项都失败时主开关优先。读取 walk 失败不能当作缺省。启动脚本须另查重复 `-D` 或键名拼错。
+
+建立 arena 指挥时，原 `OPEN_RELOAD_MODE` 事件在 `maxTravel` 后追加 `startup=<原因码>`，`mode` 仍为遭遇生效模式。不记录属性原文或异常消息。此事件不在 JVM 启动瞬间输出，非 arena 不新增事件；未见事件不能推断配置为 OFF。
 
 ## 为什么只保留步行实验
 

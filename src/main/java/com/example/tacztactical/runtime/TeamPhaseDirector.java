@@ -93,9 +93,8 @@ final class TeamPhaseDirector {
     private final Map<UUID, Candidate> reserved = new HashMap<>();
     private final Map<UUID, EngagementBand> bands = new HashMap<>();
     private final Map<UUID, Long> shots = new HashMap<>();
-    private static final OpenReloadMode OPEN_MODE = OpenReloadMode.parse(System.getProperty("tacztactical.openReload"),
-            System.getProperty("tacztactical.openReload.walk"));
-    private static final boolean WALK = OPEN_MODE == OpenReloadMode.WALK_INTENT;
+    private static final OpenReloadMode.Startup OPEN_STARTUP = OpenReloadMode.readStartup(System::getProperty);
+    private static final boolean WALK = OPEN_STARTUP == OpenReloadMode.Startup.WALK_OPT_IN;
     private OpenReloadPolicy open;
     private final Map<UUID, ItemStack> shotHands = new HashMap<>();
     private record ReloadWatch(Lease lease, ItemStack hand, OpenReloadPolicy.Gun before,
@@ -1231,12 +1230,13 @@ final class TeamPhaseDirector {
             awaitingRearm.clear();
             shotHands.clear();
             e.openSquadCommand(level, e.captain, now);
-            var mode = OPEN_MODE.forEncounter(e.arena);
+            var mode = OPEN_STARTUP.forEncounter(e.arena);
             open = mode == OpenReloadMode.OFF ? null : new OpenReloadPolicy();
             coverShots.clear();
             if (e.arena) TacticalTrace.log(level, e, null, "OPEN_RELOAD_MODE", "command", e.squadCommand.id(),
                     "mode", mode, "minWindow", OpenReloadPolicy.MIN_WINDOW, "maxTicks", OpenReloadPolicy.MAX_TICKS,
-                    "gain", OpenReloadPolicy.GAIN, "maxTravel", OpenReloadPolicy.MAX_TRAVEL);
+                    "gain", OpenReloadPolicy.GAIN, "maxTravel", OpenReloadPolicy.MAX_TRAVEL,
+                    "startup", OPEN_STARTUP.name());
         } else if (command != null && command.active()) {
             disbandCommand(level, e, now, e.captain == null ? "captain_lost" : "captain_unavailable");
         }
@@ -1836,7 +1836,7 @@ final class TeamPhaseDirector {
         if (WALK) p.getMoveControl().setWantedPosition(goal.x(), p.getY(), goal.z(), MovementState.WALK.speedMultiplier());
         TacticalTrace.log(level, e, m, "OPEN_RELOAD_TICK", "command", lease.commandId(), "request", lease.requestId(),
                 "requester", m.id, "plan", plan.issuedAt(), "coverers", lease.coverers(), "deadline", lease.until(),
-                "movement", OPEN_MODE, "pos", p.position(), "remaining", remaining,
+                "movement", OPEN_STARTUP.forEncounter(e.arena), "pos", p.position(), "remaining", remaining,
                 "progress", lease.travelled(), "sprint", p.isSprinting(), "aiming", state.aiming(), "reloading", state.reloading(),
                 "weapon", state.gunId(), "sameStack", true, "navActive", !p.getNavigation().isDone(),
                 "drawMs", state.drawCooldownMs(), "speedIntent", WALK ? MovementState.WALK.speedMultiplier() : 0,
