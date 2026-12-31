@@ -1586,6 +1586,50 @@ final class TeamPhaseDirector {
         return covered(level, e, mover, now, null, 0);
     }
 
+    /** Read-only explanation for a transient loss of the formal fire floor during an accepted sortie. */
+    private String floorAudit(ServerLevel level, Encounter e, long now) {
+        if (plan == null) return "NO_PLAN";
+        if (preparation.order() != null) return "PREPARING";
+        if (!focus.equals(e.target)) return "FOCUS_CHANGED";
+        if (!issuer.equals(e.captain)) return "ISSUER_CHANGED";
+        if (now < plan.issuedAt()) return "BEFORE_ISSUE";
+        if (now - plan.issuedAt() >= plan.leaseTicks()) return "LEASE_EXPIRED";
+        var out = new ArrayList<String>();
+        for (var m : e.members.values()) {
+            var a = order(m.id);
+            if (a == null || !a.activeFire() || m.id.equals(extra) || evading.contains(m.id)) continue;
+            var p = SquadManager.loaded(level, e, m.id);
+            if (p == null) { out.add(m.id + ":UNLOADED"); continue; }
+            var g = TaczGunAdapter.snapshot(p).orElse(null);
+            if (g == null || !operable(m, g)) { out.add(m.id + ":GUN_UNAVAILABLE"); continue; }
+            var why = new ArrayList<String>();
+            if (!fit(p)) why.add("UNFIT");
+            if (!still(m, p)) why.add("NOT_STILL");
+            if (now < m.relocateUntil) why.add("RELOCATING");
+            if (p.getDeltaMovement().horizontalDistanceSqr() >= .003) why.add("JITTER");
+            if (g.loadedRounds() <= 0) why.add("EMPTY");
+            if (!g.gunId().toString().equals(weapons.get(m.id))) why.add("WEAPON_CHANGED");
+            if (m.role.needsWarningShot() && !m.warned) why.add("NEEDS_WARNING");
+            if (g.loadedRounds() < a.minimumRounds())
+                why.add("LOW_AMMO=" + g.loadedRounds() + "/" + a.minimumRounds());
+            boolean lane = a.duty() == SUPPRESS ? pressure(level, e, m, p, now) != null : direct(level, e, m, p);
+            if (!lane) why.add(a.duty() == SUPPRESS ? "NO_AREA" : "NO_DIRECT");
+            boolean posed = a.duty() == SUPPRESS
+                    ? raised(m, g) && m.aimSince >= 0 && m.aimSince <= now : settledAim(e, m, g, now);
+            if (!posed) why.add(a.duty() == SUPPRESS ? "NOT_RAISED" : "NOT_SETTLED");
+            boolean canFire = g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot;
+            if (!canFire) why.add("NOT_READY");
+            Long receipt = shots.get(m.id);
+            if (!floorReady(posed, lane, canFire, plan.issuedAt(), receipt, now)) {
+                if (receipt == null || receipt < plan.issuedAt()) why.add("NO_RECEIPT");
+                else why.add("RECEIPT_AGE=" + (now - receipt));
+            }
+            out.add(m.id + ":" + (why.isEmpty() ? "CANDIDATE_OK" : String.join("+", why)));
+        }
+        return "need=" + plan.minimumFire() + ",shooters="
+                + (out.isEmpty() ? "NONE" : String.join(";", out));
+    }
+
     private boolean covered(ServerLevel level, Encounter e, Assignment mover, long now, UUID omit, int budgetTicks) {
         if (plan == null || preparation.order() != null || !focus.equals(e.target) || !issuer.equals(e.captain)
                 || now < plan.issuedAt() || now - plan.issuedAt() >= plan.leaseTicks()) return false;
@@ -1807,7 +1851,11 @@ final class TeamPhaseDirector {
             return true;
         }
         if (exposing(m.id)) {
-            if (plan != null && !covered(level, e, null, now)) exposure.withdraw(level, e, now, "floor_lost");
+            if (plan != null && !covered(level, e, null, now)) {
+                if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_FLOOR",
+                        "plan", plan.issuedAt(), "focus", focus, "audit", floorAudit(level, e, now));
+                exposure.withdraw(level, e, now, "floor_lost");
+            }
             if (exposure.execute(level, e, m, p, now)) exposure = null;
             return true;
         }

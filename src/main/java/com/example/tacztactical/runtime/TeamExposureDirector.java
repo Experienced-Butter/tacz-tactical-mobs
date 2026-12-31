@@ -323,7 +323,14 @@ final class TeamExposureDirector {
         if (phase == Phase.PEEK_OUT) {
             if (now - granted >= 14 || !ready) return "exit_timeout_or_unready";
             if (!at) {
-                if (!PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) return "early_exposure";
+                if (!PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) {
+                    if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_EARLY",
+                            "plan", issued, "sector", focus, "phase", phase, "pos", p.position(),
+                            "block", p.blockPosition(), "hide", cover.hide(), "exit", window.feet(),
+                            "exitCenter", CoverField.center(window.feet()), "grantedAge", now - granted,
+                            "windowSide", window.side(), "shots", burst.shots);
+                    return "early_exposure";
+                }
                 var aim = entry.point();
                 p.getLookControl().setLookAt(aim.x, aim.y, aim.z, 30, 25);
                 step(p, window.feet());
