@@ -1141,6 +1141,32 @@ final class TeamPhaseDirector {
         weapons.clear();
     }
 
+    /** Keep the team-owned authority exactly coextensive with a live, loaded CAPTAIN member. */
+    private void reconcileCommand(ServerLevel level, Encounter e, boolean captainPresent, long now) {
+        var command = e.squadCommand;
+        if (captainPresent) {
+            if (command != null && command.active() && command.captainId().equals(e.captain)) return;
+            if (command != null && command.active()) disbandCommand(level, e, now, "captain_changed");
+            e.openSquadCommand(level, e.captain, now);
+        } else if (command != null && command.active()) {
+            disbandCommand(level, e, now, e.captain == null ? "captain_lost" : "captain_unavailable");
+        }
+    }
+
+    /** Atomic captain-death/de-scope path: revoke all team-owned authority, then remove the command. */
+    void disbandCommand(ServerLevel level, Encounter e, long now, String reason) {
+        var command = e.squadCommand;
+        if (exposure != null) handOff(level, e, reason);
+        end(level, e, reason);
+        recovering = recoveryReload = false;
+        noFireFocus = null;
+        reliefArrival = null;
+        reliefFocus = null;
+        reliefUntil = -1;
+        retryAt = now;
+        if (command != null && command.active()) e.disbandSquadCommand(level, now, reason);
+    }
+
     void interrupt(ServerLevel level, Encounter e, Encounter.Member m) {
         evading.add(m.id);
         if (exposing(m.id)) handOff(level, e, "hazard");
@@ -1153,6 +1179,10 @@ final class TeamPhaseDirector {
         recovering = false;
         recoveryReload = false;
         evading.clear();
+        var liveCaptain = e.captain == null ? null : SquadManager.loaded(level, e, e.captain);
+        boolean captainPresent = liveCaptain != null && liveCaptain.isAlive() && e.members.containsKey(e.captain)
+                && e.members.get(e.captain).role == Role.CAPTAIN;
+        reconcileCommand(level, e, captainPresent, now);
         personal.entrySet().removeIf(s -> !e.members.containsKey(s.getKey()) || !s.getValue().fresh(e.target, now, FRESH));
         if (exposure != null && (cqb || map == null || e.withdrawing() || e.reactingToFirstContact(now)
                 || SquadManager.loaded(level, e, exposure.id) == null))
@@ -1168,8 +1198,8 @@ final class TeamPhaseDirector {
             end(level, e, cqb ? "cqb" : "search_react_or_withdraw");
             return false;
         }
-        var captain = SquadManager.loaded(level, e, e.captain);
-        boolean command = captain != null && e.members.containsKey(e.captain) && e.members.get(e.captain).role == Role.CAPTAIN;
+        var captain = liveCaptain;
+        boolean command = captainPresent;
         boolean withdrawal = command && e.command != null && e.command.canStart(now, true, true)
                 && (e.command.type() == OrderType.WITHDRAW_TEAM || e.command.type() == OrderType.WITHDRAW_REAR);
         var directive = e.directiveFor(now, command);

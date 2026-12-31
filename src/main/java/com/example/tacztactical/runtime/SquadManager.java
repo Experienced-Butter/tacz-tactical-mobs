@@ -91,6 +91,8 @@ final class SquadManager extends SavedData {
 
     void retire(ServerLevel level, Encounter e) {
         if (!squads.remove(e.id, e)) return;
+        long now = level != null ? level.getGameTime() : e.squadCommand == null ? 0 : e.squadCommand.openedAt();
+        e.phase.disbandCommand(level, e, now, "encounter_ended");
         occupancy.retire(e.id);
         e.state = CombatState.ENDED;
         for (var member : e.members.values()) {
@@ -128,6 +130,8 @@ final class SquadManager extends SavedData {
             var earlier = e.command;
             e.captain = null;
             e.clearOrders();
+            long now = level != null ? level.getGameTime() : e.squadCommand == null ? 0 : e.squadCommand.openedAt();
+            e.phase.disbandCommand(level, e, now, died ? "captain_down" : "captain_missing");
             if (died) TacticalTrace.log(level, e, member, "CAPTAIN_DOWN", "alive", e.members.size());
             TacticalTrace.commandClear(level, e, earlier, "captain_lost");
             TacticalTrace.log(level, e, member, "COMMAND_INTERRUPTED", "reason", died ? "captain_down" : "captain_missing");
