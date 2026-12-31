@@ -1,5 +1,7 @@
 package com.example.tacztactical.runtime;
 
+import com.example.tacztactical.config.TacticalConfig;
+
 import com.example.tacztactical.core.FocusPolicy;
 import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.MovementThreatPolicy;
@@ -78,6 +80,7 @@ final class TeamPhaseDirector {
     }
     private final RecoveryProbeBudget probeBudget = new RecoveryProbeBudget();
     private final RecoverySearchWindow extendedWindow = new RecoverySearchWindow();
+    private long lastRecoveryScanTrace = -1;
     private RecoveryRoute recoveryRoute;
     private Progress recoveryProgress;
     private int exposedTicks;
@@ -738,6 +741,9 @@ final class TeamPhaseDirector {
             if (low) lowIneligible++;
         }
         starts.sort(Comparator.comparing(s -> s.origin() == Origin.EXPOSED));
+        var scanAudit = RecoveryScanAudit.sample(e.arena,
+                e.arena && TacticalConfig.SPEC.isLoaded() && TacticalTrace.enabled(),
+                starts.size(), now, lastRecoveryScanTrace);
         var squadFeet = new HashSet<Foot>();
         if (!starts.isEmpty()) for (var ally : team.values()) squadFeet.add(foot(ally));
         for (var start : starts) {
@@ -763,7 +769,7 @@ final class TeamPhaseDirector {
                 return purpose != null && RecoveryManeuverPolicy.useful(purpose, here, remaining, fireRange)
                         && eta(pos.distanceTo(CoverField.center(hide)))
                         <= RecoveryManeuverPolicy.routeMaxEta(origin, purpose, here - remaining);
-            });
+            }, scanAudit);
             for (var c : hides) {
                 candidates++;
                 if (c.hide().equals(foot(p))) { same++; continue; }
@@ -782,6 +788,7 @@ final class TeamPhaseDirector {
                 if (ordinal == RecoverySearchWindow.Pool.ALLY) { allyReject++; continue; }
                 probes.add(new Probe(c, purpose, remaining, ceiling, ordinal));
             }
+            if (scanAudit != null) scanAudit.endpoints(probes.size());
             var windowSlots = extendedWindow.take(id, gate.focus(), foot(p), pool.size());
             for (var probe : probes) {
                 var c = probe.cover();
@@ -931,6 +938,10 @@ final class TeamPhaseDirector {
         }
         probeBudget.finish(best != null, !spares.isEmpty() && spare.count() == 0,
                 !departures.isEmpty() && departureChecks == 0);
+        if (scanAudit != null) {
+            lastRecoveryScanTrace = now;
+            TacticalTrace.log(level, e, null, "TEAM_RECOVERY_SCAN", scanAudit.fields(samples.size(), starts.size(), checks));
+        }
         if (best != null) {
             var m = e.members.get(UUID.fromString(best.member().id()));
             var c = best.cover();

@@ -147,9 +147,15 @@ final class CoverField implements Field {
 
     List<Candidate> candidates(List<Point> threats, double[] nearest, int[] segments, Set<String> reserved,
                                Predicate<Foot> preferred) {
+        return candidates(threats, nearest, segments, reserved, preferred, null);
+    }
+
+    List<Candidate> candidates(List<Point> threats, double[] nearest, int[] segments, Set<String> reserved,
+                               Predicate<Foot> preferred, RecoveryScanAudit audit) {
         var cells = new ArrayList<Integer>();
         for (int i = 0; i < nearest.length; i++) {
             if (nearest[i] < 0) continue;
+            if (audit != null) audit.dryCell();
             int x = i % map.width(), z = i / map.width();
             for (int d = 0; d < 4; d++) {
                 int nx = x + DX[d], nz = z + DZ[d];
@@ -165,31 +171,52 @@ final class CoverField implements Field {
             int x = i % map.width(), z = i / map.width();
             Foot hide = cellFoot(i);
             var face = CoverTactics.assess(this, hide, threats).face().orElse(null);
-            if (face == null || !map.inside(x + face.dx(), z + face.dz())) return null;
-            int root = segments[map.index(x + face.dx(), z + face.dz())];
-            if (root < 0) return null;
+            if (face == null) {
+                if (audit != null) audit.missingFace();
+                return null;
+            }
+            int nx = x + face.dx(), nz = z + face.dz();
+            int root = map.inside(nx, nz) ? segments[map.index(nx, nz)] : -1;
+            if (root < 0) {
+                if (audit != null) audit.invalidSegment();
+                return null;
+            }
             String id = (map.originX() + root % map.width()) + ":" + (map.originZ() + root / map.width());
-            return reserved.contains(id) ? null : new Candidate(id, hide);
-        });
+            if (reserved.contains(id)) {
+                if (audit != null) audit.reservedSegment();
+                return null;
+            }
+            return new Candidate(id, hide);
+        }, audit);
     }
 
     /** Stable priority within the existing budget. Only assessment can produce a hide. */
     static <T> List<T> scan(List<Integer> nearestFirst, IntPredicate preferred, IntFunction<T> assess) {
+        return scan(nearestFirst, preferred, assess, null);
+    }
+
+    static <T> List<T> scan(List<Integer> nearestFirst, IntPredicate preferred, IntFunction<T> assess,
+                            RecoveryScanAudit audit) {
         final int maxChecks = 96, maxHides = 32;
         List<Integer> order = nearestFirst;
+        int priority = -1;
         if (preferred != null && nearestFirst.size() > maxHides) {
             order = new ArrayList<>(nearestFirst.size());
             var deferred = new ArrayList<Integer>();
             for (var i : nearestFirst) (preferred.test(i) ? order : deferred).add(i);
+            priority = order.size();
             order.addAll(deferred);
         }
         var result = new ArrayList<T>();
         int checks = 0;
         for (int i : order) {
-            if (++checks > maxChecks || result.size() >= maxHides) break;
+            if (checks >= maxChecks || result.size() >= maxHides) break;
+            checks++;
             T hide = assess.apply(i);
             if (hide != null) result.add(hide);
         }
+        if (audit != null) audit.scanned(order.size(), priority, checks, result.size(),
+                checks == maxChecks, result.size() == maxHides);
         return result;
     }
 }
