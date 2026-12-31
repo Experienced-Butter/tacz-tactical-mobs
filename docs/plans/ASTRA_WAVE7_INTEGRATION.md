@@ -57,3 +57,14 @@
 - 第3局日志[live-successor-no-grant-11065.log](../astra/live-successor-no-grant-11065.log)：红`259a00`蓝`7bf67b`，约11065tick；红4蓝6、红57/168蓝126.93/168、红50发8中蓝120发18中；FIRE170/TEAM_SHOT132/DAMAGE49/DEATH4。`OPEN_RELOAD_REQUEST=18`全为蓝MG `7bf67b NO_COVERAGE cover=UNAVAILABLE safe=true`；`GRANT/END/OBSERVED/RETURN_*`全0。`TEAM_COMMAND_GAP=448`；`TEAM_RECOVERY_SCAN=104`全蓝`NO_ADJACENT`；P3无offer拒绝/接受事件；P4 `PROXIMITY_SCAN=225`全远距（OPEN114/NO_CAPTAIN111），CQB全0。
 - 第4局日志[live-successor-no-grant-11055.log](../astra/live-successor-no-grant-11055.log)：红`91a0ef`蓝`f3e4a0`，约11055tick；红3蓝6、红38.88/168蓝97/168、红38发12中蓝115发22中；FIRE153/TEAM_SHOT144/DAMAGE63/DEATH5。`OPEN_RELOAD_REQUEST=17`：蓝MG `f3e4a0 NO_COVERAGE`10次、`BUSY`7次；GRANT/RETURN仍0。`TEAM_COMMAND_GAP=648`（全蓝：有弹324/空匣108/UNFIT216）；`TEAM_RECOVERY_SCAN=0`；P3 `OFFER_REJECTED=4`全`PINNED`，无接受/出弹；P4 `PROXIMITY_SCAN=224`（OPEN116/NO_CAPTAIN108），CQB全0。
 - 累计四局显式successor启用全部未获合法GRANT，原因是真实`NO_COVERAGE/BUSY`等预检拒绝，并非续行逻辑拒绝。新属性尚无单独启动确认日志，也无任何真实`OPEN_RELOAD_RETURN_SUCCESSOR`事件；继续不将纯测试/构建通过称为实机成功。自然终局、P1复出实弹、P3实弹、P4 CQB正向仍待完成。
+
+## 5. 第19轮：真实GRANT后队友（队长）受伤致计划连带撤销，物理装填仍完成
+
+原始日志：[live-successor-gun-health-revoke-11096.log](../astra/live-successor-gun-health-revoke-11096.log)。仍是最新构建a88a35d（代码292be43/JAR784773/0F331395…）三开关显式开启。红`e4e064`蓝`fe023d`，约546s到开战约11096tick手动停：红4蓝6、红69.75/168蓝120/168、红35发9中蓝119发17中；FIRE154/TEAM_SHOT111/DAMAGE49/DEATH4、无自然结果。
+
+- tick235074蓝RIFLEMAN `13bd66`（M4A1低弹mags?）获真实`OPEN_RELOAD_GRANT request=1 command=f2a19a78-e82b-4279-b715-85928e2939c7 plan=235073`，真实coverer MG `5940c57c`；standoff41.76 target47.76 goal`XZ[23.4597,102.5933]` deadline235114。
+- 实际38tick换弹中，25条`OPEN_RELOAD_TICK`全部reloading=true/sameStack=true；窗口真实压制6发。tick235099蓝队长`8e0763`（未死）被真实`tacz.bullet`打至health7.82再6.62，下一tick readiness为`fit=false,ready=false,live=false`，其余多人仍可战。`invalid()`跳过正在换弹的`13bd66`后，发现另一名正式活跃火力成员/队长不合格，返回`gun_or_health`，于tick235099撤销整份计划租约；这是**队友/队长受伤导致的计划连带撤销**，不是换弹者本人受伤或超时。
+- `OPEN_RELOAD_END tick235099 reason=gun_or_health started=true blocked=false progress3.15 pos23.45,62,99.82 ticks=25 shotTicks=6 suppressionShots=6 directShots=0 reloading=true`。TaCZ物理装填未中断，tick235112 `OBSERVED sameStack=true before=10 after=31 gained=true elapsed=38 matched=true range42 duty=OVERWATCH canFire=true sameFocus=true observedXZ45.15`。
+- 同tick235112因仍是新有效command/focus且已同枪增弹，正常创建`RETURN_REQUEST`（startXZ23.5710,96.5944 threatXZ24.3459,54.8385 range42）；但旧计划在235099已结束，新计划235105尚无新的真实SUPPRESS回执，旧coverShots已清空，`armedCover=false`使策略在同一tick立即`RETURN_END reason=NO_COVER pos23.45,62,99.98 travelled=0.00 elapsed=0`。没有`RETURN_START/TICK/SUCCESSOR`，故未移动、未续行；这正确阻止了无独立真实掩护时借旧授权复出。
+
+至此P1真实撤销样本更完整：受伤的是换弹者本身（trial4/625299）、返程所属计划自然到期（10379c）、成功装填后因计划过期之外原因无法延续、以及本次同计划队友/队长受伤连带撤销。每次均真实回执对账，仍无复出实弹；需等待换弹者、关键队友、独立压制者和合法计划同时持续足够的真实窗口。本轮P2 `TEAM_COMMAND_GAP=1091`、`TEAM_RECOVERY_SCAN=0`；P3无offer事件、P4邻距225条全远距/CQB全0。
