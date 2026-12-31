@@ -8,11 +8,29 @@ import java.util.Set;
 import java.util.UUID;
 
 import static com.example.tacztactical.core.team.RecoveryManeuverPolicy.EXTRA_PATHS_PER_MOVER;
+import static com.example.tacztactical.core.team.RecoveryManeuverPolicy.SCREENED_ADVANCE_ETA;
 
 /** Per squad. Rotate only expensive candidate checks; never retain a route or authorization. */
 public final class RecoverySearchWindow {
     private record Cursor(UUID focus, Foot start, int next) {}
     private final Map<UUID, Cursor> cursors = new HashMap<>();
+
+    /** One mover, one decision. Same-cell candidates have already been removed, so a match
+     * in the squad's current feet must be an ally, even without a cover reservation. */
+    public static final class Pool {
+        public static final int ALLY = -2, ORDINARY = -1;
+        private final Set<Foot> squadFeet;
+        private int extended;
+
+        public Pool(Set<Foot> squadFeet) { this.squadFeet = Set.copyOf(squadFeet); }
+
+        public int ordinal(Foot hide, int lowerBound) {
+            if (squadFeet.contains(hide)) return ALLY;
+            return lowerBound > SCREENED_ADVANCE_ETA ? extended++ : ORDINARY;
+        }
+
+        public int size() { return extended; }
+    }
 
     public record Window(int offset, int size) {
         public boolean includes(int ordinal) {
