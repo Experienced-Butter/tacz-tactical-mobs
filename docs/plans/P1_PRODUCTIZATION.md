@@ -34,3 +34,19 @@
 2. 双开时在同进程交替创建 arena 与普通遭遇，确认普通遭遇始终 OFF、无实验授权和实验后撤；默认档在两类遭遇也应如此。保留普通换弹和正常火力对照，不把它们算作实验。
 3. 静态和步行在相同条件下分别采真实授权；按同一持枪者和枪实例串起 GRANT、TaCZ reloading 连续性、逐 tick 位移与 sprint、同枪增弹、返程及后续合法 AIMED/SUPPRESS FIRE 回执。对账 FIRE、TEAM_SHOT、OPEN_RELOAD_SHOT、OBSERVED；无窗口单列，不强制授权。
 4. 覆盖丢失、受伤/压力、超时/计划结束、队长阵亡分别核对撤销及后续物理结果。无自然样本的仅标回归覆盖或待采样，真实复出证据齐备前不放宽默认值。
+
+## Wave3 根因复核（7474 tick）
+
+最新只读日志 [`live-wave3-diagnostics-and-exposure-7474.log`](../astra/live-wave3-diagnostics-and-exposure-7474.log) 的两条模式事件均为 `mode=WALK_INTENT startup=WALK_OPT_IN`，所以不是启动配置未生效。该局 `OPEN_RELOAD_REQUEST=34` 全由红 CAPTAIN 发起，拒绝均为 `cover=UNAVAILABLE safe=false decision=UNSAFE_ROUTE`；候选有时为一个、有时为空。代码中的拒绝链为：先要求硬掩体不可用、合法低弹/健康/计划/真实 SUPPRESS 覆盖，再要求 `openPath` 证明平直走廊；任何未知或不安全格都 fail-closed。`safe=false` 不是“已找到可走路线但没触发”，而是没有取得路线安全证明。
+
+同一时段后续 readiness 可见 CAPTAIN `rounds=1`、`fit=true` 但 `ready=false`，原因是 `LOW_SUPPRESS_AMMO|NEXT_SHOT|RELOCATE`；另有成员因 `HEALTH` 或 `OUTOFRANGE` 不合格。这些是计划/战斗条件，不构成 route 判定缺陷。当前证据不能把“候选为空”归因于导航 bug：候选是硬掩体搜索结果，`UNSAFE_ROUTE` 则由直退走廊或危险/占位/碰撞/指挥距离任一检查失败产生。
+
+### 不降门槛的验收夹具
+
+下次真实采样必须同时保留同一请求的 `plan/requester/cover/safe/candidates/decision`，并在相邻 tick 采集 `TEAM_MEMBER_READINESS`、路线起点/目标、`openPath` 失败类别（建议新增只读原因字段，不记录实体 NBT）。至少准备三类场景：
+
+1. **合法路线**：硬掩体不可用，平坦无 TNT、无占位/碰撞、导航完成、队长在指挥距离内；应得到 `safe=true`，随后才可能 GRANT。
+2. **故意阻断**：仅改变一个条件（例如走廊占位或危险格），应保持 `safe=false/UNSAFE_ROUTE`，证明 fail-closed。
+3. **覆盖不足**：路线安全但没有满足真实 SUPPRESS 预算的 coverer，应得到 `NO_COVERAGE`，不能混同为 `UNSAFE_ROUTE`。
+
+在没有这三类对照和真实 GRANT 前，不改硬掩体、覆盖、健康、射程、真实回执或默认开启策略；WALK 继续限于实验，sprint 继续不开放。
