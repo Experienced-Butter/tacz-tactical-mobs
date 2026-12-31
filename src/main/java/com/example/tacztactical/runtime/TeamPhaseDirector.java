@@ -28,6 +28,7 @@ import com.example.tacztactical.core.team.RecoverySearchWindow;
 import com.example.tacztactical.core.team.TeamPhasePlan;
 import com.example.tacztactical.core.team.TeamPhasePlan.Assignment;
 import com.example.tacztactical.core.team.TeamPhasePlanner;
+import com.example.tacztactical.core.team.ExposureOfferPolicy;
 import com.example.tacztactical.core.team.TeamReadinessPolicy;
 import com.example.tacztactical.core.team.TeamSnapshot;
 import com.example.tacztactical.core.team.TeamSnapshot.*;
@@ -53,7 +54,7 @@ import static com.example.tacztactical.core.team.TeamPhasePlan.Profile.*;
 
 /** Arena only. One ordinary lease; the existing conflict director is the sole emergency owner. */
 final class TeamPhaseDirector {
-    private static final int FRESH = 12, START_WAIT = 5, SHOT_TTL = 8;
+    private static final int FRESH = 12, START_WAIT = 5, SHOT_TTL = ExposureOfferPolicy.SHOT_TTL;
     private static final EngagementBand MISSING = new EngagementBand(1, 1);
     private TeamPhasePlan plan;
     private final TeamReadinessPolicy preparation = new TeamReadinessPolicy();
@@ -1336,25 +1337,13 @@ final class TeamPhaseDirector {
                     "start", now, "until", now + TeamReadinessPolicy.TICKS, "observedAt", reserve.observedAt(),
                     "focus", focus, "members", reserve.guns().keySet());
         }
-        // The draft already has independent minimum fire. No hypothetical side window entered its snapshot.
-        boolean offerGate = plan.phase() == HOLD_FIRE && understudy.order() == null && noReload
-                && plan.assignments().values().stream().noneMatch(a -> a.duty() == RELOAD)
-                && covered(level, e, null, now, null, 30);
-        int offers = 0;
-        if (offerGate) {
-            for (var sample : samples) {
-                if (!TeamExposureDirector.eligible(plan, sample)) {
-                    if (TacticalTrace.enabled()) TeamExposureDirector.traceSkipped(level, e, plan, sample);
-                    continue;
-                }
-                var id = UUID.fromString(sample.id());
-                offers++;
-                if (offer(level, e, team, map, field, id, now)) break;
-            }
-        }
+        // A fresh plan cannot yet have a completed tick of fixed fire. Only reviewHold may
+        // publish a sortie, after rechecking the live floor and the current firing receipts.
+        boolean waiting = plan.phase() == HOLD_FIRE && understudy.order() == null && noReload
+                && plan.assignments().values().stream().noneMatch(a -> a.duty() == RELOAD);
         TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_PHASE", "plan", now, "phase", plan.phase(),
                 "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire(), "members", team.size(), "movers", reserved.size(),
-                "attempts", attempts, "offers", offers, "offerGate", plan.phase() != HOLD_FIRE ? "NOT_HOLD" : offerGate ? "OPEN" : "NO_COVERED");
+                "attempts", attempts, "offers", 0, "offerGate", plan.phase() != HOLD_FIRE ? "NOT_HOLD" : waiting ? "WAIT_RECEIPT" : "BUSY");
         for (var id : team.keySet()) {
             var a = order(id);
             TacticalTrace.log(level, e, e.members.get(id), "TEAM_ASSIGN", "plan", now, "duty", a.duty(),
@@ -1450,7 +1439,7 @@ final class TeamPhaseDirector {
                 var p = team.get(id);
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
                 if (spare && a.activeFire() && operable(m, g) && 3L * g.loadedRounds() < g.capacity()
-                        && covered(level, e, null, now, id, 8)) {
+                        && covered(level, e, null, now, id, FloorUse.RETAINED)) {
                     boolean reload = g.magazine() < g.capacity() && protectedHere(new CoverField(level, map), p, e.cover.threats);
                     plan = review.rotate(prior, now, id.toString(), g.loadedRounds(), g.capacity(), reload, true);
                     if (plan != prior) {
@@ -1491,9 +1480,12 @@ final class TeamPhaseDirector {
                 return;
             }
         }
-        long age = now - plan.issuedAt();
-        if (understudy.order() != null || age <= 0 || age % 4 != 0 || plan.leaseTicks() - age < 30
-                || !covered(level, e, null, now, null, 30)) return;
+        if (understudy.order() != null || !ExposureOfferPolicy.due(plan, now)) return;
+        boolean supported = covered(level, e, null, now, null, FloorUse.SORTIE);
+        if (TacticalTrace.enabled()) TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_EXPOSURE_REVIEW",
+                "plan", plan.issuedAt(), "age", now - plan.issuedAt(), "minimumFire", plan.minimumFire(),
+                "supported", supported);
+        if (!supported) return;
         var field = new CoverField(level, map);
         var offerOrder = new ArrayList<>(team.keySet());
         if (reliefArrival != null && offerOrder.remove(reliefArrival)) offerOrder.addFirst(reliefArrival);
@@ -1507,7 +1499,10 @@ final class TeamPhaseDirector {
                     false, now < m.hurtUntil, m.nearMissStress);
             var member = new Member(id.toString(), m.role, Math.clamp(SquadTactics.health(p), .0001, 1), gun,
                     contact, protectedHere(field, p, e.cover.threats), m.lastAdvanceAt, Map.of());
-            if (!TeamExposureDirector.eligible(plan, member)) continue;
+            if (!TeamExposureDirector.eligible(plan, member)) {
+                if (TacticalTrace.enabled()) TeamExposureDirector.traceSkipped(level, e, plan, member);
+                continue;
+            }
             if (offer(level, e, team, map, field, id, now)) {
                 TacticalTrace.log(level, e, m, "TEAM_ASSIGN", "plan", plan.issuedAt(), "duty", order(id).duty(),
                         "sector", order(id).sector(), "sortie", true, "reviewAt", now);
@@ -1591,9 +1586,15 @@ final class TeamPhaseDirector {
                 && receipt <= now && now - receipt <= SHOT_TTL);
     }
 
+    private enum FloorUse {
+        LIVE(0), RETAINED(8), SORTIE(ExposureOfferPolicy.REQUIRED_TICKS);
+        final int budgetTicks;
+        FloorUse(int budgetTicks) { this.budgetTicks = budgetTicks; }
+    }
+
     /** Recheck live shooters at the point of consumption, not just at issue. Cooling guns need shot evidence. */
     private boolean covered(ServerLevel level, Encounter e, Assignment mover, long now) {
-        return covered(level, e, mover, now, null, 0);
+        return covered(level, e, mover, now, null, FloorUse.LIVE);
     }
 
     /** Read-only explanation for a transient loss of the formal fire floor during an accepted sortie. */
@@ -1640,9 +1641,10 @@ final class TeamPhaseDirector {
                 + (out.isEmpty() ? "NONE" : String.join(";", out));
     }
 
-    private boolean covered(ServerLevel level, Encounter e, Assignment mover, long now, UUID omit, int budgetTicks) {
+    private boolean covered(ServerLevel level, Encounter e, Assignment mover, long now, UUID omit, FloorUse use) {
         if (plan == null || preparation.order() != null || !focus.equals(e.target) || !issuer.equals(e.captain)
                 || now < plan.issuedAt() || now - plan.issuedAt() >= plan.leaseTicks()) return false;
+        int budgetTicks = use.budgetTicks;
         int count = 0;
         for (var m : e.members.values()) {
             var a = order(m.id);
@@ -1662,10 +1664,13 @@ final class TeamPhaseDirector {
             if (omit != null && !floorReady(true, lane, false, plan.issuedAt(), shot, now)) continue;
             if (mover != null) {
                 if (supports(a, mover, plan.issuedAt(), shot, now, lane && raised(m, g))) return true;
-            } else if (floorReady(a.duty() == SUPPRESS ? raised(m, g) && m.aimSince >= 0 && m.aimSince <= now
-                    : settledAim(e, m, g, now), lane, g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot,
-                    plan.issuedAt(), shot, now)
-                    && ++count >= plan.minimumFire()) return true;
+            } else {
+                boolean live = floorReady(a.duty() == SUPPRESS ? raised(m, g) && m.aimSince >= 0 && m.aimSince <= now
+                        : settledAim(e, m, g, now), lane, g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot,
+                        plan.issuedAt(), shot, now);
+                if (use == FloorUse.SORTIE) live = ExposureOfferPolicy.supports(live, plan.issuedAt(), shot, now);
+                if (live && ++count >= plan.minimumFire()) return true;
+            }
         }
         return false;
     }
@@ -1689,7 +1694,7 @@ final class TeamPhaseDirector {
             }
         }
         boolean hard = protectedHere(new CoverField(level, map), p, e.cover.threats);
-        boolean retained = plan != null && covered(level, e, null, now, null, 8);
+        boolean retained = plan != null && covered(level, e, null, now, null, FloorUse.RETAINED);
         if (!reloadAllowed(a, localRecovery(), empty, hard, busy, retained)) {
             if (TacticalTrace.enabled() && now % 20 == 0) TacticalTrace.log(level, e, m, "TEAM_RELOAD_DENY",
                     "reason", !hard ? "NO_HARD_COVER" : busy ? "BUSY" : localRecovery() ? "NOT_EMPTY" : "NO_RETAINED_FIRE",
