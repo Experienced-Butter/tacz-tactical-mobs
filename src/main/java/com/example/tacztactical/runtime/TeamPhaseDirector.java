@@ -43,6 +43,9 @@ final class TeamPhaseDirector {
     private static final EngagementBand MISSING = new EngagementBand(1, 1);
     private TeamPhasePlan plan;
     private final TeamReadinessPolicy preparation = new TeamReadinessPolicy();
+    private final TeamReadinessPolicy understudy = new TeamReadinessPolicy();
+    private UUID reliefArrival;
+    private long reliefUntil = -1;
     private long prepareAborted = -1;
     private final HoldReview review = new HoldReview();
     private UUID issuer, focus, noFireFocus;
@@ -202,8 +205,12 @@ final class TeamPhaseDirector {
 
     /** Local, write-only sinks for the real checks. Their values never feed Contact. */
     private static final class Lanes {
-        Lane direct = Lane.NOT_SAMPLED, area = Lane.NOT_SAMPLED;
-        void direct(Lane lane) { direct = lane; }
+        Lane direct = Lane.NOT_SAMPLED, area = Lane.NOT_SAMPLED, center = Lane.NOT_SAMPLED, upper = Lane.NOT_SAMPLED;
+        void direct(Lane lane) {
+            if (direct == Lane.NOT_SAMPLED) center = lane;
+            else upper = lane;
+            direct = lane;
+        }
         void area(Lane lane) { area = lane; }
     }
     private record Reading(Gun gun, P0Diagnostics.Readiness state, String reasons, boolean hardCover) {}
@@ -334,6 +341,30 @@ final class TeamPhaseDirector {
         return eta(length) <= 48 ? new Leg(path, eta(length)) : null;
     }
 
+    /** A route hint only. No hypothetical position enters Contact, covered(), or an actual firing order. */
+    private static boolean reliefWindow(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                        CoverField field, Foot hide, Point seen, long now) {
+        var report = new Vec3(seen.x(), seen.y(), seen.z());
+        int range = FireControl.range(m.role, e.environment);
+        var base = CoverField.center(hide);
+        if (base.add(0, p.getEyeHeight(), 0).distanceTo(report) > range + 1
+                || FireControl.burstLimit(m.role, true, 6) < 2) return false;
+        for (var peek : CoverTactics.peeks(field, hide, e.cover.threats, m.role, false)) {
+            if (!TeamExposureDirector.singleStep(hide, peek)) continue;
+            var out = peek.feet();
+            var exit = CoverField.center(out);
+            var eye = exit.add(0, p.getEyeHeight(), 0);
+            if (eye.distanceTo(report) > range || !PeekController.corridor(field, hide, peek, e.cover.threats)
+                    || !PeekController.atFiringPoint(field, exit, peek, m.role, e.cover.threats, e.environment)
+                    || !HazardSensor.cool(level, new BlockPos(out.x(), out.y(), out.z()))
+                    || !SquadManager.get(level).occupancy.free(e.id, m.id, null, out, now)
+                    || !level.noCollision(p, p.getBoundingBox().move(base.subtract(p.position())).expandTowards(exit.subtract(base))))
+                continue;
+            if (FireControl.laneFrom(level, e, p, eye, report)) return true;
+        }
+        return false;
+    }
+
     private static Map<Route, Destination> forward(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
             TerrainMap map, CoverField field, int[] segments, Point eye, Gun gun, long now, Map<UUID, Candidate> choices) {
         double here = distance(p.position(), eye);
@@ -343,6 +374,8 @@ final class TeamPhaseDirector {
         var costs = CoverField.dryCosts(map, foot(p), true);
         for (int i = 0; i < costs.length; i++) if (costs[i] > 6) costs[i] = -1;
         int attempts = 0;
+        Candidate fallback = null;
+        Destination fallbackLeg = null;
         for (var c : field.candidates(e.cover.threats, costs, segments, Set.of())) {
             double remaining = CoverCoordinator.range(c.hide(), eye);
             if (remaining >= here - .5 || remaining < gun.band().ideal() || FocusPolicy.immediateThreat(remaining)
@@ -351,10 +384,18 @@ final class TeamPhaseDirector {
             if (++attempts > 4) break;
             var path = leg(level, e, p, field, c, eye, now);
             if (path == null) continue;
-            choices.put(m.id, c);
-            return Map.of(Route.FORWARD, new Destination(c.hide(), remaining, path.eta(), true));
+            if (gun.rounds() >= 6 && reliefWindow(level, e, m, p, field, c.hide(), eye, now)) {
+                choices.put(m.id, c);
+                return Map.of(Route.FORWARD, new Destination(c.hide(), remaining, path.eta(), true, true));
+            }
+            if (fallback == null) {
+                fallback = c;
+                fallbackLeg = new Destination(c.hide(), remaining, path.eta(), true);
+            }
         }
-        return Map.of();
+        if (fallback == null) return Map.of();
+        choices.put(m.id, fallback);
+        return Map.of(Route.FORWARD, fallbackLeg);
     }
 
     private void finishPreparation(ServerLevel level, Encounter e, long now, String reason, boolean planned) {
@@ -373,7 +414,20 @@ final class TeamPhaseDirector {
                 "focus", previous.focus(), "reason", reason, "planned", planned);
     }
 
+    private void finishUnderstudy(ServerLevel level, Encounter e, long now, String reason) {
+        var order = understudy.order();
+        if (order == null) return;
+        var id = order.guns().keySet().iterator().next();
+        boolean promoted = plan != null && order(id) != null && order(id).activeFire();
+        understudy.finish(now, promoted);
+        var m = e.members.get(id);
+        if (!promoted && m != null) m.aimSince = -1;
+        TacticalTrace.log(level, e, m, "TEAM_PREPARE_END", "mode", "UNDERSTUDY", "start", order.start(),
+                "focus", order.focus(), "reason", reason, "planned", promoted);
+    }
+
     private void end(ServerLevel level, Encounter e, String reason) {
+        finishUnderstudy(level, e, level.getGameTime(), reason);
         if (preparation.order() != null) finishPreparation(level, e, level.getGameTime(), reason, false);
         if (plan == null) return;
         if (exposure != null) exposure.withdraw(level, e, level.getGameTime(), reason);
@@ -460,6 +514,9 @@ final class TeamPhaseDirector {
                     : plan.phase() == LIMITED_ADVANCE && (pinned || defensive) ? "pinned_or_defensive"
                     : invalid(level, e, team, now);
             if (reason == null) {
+                var reserve = understudy.order();
+                if (reserve != null && (pinned || !reserve.valid(e.captain, e.target, now)))
+                    finishUnderstudy(level, e, now, pinned ? "pressure" : "deadline");
                 if (plan.phase() == HOLD_FIRE && exposure == null) reviewHold(level, e, team, map, seen, now);
                 return false;
             }
@@ -483,7 +540,11 @@ final class TeamPhaseDirector {
         var samples = new ArrayList<Member>();
         var candidates = new LinkedHashMap<UUID, String>();
         var rows = TacticalTrace.enabled() ? new LinkedHashMap<UUID, Reading>() : null;
-        int[] segments = defensive || pinned || pending != null ? null : e.cover.segments(map);
+        // A verified arrival buys a single stationary evaluation before another sprint can take priority.
+        boolean inspectArrival = reliefArrival != null && now <= reliefUntil && e.target.equals(focus)
+                && team.containsKey(reliefArrival);
+        if (!inspectArrival) reliefArrival = null;
+        int[] segments = defensive || pinned || pending != null || inspectArrival ? null : e.cover.segments(map);
         for (var entry : team.entrySet()) {
             var m = e.members.get(entry.getKey());
             var p = entry.getValue();
@@ -502,7 +563,11 @@ final class TeamPhaseDirector {
                     || pending != null && pending.guns().containsKey(m.id) && !g.canFire(),
                     g.shootCooldownMs(), m.nextShot - now, m.relocateUntil - now))
                 candidates.put(m.id, g.gunId().toString());
-            if (rows != null) rows.put(m.id, reading(e, m, p, now, g, gun, lanes, samples.getLast().hardCover()));
+            if (rows != null) {
+                rows.put(m.id, reading(e, m, p, now, g, gun, lanes, samples.getLast().hardCover()));
+                if (lanes.center == Lane.BLOCK && (now % 20 == 0 || gun.live() && lanes.direct == Lane.PASS))
+                    TacticalTrace.log(level, e, m, "TEAM_DIRECT_SAMPLE", "center", lanes.center, "upper", lanes.upper);
+            }
         }
         var result = decision(e.captain.toString(), now, defensive || pending != null ? Posture.DEFENSIVE : Posture.FREE,
                 pinned, samples, true);
@@ -540,6 +605,10 @@ final class TeamPhaseDirector {
             return true;
         }
         boolean changedFocus = !e.target.equals(focus);
+        if (inspectArrival) {
+            samples.sort(Comparator.comparing(s -> !s.id().equals(reliefArrival.toString())));
+            reliefUntil = -1;
+        }
         issuer = e.captain;
         focus = e.target;
         for (var sample : samples) bands.put(UUID.fromString(sample.id()), sample.gun().band());
@@ -561,9 +630,21 @@ final class TeamPhaseDirector {
                 reserved.put(m.id, c);
             }
         }
+        boolean noReload = team.keySet().stream().noneMatch(id -> e.members.get(id).reloadStarted >= 0)
+                && samples.stream().noneMatch(s -> s.gun().reloading());
+        if (!pinned && pending == null && noReload && understudy.grantUnderstudy(plan, issuer, focus, team.keySet(),
+                candidates, seen, e.cover.visualTick(e.target), now)) {
+            var reserve = understudy.order();
+            var m = e.members.get(reserve.guns().keySet().iterator().next());
+            m.aimSince = -1;
+            TacticalTrace.log(level, e, m, "TEAM_PREPARE_GRANT", "mode", "UNDERSTUDY", "plan", plan.issuedAt(),
+                    "start", now, "until", now + TeamReadinessPolicy.TICKS, "observedAt", reserve.observedAt(),
+                    "focus", focus, "members", reserve.guns().keySet());
+        }
         // The draft already has independent minimum fire. No hypothetical side window entered its snapshot.
-        boolean offerGate = plan.phase() == HOLD_FIRE && plan.assignments().values().stream().noneMatch(a -> a.duty() == RELOAD)
-                && team.keySet().stream().noneMatch(id -> e.members.get(id).reloadStarted >= 0) && covered(level, e, null, now);
+        boolean offerGate = plan.phase() == HOLD_FIRE && understudy.order() == null && noReload
+                && plan.assignments().values().stream().noneMatch(a -> a.duty() == RELOAD)
+                && covered(level, e, null, now, null, 30);
         int offers = 0;
         if (offerGate) {
             for (var sample : samples) {
@@ -583,6 +664,8 @@ final class TeamPhaseDirector {
             var a = order(id);
             TacticalTrace.log(level, e, e.members.get(id), "TEAM_ASSIGN", "plan", now, "duty", a.duty(),
                     "profile", a.profile(), "sector", a.sector(), "minimumRounds", a.minimumRounds(), "sortie", id.equals(extra),
+                    "reliefWindow", a.destination().map(Destination::reliefWindow).orElse(false),
+                    "understudy", understudy.order() != null && understudy.order().guns().containsKey(id),
                     "feet", a.destination().map(Destination::feet).orElse(null), "eta", a.destination().map(Destination::etaTicks).orElse(0));
         }
         return false;
@@ -601,10 +684,11 @@ final class TeamPhaseDirector {
     /** Two consecutive samples, one promotion per original lease. Never add a mobile order. */
     static final class HoldReview {
         private Set<String> previous = Set.of();
+        private Set<String> previousArea = Set.of();
         private long checked = -1;
         private boolean spent;
 
-        void reset() { previous = Set.of(); checked = -1; spent = false; }
+        void reset() { previous = previousArea = Set.of(); checked = -1; spent = false; }
 
         boolean due(TeamPhasePlan p, long now) {
             long age = now - p.issuedAt();
@@ -613,6 +697,24 @@ final class TeamPhaseDirector {
         }
 
         TeamPhasePlan check(TeamPhasePlan p, long now, Set<String> direct) {
+            return check(p, now, direct, Set.of());
+        }
+
+        /** Spend the same single reissue as a promotion; never extend the original deadline. */
+        TeamPhasePlan rotate(TeamPhasePlan p, long now, String low, int rounds, int capacity,
+                             boolean canReloadUnderCover, boolean otherConfirmed) {
+            var old = p.assignments().get(low);
+            if (!due(p, now) || old == null || !old.activeFire() || !otherConfirmed
+                    || rounds <= 0 || 3L * rounds >= capacity
+                    || p.assignments().values().stream().filter(Assignment::activeFire).count() <= p.minimumFire()) return p;
+            var table = new TreeMap<>(p.assignments());
+            table.put(low, new Assignment(canReloadUnderCover ? RELOAD : OVERWATCH, STATIONARY,
+                    Optional.empty(), old.sector(), 0));
+            spent = true;
+            return new TeamPhasePlan(HOLD_FIRE, now, p.leaseTicks() - (int) (now - p.issuedAt()), p.minimumFire(), table);
+        }
+
+        TeamPhasePlan check(TeamPhasePlan p, long now, Set<String> direct, Set<String> area) {
             if (!due(p, now)) return p;
             var table = new TreeMap<>(p.assignments());
             boolean changed = false;
@@ -622,7 +724,14 @@ final class TeamPhaseDirector {
                 table.put(id, new Assignment(AIMED_FIRE, STATIONARY, Optional.empty(), old.sector(), 1));
                 changed = true;
             }
+            if (checked >= p.issuedAt() && now - checked == 3) for (String id : area) {
+                var old = table.get(id);
+                if (!previousArea.contains(id) || old == null || old.duty() != OVERWATCH) continue;
+                table.put(id, new Assignment(SUPPRESS, STATIONARY, Optional.empty(), old.sector(), 6));
+                changed = true;
+            }
             previous = Set.copyOf(direct);
+            previousArea = Set.copyOf(area);
             checked = now;
             if (!changed) return p;
             spent = true;
@@ -636,22 +745,49 @@ final class TeamPhaseDirector {
                 || team.keySet().stream().anyMatch(id -> e.members.get(id).reloadStarted >= 0)) return;
         if (review.due(plan, now)) {
             var eligible = new LinkedHashSet<String>();
+            var area = new LinkedHashSet<String>();
+            var prior = plan;
+            boolean spare = plan.assignments().values().stream().filter(Assignment::activeFire).count() > plan.minimumFire();
             for (var id : team.keySet()) {
                 var a = order(id);
-                if (a.duty() != SUPPRESS && a.duty() != OVERWATCH) continue;
+                if (a.duty() != SUPPRESS && a.duty() != OVERWATCH && !(spare && a.duty() == AIMED_FIRE)) continue;
                 var m = e.members.get(id);
                 var p = team.get(id);
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
-                if (!operable(m, g) || !fit(p) || !still(m, p) || g.loadedRounds() <= 0 || now < m.relocateUntil
-                        || m.role.needsWarningShot() && !m.warned || !direct(level, e, m, p)) continue;
-                // WATCH can take a cold assignment, never an immediate trigger or a floor credit.
-                if (floorReady(a.duty() == OVERWATCH || settledAim(e, m, g, now), true,
+                if (spare && a.activeFire() && operable(m, g) && 3L * g.loadedRounds() < g.capacity()
+                        && covered(level, e, null, now, id, 8)) {
+                    boolean reload = g.magazine() < g.capacity() && protectedHere(new CoverField(level, map), p, e.cover.threats);
+                    plan = review.rotate(prior, now, id.toString(), g.loadedRounds(), g.capacity(), reload, true);
+                    if (plan != prior) {
+                        TacticalTrace.log(level, e, m, "TEAM_RELIEF_ROTATE", "prior", prior.issuedAt(), "plan", now,
+                                "rounds", g.loadedRounds(), "capacity", g.capacity(), "duty", order(id).duty());
+                        break;
+                    }
+                }
+                if (a.duty() == AIMED_FIRE) continue;
+                var lanes = new Lanes();
+                boolean reserve = understudy.order() != null && understudy.order().guns().containsKey(id);
+                String reason;
+                if (!operable(m, g) || !fit(p) || g.loadedRounds() <= 0 || m.role.needsWarningShot() && !m.warned)
+                    reason = "GUN_OR_HEALTH";
+                else if (!still(m, p) || now < m.relocateUntil || reserve && !raised(m, g)) reason = "POSE_OR_RELOCATE";
+                else if (!floorReady(a.duty() == OVERWATCH || settledAim(e, m, g, now), true,
                         g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot, plan.issuedAt(), shots.get(id), now))
+                    reason = "NOT_SETTLED_OR_COOLING";
+                else if (direct(level, e, m, p, lanes::direct)) {
                     eligible.add(id.toString());
+                    reason = "DIRECT";
+                } else if (a.duty() == OVERWATCH && g.loadedRounds() >= 6 && pressure(level, e, m, p, now, lanes::area) != null) {
+                    area.add(id.toString());
+                    reason = "AREA";
+                } else reason = "NO_QUALIFYING_LANE";
+                if (TacticalTrace.enabled() && (reserve || (now - plan.issuedAt()) % 12 == 3 || eligible.contains(id.toString())
+                        || area.contains(id.toString()))) TacticalTrace.log(level, e, m, "TEAM_HOLD_REVIEW", "plan", plan.issuedAt(),
+                        "reason", reason, "center", lanes.center, "upper", lanes.upper, "area", lanes.area, "understudy", reserve);
             }
-            var prior = plan;
-            plan = review.check(prior, now, eligible);
+            if (plan == prior) plan = review.check(prior, now, eligible, area);
             if (plan != prior) {
+                finishUnderstudy(level, e, now, "hold_reissue");
                 shots.clear(); // No receipt may cross the new command boundary. Keep personal burst budgets.
                 TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_HOLD_REISSUE", "prior", prior.issuedAt(),
                         "plan", now, "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire());
@@ -661,9 +797,12 @@ final class TeamPhaseDirector {
             }
         }
         long age = now - plan.issuedAt();
-        if (age <= 0 || age % 4 != 0 || plan.leaseTicks() - age < 30 || !covered(level, e, null, now)) return;
+        if (understudy.order() != null || age <= 0 || age % 4 != 0 || plan.leaseTicks() - age < 30
+                || !covered(level, e, null, now, null, 30)) return;
         var field = new CoverField(level, map);
-        for (var id : team.keySet()) {
+        var offerOrder = new ArrayList<>(team.keySet());
+        if (reliefArrival != null && offerOrder.remove(reliefArrival)) offerOrder.addFirst(reliefArrival);
+        for (var id : offerOrder) {
             if (order(id).duty() != OVERWATCH) continue;
             var m = e.members.get(id);
             var p = team.get(id);
@@ -695,11 +834,18 @@ final class TeamPhaseDirector {
             if (a.duty() == OVERWATCH && m.reloadStarted >= 0 && g != null && !g.reloading()) return "reload_finished";
             if (a.activeFire() || a.duty() == MOVE) {
                 if (!operable(m, g) || g.loadedRounds() < 1 || !fit(p)) return "gun_or_health";
+                if (a.duty() == SUPPRESS && g.loadedRounds() < a.minimumRounds()) return "suppression_reserve";
                 if (a.duty() == MOVE) {
                     var c = reserved.get(m.id);
                     if (PeekController.arrived(p.position(), c.hide())) {
                         var field = new CoverField(level, SquadManager.get(level).arena.terrain());
-                        return protectedHere(field, p, e.cover.threats) ? "arrived" : "hide_exposed";
+                        if (!protectedHere(field, p, e.cover.threats)) return "hide_exposed";
+                        if (a.destination().orElseThrow().reliefWindow()) {
+                            reliefArrival = m.id;
+                            reliefUntil = now + 8;
+                            TacticalTrace.log(level, e, m, "TEAM_RELIEF_ARRIVED", "plan", plan.issuedAt(), "feet", c.hide());
+                        }
+                        return "arrived";
                     }
                     if (SquadTactics.health(p) <= MovementThreatPolicy.LOW_HEALTH || !SquadManager.get(level).occupancy
                             .owns(e.id, m.id, c.hide(), false, now) || !CoverCoordinator.reserve(level, e, m, c.id(), c.hide(), now))
@@ -743,20 +889,29 @@ final class TeamPhaseDirector {
 
     /** Recheck live shooters at the point of consumption, not just at issue. Cooling guns need shot evidence. */
     private boolean covered(ServerLevel level, Encounter e, Assignment mover, long now) {
+        return covered(level, e, mover, now, null, 0);
+    }
+
+    private boolean covered(ServerLevel level, Encounter e, Assignment mover, long now, UUID omit, int budgetTicks) {
         if (plan == null || preparation.order() != null || !focus.equals(e.target) || !issuer.equals(e.captain)
                 || now < plan.issuedAt() || now - plan.issuedAt() >= plan.leaseTicks()) return false;
         int count = 0;
         for (var m : e.members.values()) {
             var a = order(m.id);
-            if (a == null || !a.activeFire() || m.id.equals(extra) || evading.contains(m.id)) continue;
+            if (a == null || !a.activeFire() || m.id.equals(extra) || m.id.equals(omit) || evading.contains(m.id)) continue;
             var p = SquadManager.loaded(level, e, m.id);
             if (p == null || !fit(p) || !still(m, p) || now < m.relocateUntil
                     || p.getDeltaMovement().horizontalDistanceSqr() >= .003) continue;
             var g = TaczGunAdapter.snapshot(p).orElse(null);
             if (!operable(m, g) || g.loadedRounds() <= 0 || !g.gunId().toString().equals(weapons.get(m.id))
                     || m.role.needsWarningShot() && !m.warned) continue;
+            // HOLD suppression is paced at >= 4 ticks. AIMED and moving support use the faster 2-tick bound.
+            int budget = a.duty() == SUPPRESS && plan.phase() == HOLD_FIRE ? (budgetTicks + 1) / 2 : budgetTicks;
+            if (g.loadedRounds() < a.minimumRounds() || budget > 0
+                    && g.loadedRounds() < TeamPhasePlanner.supportBudget(g.capacity(), budget)) continue;
             boolean lane = a.duty() == SUPPRESS ? pressure(level, e, m, p, now) != null : direct(level, e, m, p);
             Long shot = shots.get(m.id);
+            if (omit != null && !floorReady(true, lane, false, plan.issuedAt(), shot, now)) continue;
             if (mover != null) {
                 if (supports(a, mover, plan.issuedAt(), shot, now, lane && raised(m, g))) return true;
             } else if (floorReady(a.duty() == SUPPRESS ? raised(m, g) && m.aimSince >= 0 && m.aimSince <= now
@@ -785,8 +940,14 @@ final class TeamPhaseDirector {
                 break;
             }
         }
-        if (!reloadAllowed(a, localRecovery(), empty, protectedHere(new CoverField(level, map), p, e.cover.threats),
-                busy, plan != null && covered(level, e, null, now))) return false;
+        boolean hard = protectedHere(new CoverField(level, map), p, e.cover.threats);
+        boolean retained = plan != null && covered(level, e, null, now, null, 8);
+        if (!reloadAllowed(a, localRecovery(), empty, hard, busy, retained)) {
+            if (TacticalTrace.enabled() && now % 20 == 0) TacticalTrace.log(level, e, m, "TEAM_RELOAD_DENY",
+                    "reason", !hard ? "NO_HARD_COVER" : busy ? "BUSY" : localRecovery() ? "NOT_EMPTY" : "NO_RETAINED_FIRE",
+                    "empty", empty, "recovery", localRecovery());
+            return false;
+        }
         reloadClaim = now;
         TacticalTrace.log(level, e, m, "TEAM_RELOAD_GRANT", "plan", plan == null ? -1 : plan.issuedAt(),
                 "recovery", localRecovery(), "empty", empty);
@@ -898,21 +1059,26 @@ final class TeamPhaseDirector {
         var intent = continuing ? TeamExposureDirector.Intent.SUPPRESSIVE_CONTINUE
                 : suppress ? TeamExposureDirector.Intent.SUPPRESSIVE_BURST : TeamExposureDirector.Intent.AIMED_FIRE;
         if (aimedHold) aimedBursts.get(m.id).record(intent, result, now);
+        if (suppress && !walking && plan != null && plan.phase() == HOLD_FIRE && fired(result))
+            m.nextShot = Math.max(m.nextShot, now + (3L * g.loadedRounds() <= g.capacity() ? 6 : 4));
         recordShot(level, e, m, now, result, intent.name(), !walking && !continuing);
     }
 
     private void prepare(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (m.peek != null) m.peek.cancel(level, e, m, p, now, "team_prepare", false);
         GunnerBrain.stop(m, p);
-        var pending = preparation.order();
+        var pending = preparation.order() != null ? preparation.order() : understudy.order();
         if (pending == null || !pending.guns().containsKey(m.id)) { lower(m, p); return; }
         var captain = SquadManager.loaded(level, e, pending.issuer());
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!pending.valid(e.captain, e.target, now) || e.withdrawing() || captain == null
                 || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p))
                 || !operable(m, g) || !pending.guns().get(m.id).equals(g.gunId().toString()) || g.loadedRounds() == 0
-                || !fit(p) || pinned(m, now) || now < m.hurtUntil || now < e.threatUntil) {
-            finishPreparation(level, e, now, "command_or_gun_interrupted", false);
+                || !fit(p) || pinned(m, now) || now < m.hurtUntil || now < e.threatUntil
+                || pending == understudy.order() && (m.reloadStarted >= 0 || m.role.needsWarningShot() && !m.warned
+                || !direct(level, e, m, p) && (g.loadedRounds() < 6 || pressure(level, e, m, p, now) == null))) {
+            if (pending == understudy.order()) finishUnderstudy(level, e, now, "command_gun_or_lane_lost");
+            else finishPreparation(level, e, now, "command_or_gun_interrupted", false);
             lower(m, p);
             return;
         }
@@ -931,6 +1097,10 @@ final class TeamPhaseDirector {
         }
         if (plan != null && (!issuer.equals(e.captain) || !focus.equals(e.target) || e.withdrawing()
                 || SquadManager.loaded(level, e, issuer) == null)) end(level, e, "command_interrupted");
+        if (!emergency && understudy.order() != null && understudy.order().guns().containsKey(m.id)) {
+            prepare(level, e, m, p, now);
+            return true;
+        }
         if (exposing(m.id)) {
             if (plan != null && !covered(level, e, null, now)) exposure.withdraw(level, e, now, "floor_lost");
             if (exposure.execute(level, e, m, p, now)) exposure = null;

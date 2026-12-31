@@ -50,7 +50,12 @@ public record TeamSnapshot(long tick, boolean commanderAlive, Posture posture, b
     }
 
     /** Only prevalidated reachable, unoccupied, enemy-safe exits. ETA includes the planned travel. */
-    public record Destination(Foot feet, double remainingDistance, int etaTicks, boolean hardCover) {
+    public record Destination(Foot feet, double remainingDistance, int etaTicks, boolean hardCover,
+                              boolean reliefWindow) {
+        // A window is a route preference, never a firing lane in Contact or a support receipt.
+        public Destination(Foot feet, double remainingDistance, int etaTicks, boolean hardCover) {
+            this(feet, remainingDistance, etaTicks, hardCover, false);
+        }
         public Destination {
             Objects.requireNonNull(feet);
             nonnegative(remainingDistance);

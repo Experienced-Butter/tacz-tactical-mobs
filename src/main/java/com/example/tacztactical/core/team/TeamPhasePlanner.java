@@ -63,14 +63,14 @@ public final class TeamPhasePlanner {
             phase = CQB_DISLODGE;
         } else if (s.posture() == Posture.FREE && !s.pinned() && s.window().observed()
                 && s.feint() != Feint.WAITING && s.feint() != Feint.FAILED && s.feint() != Feint.PURSUED) {
-            if (maneuver(s, orders, Route.FORWARD, quota, 1)) {
+            if (maneuver(s, orders, Route.FORWARD, quota, 1, directHold)) {
                 phase = LIMITED_ADVANCE;
             } else if (s.window().stalled()) {
                 if (superior(s) && maneuver(s, orders, Route.BREACH, Math.min(2, quota),
-                        s.opposition().orElseThrow().activeGuns() + 1)) {
+                        s.opposition().orElseThrow().activeGuns() + 1, false)) {
                     phase = BREACH;
                     floor = s.opposition().orElseThrow().activeGuns() + 1;
-                } else if (s.feint() == Feint.AVAILABLE && maneuver(s, orders, Route.REAR, 1, 1)) {
+                } else if (s.feint() == Feint.AVAILABLE && maneuver(s, orders, Route.REAR, 1, 1, false)) {
                     phase = FEINT_WITHDRAW;
                 }
             }
@@ -120,14 +120,22 @@ public final class TeamPhasePlanner {
                 && enemy.activeGuns() < members.size();
     }
 
+    /** Fastest suppression cadence is one round every two ticks. Retain a fresh burst after arrival. */
+    public static int supportBudget(int capacity, int etaTicks) {
+        return Math.max(SUPPRESSION_ROUNDS, capacity / 6) + (etaTicks + 1) / 2;
+    }
+
     /** Reserve one stationary gun covering each moving sector. A failed attempt never mutates orders. */
-    private static boolean maneuver(TeamSnapshot s, Map<String, Assignment> orders, Route route, int quota, int floor) {
+    private static boolean maneuver(TeamSnapshot s, Map<String, Assignment> orders, Route route, int quota,
+                                    int floor, boolean budgeted) {
         var occupied = new HashSet<Foot>();
         var supports = new HashMap<String, Member>();
         long active = s.members().stream().filter(m -> station(m).activeFire()).count();
         Comparator<Member> priority = route == Route.BREACH
                 ? Comparator.comparing((Member m) -> m.role().defaultWeapon() != WeaponCategory.CLOSE).thenComparing(ROTATION)
                 : ROTATION;
+        if (budgeted) priority = Comparator.comparing((Member m) -> !m.routes().containsKey(route)
+                || !m.routes().get(route).reliefWindow()).thenComparing(ROTATION);
         for (Member m : s.members().stream().sorted(priority).toList()) {
             if (occupied.size() >= quota) break;
             Destination d = m.routes().get(route);
@@ -136,9 +144,12 @@ public final class TeamPhasePlanner {
             if (active - (firing ? 1 : 0) < floor) continue;
             String sector = m.contact().sector();
             Member support = supports.get(sector);
+            if (budgeted && support != null && support.gun().rounds() < supportBudget(support.gun().capacity(), d.etaTicks()))
+                continue;
             if (support == null) {
                 support = s.members().stream().filter(a -> a != m && !orders.containsKey(a.id()))
                         .filter(a -> a.contact().sector().equals(sector) && suppressor(a))
+                        .filter(a -> !budgeted || a.gun().rounds() >= supportBudget(a.gun().capacity(), d.etaTicks()))
                         .filter(a -> route != Route.REAR || a.hardCover())
                         .max(Comparator.comparingInt((Member a) -> a.gun().rounds()).thenComparing(Member::id))
                         .orElse(null);
@@ -150,7 +161,7 @@ public final class TeamPhasePlanner {
                     && MovementThreatPolicy.choose(suppressor(m), m.contact().suppressionLane(), m.health(),
                     m.contact().recentlyHit(), m.contact().nearMissStress(), m.contact().distance())
                     == MovementThreatPolicy.Mode.SUPPRESSIVE_WALK;
-            int rounds = walking ? SUPPRESSION_ROUNDS : minimumToMove(m, route);
+            int rounds = walking || budgeted && d.reliefWindow() ? SUPPRESSION_ROUNDS : minimumToMove(m, route);
             orders.put(m.id(), new Assignment(route == Route.REAR ? DECOY : MOVE,
                     walking ? ASSAULT_WALK : SPRINT_BOUND, Optional.of(d), sector, rounds));
             occupied.add(d.feet());
@@ -169,6 +180,7 @@ public final class TeamPhasePlanner {
                 || c.recentlyHit() || c.nearMissStress() >= MovementThreatPolicy.NEAR_MISS_RUN_THRESHOLD) return false;
         return switch (route) {
             case FORWARD -> m.role().defaultWeapon() != WeaponCategory.CLOSE && d.hardCover()
+                    && (!d.reliefWindow() || m.gun().rounds() >= SUPPRESSION_ROUNDS)
                     && c.distance() > m.gun().band().outer() && d.remainingDistance() < c.distance()
                     && d.remainingDistance() >= m.gun().band().ideal() && !FocusPolicy.immediateThreat(d.remainingDistance());
             case BREACH -> FocusPolicy.immediateThreat(c.distance()) && d.etaTicks() <= SHORT_LEG

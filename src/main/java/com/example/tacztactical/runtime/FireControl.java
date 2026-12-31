@@ -197,28 +197,37 @@ final class FireControl {
         return true;
     }
 
-    // Opt-in A/B comparison for the arena only. Both callers must have just verified personal visibility.
-    private static final boolean UPPER = Boolean.getBoolean("tacztactical.p0.upperTorso");
+    // Arena only; -Dtacztactical.p0.upperTorso=false restores the centre-only control.
+    private static final boolean UPPER = Boolean.parseBoolean(System.getProperty("tacztactical.p0.upperTorso", "true"));
 
     static Vec3 visiblePoint(ServerLevel level, Encounter e, Pillager p, AABB body, double range,
                              java.util.function.Consumer<P0Diagnostics.Lane> trace) {
         var eye = p.getEyePosition();
+        return selectVisiblePoint(eye, body, range, e.arena && UPPER, end -> {
+            var reason = new P0Diagnostics.Lane[1];
+            laneFrom(level, e, p, eye, end, verdict -> reason[0] = verdict);
+            return reason[0];
+        }, trace);
+    }
+
+    /** Caller has just verified personal visibility. Only a physical block permits a second sample. */
+    static Vec3 selectVisiblePoint(Vec3 eye, AABB body, double range, boolean allowUpper,
+                                   java.util.function.Function<Vec3, P0Diagnostics.Lane> check,
+                                   java.util.function.Consumer<P0Diagnostics.Lane> trace) {
         var center = body.getCenter();
         if (!(eye.distanceTo(center) <= range)) {
             if (trace != null) trace.accept(P0Diagnostics.Lane.OUTOFRANGE);
             return null;
         }
-        if (!UPPER || !e.arena) return laneFrom(level, e, p, eye, center, trace) ? center : null;
-        var reason = new P0Diagnostics.Lane[1];
-        if (laneFrom(level, e, p, eye, center, verdict -> reason[0] = verdict)) {
-            if (trace != null) trace.accept(reason[0]);
-            return center;
-        }
-        if (trace != null) trace.accept(reason[0]);
-        if (reason[0] != P0Diagnostics.Lane.BLOCK) return null;
+        var reason = check.apply(center);
+        if (trace != null) trace.accept(reason);
+        if (reason == P0Diagnostics.Lane.PASS) return center;
+        if (!allowUpper || reason != P0Diagnostics.Lane.BLOCK) return null;
         var upper = center.add(0, body.getYsize() * .22, 0);
-        return body.contains(upper) && eye.distanceTo(upper) <= range && laneFrom(level, e, p, eye, upper, trace)
-                ? upper : null;
+        if (!body.contains(upper) || !(eye.distanceTo(upper) <= range)) return null;
+        var upperReason = check.apply(upper);
+        if (trace != null) trace.accept(upperReason);
+        return upperReason == P0Diagnostics.Lane.PASS ? upper : null;
     }
 
     /** Acquire a fresh, real sight sample at the peek. A squad report alone never grants fire. */
@@ -313,6 +322,7 @@ final class FireControl {
                         && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                         "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
+                        "aimPoint", point, "upper", e.phase.aimed(m.id) && point.y > target.getBoundingBox().getCenter().y,
                         "walking", walking, "commandLinked", commandLinked, "commandDistance", commandDistance, "pos", p.position());
                 if (outcome == Outcome.LAST_SHOT) {
                     m.burst = 0;

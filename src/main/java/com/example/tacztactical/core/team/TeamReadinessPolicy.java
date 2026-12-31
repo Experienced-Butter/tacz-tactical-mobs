@@ -48,7 +48,30 @@ public final class TeamReadinessPolicy {
 
     public boolean grant(TeamPhasePlanner.Status status, UUID captain, UUID focus, Set<UUID> linked,
                          Map<UUID, String> candidates, Point area, long observedAt, long now) {
-        if (order != null || status != TeamPhasePlanner.Status.NO_ACTIVE_FIRE || captain == null || focus == null
+        return status == TeamPhasePlanner.Status.NO_ACTIVE_FIRE
+                && issue(captain, focus, linked, candidates, area, observedAt, now, 2);
+    }
+
+    /** Separate instance for a cold reserve. Never suspend or replace the sole fixed shooter. */
+    public boolean grantUnderstudy(TeamPhasePlan plan, UUID captain, UUID focus, Set<UUID> linked,
+                                   Map<UUID, String> candidates, Point area, long observedAt, long now) {
+        if (plan == null || plan.phase() != TeamPhasePlan.Phase.HOLD_FIRE || plan.issuedAt() != now
+                || plan.leaseTicks() < TICKS || !fresh(observedAt, now) || now - observedAt > 6
+                || plan.assignments().size() != linked.size()
+                || !linked.stream().allMatch(id -> plan.assignments().containsKey(id.toString()))
+                || plan.assignments().values().stream().anyMatch(a -> a.duty() == TeamPhasePlan.Duty.RELOAD)
+                || plan.assignments().values().stream().filter(TeamPhasePlan.Assignment::activeFire).count() != 1)
+            return false;
+        var reserves = new HashMap<UUID, String>();
+        for (var id : linked) if (candidates.containsKey(id)
+                && plan.assignments().get(id.toString()).duty() == TeamPhasePlan.Duty.OVERWATCH)
+            reserves.put(id, candidates.get(id));
+        return issue(captain, focus, linked, reserves, area, observedAt, now, 1);
+    }
+
+    private boolean issue(UUID captain, UUID focus, Set<UUID> linked, Map<UUID, String> candidates,
+                          Point area, long observedAt, long now, int limit) {
+        if (order != null || captain == null || focus == null
                 || !linked.contains(captain) || linked.size() < WithdrawalPolicy.MIN_TEAM || area == null
                 || !fresh(observedAt, now) || now < nextGrant) return false;
         if (!focus.equals(lastFocus)) tries.clear();
@@ -56,7 +79,7 @@ public final class TeamReadinessPolicy {
         var selected = new LinkedHashMap<UUID, String>();
         candidates.keySet().stream().filter(linked::contains).filter(id -> tries.getOrDefault(id, 0) < 2)
                 .sorted(Comparator.comparingInt((UUID id) -> tries.getOrDefault(id, 0)).thenComparing(UUID::compareTo))
-                .limit(2).forEach(id -> selected.put(id, candidates.get(id)));
+                .limit(limit).forEach(id -> selected.put(id, candidates.get(id)));
         if (selected.isEmpty()) return false;
         order = new Order(captain, focus, linked, selected, area, observedAt, now);
         selected.keySet().forEach(id -> tries.merge(id, 1, Integer::sum));
