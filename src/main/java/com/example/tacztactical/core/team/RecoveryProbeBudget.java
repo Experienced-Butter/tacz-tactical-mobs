@@ -1,6 +1,8 @@
 package com.example.tacztactical.core.team;
 
 import java.util.UUID;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 import static com.example.tacztactical.core.team.RecoveryDetourPolicy.SEARCHES;
 import static com.example.tacztactical.core.team.RecoveryDetourPolicy.SpareWindow;
@@ -9,43 +11,68 @@ import static com.example.tacztactical.core.team.RecoveryDetourPolicy.spare;
 /** Per squad. Carry only search cursors and a missed turn, never a route or a grant. */
 public final class RecoveryProbeBudget {
     private enum Due { NONE, SPARE, DEPARTURE }
+    /** Remember a few recently used focuses, not just the last one. Alternating targets must not
+     * reset each other's cursors every tick; evicting the oldest keeps this memory bounded. */
+    private static final int REMEMBERED_FOCUSES = 4;
+    private static final class State {
+        private int primaryOffset, spareOffset, departureOffset;
+        private Due due = Due.NONE;
+    }
+    private final Map<UUID, State> states = new LinkedHashMap<>();
     private UUID focus;
-    private Due due = Due.NONE;
-    private int primaryOffset, spareOffset, departureOffset;
+    private State state = new State();
 
     public void begin(UUID currentFocus) {
-        if (currentFocus == null || !currentFocus.equals(focus)) {
-            focus = currentFocus;
-            primaryOffset = spareOffset = departureOffset = 0;
-            due = Due.NONE;
+        if (currentFocus == null) {
+            focus = null;
+            state = new State();
+            return;
         }
+        if (currentFocus.equals(focus)) return;
+        focus = currentFocus;
+        state = states.get(currentFocus);
+        if (state != null) return;
+        if (states.size() >= REMEMBERED_FOCUSES) {
+            states.remove(states.keySet().iterator().next());
+        }
+        state = new State();
+        states.put(currentFocus, state);
     }
 
     public boolean primary(int ordinal) {
-        return RecoveryDetourPolicy.probe(primaryOffset, ordinal)
-                && (due == Due.NONE || ordinal - primaryOffset < SEARCHES - 1);
+        return RecoveryDetourPolicy.probe(state.primaryOffset, ordinal)
+                && (state.due == Due.NONE || ordinal - state.primaryOffset < SEARCHES - 1);
     }
 
     /** Primary candidates are streamed. Advance by the checks actually made, not a fixed three:
      * the deferred last candidate must lead the next window, even if the other pool vanished. */
     public SpareWindow spares(int primarySize, int primaryChecks, int size, int departures, boolean found) {
-        int next = primaryOffset + primaryChecks;
-        primaryOffset = primaryChecks > 0 && next < primarySize ? next : 0;
-        int held = due == Due.DEPARTURE && departures > 0 ? 1 : 0;
-        var window = spare(spareOffset, size, primaryChecks + held, found);
-        spareOffset = window.next();
+        if (primarySize <= 0) {
+            state.primaryOffset = 0;
+        } else if (primaryChecks > 0) {
+            int next = state.primaryOffset + primaryChecks;
+            state.primaryOffset = next < primarySize ? next : 0;
+        } else if (state.primaryOffset >= primarySize) {
+            // The streamed pool shrank under an old cursor. This round cannot see its tail;
+            // rotate by one so the next larger/mobile pool starts inside the valid range.
+            state.primaryOffset = (state.primaryOffset % primarySize + 1) % primarySize;
+        }
+        // Only a present departure queue reserves a slot; this keeps the original sharing rule.
+        int held = state.due == Due.DEPARTURE && departures > 0 ? 1 : 0;
+        var window = spare(state.spareOffset, size, primaryChecks + held, found);
+        state.spareOffset = window.next();
         return window;
     }
 
     public SpareWindow departures(int size, int detourChecks, boolean found) {
-        var window = spare(departureOffset, size, detourChecks, found);
-        departureOffset = window.next();
+        var window = spare(state.departureOffset, size, detourChecks, found);
+        state.departureOffset = window.next();
         return window;
     }
 
     /** Only a fruitless decision can owe a turn. With both queues full the unserved one
      * gets the next turn. An already accepted route always takes precedence. */
     public void finish(boolean found, boolean spareSkipped, boolean departureSkipped) {
-        due = found ? Due.NONE : spareSkipped ? Due.SPARE : departureSkipped ? Due.DEPARTURE : Due.NONE;
+        state.due = found ? Due.NONE : spareSkipped ? Due.SPARE : departureSkipped ? Due.DEPARTURE : Due.NONE;
     }
 }
