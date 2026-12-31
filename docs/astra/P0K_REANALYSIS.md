@@ -60,3 +60,13 @@ L6537–6553：红 7 ready/live，但机枪 5 发 BLOCK/PASS，直接射击受�
 在工作区独占执行 `gradlew.bat -p tacz-tactical-mobs test build --offline --console=plain`（使用工程内 wrapper），exit 0，BUILD SUCCESSFUL in 55s，4 个任务执行、3 个 up-to-date。JUnit XML 91 套件 563 项，失败/错误/跳过均 0；新增 RecoverySearchWindowTest 5 项，覆盖 0–32 池、换焦点/起脚格、成员隔离与缩池、空枪/直射/5 与 6 发边界、尾项不得突破暴露与截止。git diff --check 无空白错误，仅行尾提示；Gradle 有弃用警告。未改旧测试，未启动游戏或提交。
 
 下一轮在 GRANT / DENY 核对 `heightReject`（提前排除，不再计 badLeg）、`extendedTailChecks`（长途池第 3 项及以后实际检查量）、`lowSuppressStarts`（入围而非获签）、`detourMiss = detourRegion + detourGraph + detourRecheck`（区块、无完整同起终点路径、完整路径未通过 leg）。`detourRejected` 仍单列整路 ETA/暴露校验失败。按 squad/member/start/focus 关联 GRANT、带 detour 的 ARRIVED、END 和后续实际 FIRE。优先对照相同配装槽位和首个目标，记录静默长度、重搜开销与真实终局；若高度拒绝占绝大多数，先分析跨层地形，不能直接撤销平地约束。离线测试未覆盖原版寻路和实机射击，不保证该图存在合格通路。
+
+## 追加审查：ca45e98 与集成局（不含后续开发中的补搜逻辑）
+
+对 `live-p0k-integrated-3956.log` 独立聚合。接触 832019，末条 +3976。红 85 发（最后 +687），蓝 75 发（最后 +1020），8 DAMAGE、1 DEATH，最后 2956 tick 无射击。四份恢复签发全部到达。L1834 红霰弹手 d94d9a 于 +694 获得 SCREENED 绕行，默认暴露 0.57 降至 0，L1886、1889 于 +721 零暴露抵达并重采样，实距 32.28。L1925、1948 第二段普通接力至 29.22，火力上限 12，仍未开火。全局 GRANT + DENY 共 216 次绕行检查，214 次为 GRAPH miss，REGION / RECHECK / rejected 均 0；余 2 次通过整路校验不等于 2 次获签。P0J 两轮未命中不代表实现无法工作；P0K 的确走完了一条替代路径，但红队最后开火早于此签发，不能将火力提升归功于它。
+
+1. **已复现：两级轮换可能遗漏某些绕行。** RecoverySearchWindow.take 每次移动两位，RecoveryDetourPolicy.probe/nextOffset 却轮换本轮超限项的临时序号。设两个固定短途 S1/S2 在前，四个稳定长途 E0…E3 在后；每轮进入实际检查的四项都超暴露。按源码公式用 PowerShell 连续演算六轮，奇数轮 S1 S2 E0 E1 仅复查 S1 S2 E0，偶数轮 S1 S2 E2 E3 仅复查 E3。两轮后游标回到初始值，E1/E2 虽有常规检查，却不会获得绕行检查。已有测试分别验证各自固定池，没覆盖组合。建议以成员、焦点、起脚格、终点为键，优先复查未尝试或最久未尝试的当前有效项；仍只保存有限排序信息并当场重做安全验证。加入组合回归，保留每人 2、每队 3 的上限。该反例不是本局归因：全局 extendedSkipped、extendedTailChecks 同为 0。
+2. **本局确定阻断。** 红 L2063…6989 的 212 次拒绝每次 1 badLeg、2 pathEtaReject、1 条可达但超暴露且 GRAPH miss；蓝 L2539…6987 的 195 次拒绝每次 11 个跨高终点被筛掉、3 次常规检查全 badLeg。蓝机枪 6f6c3e 空仓且无硬掩体，147 次 NO_HARD_COVER。红机枪 3954fe 在 +801 后 159 帧均 5 发、live、still、fit、BLOCK/PASS、无硬掩体，但全局 lowSuppressStarts=0。P0K 的个人通道判据与正式火力门槛一致，仍有其它起点或资格条件未满足；不能从聚合值断言该成员具体被哪一项拦下。补查个人失败阶段及 badLeg 分类比增加预算更有依据。
+3. **执行风险，未在这三局观察到。** runRecovery 以距终点直线距离减少超过 0.1 刷新进度，updateRecovery 超过 10 tick 未刷新会结束。若真正绕路需先横移或远离终点，沿路径前进也可能被判 stalled。后续可对同一获签路径按节点推进和剩余路径长度判断，仍不重置截止与累计暴露，另测真正卡住必须结束。
+
+本次仅追加审查记录，未改运行代码、旧测试或他人正在修改的文件；未重新运行 Gradle 或游戏。前述 563 项仅指 P0K 原验证，不为未提交改动背书。
