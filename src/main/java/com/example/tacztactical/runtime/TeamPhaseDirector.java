@@ -20,6 +20,7 @@ import com.example.tacztactical.core.team.EngagementBand;
 import com.example.tacztactical.core.team.OpenReloadMode;
 import com.example.tacztactical.core.team.OpenReloadPolicy;
 import com.example.tacztactical.core.team.OpenReloadRejoinPolicy;
+import com.example.tacztactical.core.team.OpenReloadRejoinContinuation;
 import com.example.tacztactical.core.team.OpenReloadPolicy.HardCover;
 import com.example.tacztactical.core.team.OpenReloadPolicy.Lease;
 import com.example.tacztactical.core.team.OpenReloadPolicy.XZ;
@@ -99,6 +100,7 @@ final class TeamPhaseDirector {
     private final Map<UUID, Long> shots = new HashMap<>();
     private static final OpenReloadMode.Startup OPEN_STARTUP = OpenReloadMode.readStartup(System::getProperty);
     private static final boolean WALK = OPEN_STARTUP == OpenReloadMode.Startup.WALK_OPT_IN;
+    private static final boolean SUCCESSOR = WALK && Boolean.getBoolean("tacztactical.openReloadRejoinSuccessor");
     private OpenReloadPolicy open;
     private final Map<UUID, ItemStack> shotHands = new HashMap<>();
     private record ReloadWatch(Lease lease, ItemStack hand, OpenReloadPolicy.Gun before,
@@ -109,6 +111,8 @@ final class TeamPhaseDirector {
     private final Map<UUID, ItemStack> awaitingRearm = new HashMap<>();
     private long moveTick = -1;
     private static final class Rejoin {
+        OpenReloadRejoinContinuation successor;
+        boolean resumed;
         final UUID command, member, focus;
         final long request;
         final OpenReloadRejoinPolicy.XZ start, threat;
@@ -1275,7 +1279,8 @@ final class TeamPhaseDirector {
     void interrupt(ServerLevel level, Encounter e, Encounter.Member m) {
         evading.add(m.id);
         if (exposing(m.id)) handOff(level, e, "hazard");
-        if (order(m.id) != null || preparation.order() != null || recoveryMove.active() != null) end(level, e, "hazard");
+        if (order(m.id) != null || preparation.order() != null || recoveryMove.active() != null
+                || rejoin != null && rejoin.successor != null) end(level, e, "hazard");
     }
 
     /** Return true only when the old allocator may offer a peek from the current station. */
@@ -1339,7 +1344,9 @@ final class TeamPhaseDirector {
         }
         // A return may borrow only a live stationary plan. Never leave the member fire-blocked
         // behind a recovery/preparation early return, or move while a sortie owns the floor.
-        if (rejoin != null && (plan == null || plan.phase() != HOLD_FIRE || extra != null || exposure != null
+        boolean awaitingPlan = rejoin != null && rejoin.successor != null && plan == null
+                && now - rejoin.successor.expired() == 1 && now >= retryAt;
+        if (rejoin != null && ((plan == null ? !awaitingPlan : plan.phase() != HOLD_FIRE) || extra != null || exposure != null
                 || recoveryMove.active() != null || recoveryEnded == now || preparation.order() != null
                 || prepareAborted == now || understudy.order() != null || open == null || open.active() != null))
             endRejoin(level, e, rejoin, "phase_unavailable", now);
@@ -1352,6 +1359,25 @@ final class TeamPhaseDirector {
             String reason = validity != TeamPhaseValidity.CURRENT ? validity.name()
                     : plan.phase() == LIMITED_ADVANCE && (pinned || defensive) ? "pinned_or_defensive"
                     : invalid(level, e, team, now);
+            // Expiry can mask a simultaneous roster/command change. Recheck the last live
+            // boundary against today's roster, then check actual current health, gun and path.
+            if (rejoin != null && rejoin.successor == null && OpenReloadRejoinContinuation.canPause(
+                    SUCCESSOR && e.arena, validity, plan.issuedAt(), plan.leaseTicks(), now, rejoin.logged, pinned)
+                    && current(plan, now - 1, issuer, e.captain, focus, e.target, team.keySet())
+                    && invalid(level, e, team, now) == null) {
+                rejoin.successor = new OpenReloadRejoinContinuation(plan.issuedAt(), now, issuer, team.keySet());
+                updateRejoin(level, e, team, map, now); // expiry branch cannot publish a move
+                if (rejoin != null) {
+                    var paused = rejoin;
+                    rejoin = null;
+                    end(level, e, reason); // revoke ALL orders, shot hands and cover receipts
+                    rejoin = paused; // only the original request, with moveTick invalidated
+                    retryAt = now + 1;
+                    return false;
+                }
+            }
+            if (reason == null && rejoin != null && rejoin.successor != null
+                    && !acceptsSuccessor(e, team, pinned)) reason = "successor_invalid";
             if (reason == null && rejoin != null) {
                 updateRejoin(level, e, team, map, now);
                 if (rejoin != null) return false; // No rotation, new open lease or extra during movement.
@@ -1432,6 +1458,7 @@ final class TeamPhaseDirector {
         boolean repeatedSilence = e.target.equals(noFireFocus);
         noFireFocus = plan == null ? e.target : null;
         if (plan == null) {
+            if (rejoin != null) endRejoin(level, e, rejoin, "no_successor", now);
             if (pending != null) {
                 if (!candidates.entrySet().containsAll(pending.guns().entrySet()))
                     finishPreparation(level, e, now, "gun_pose_or_lane_lost", false);
@@ -1494,6 +1521,15 @@ final class TeamPhaseDirector {
         // publish a sortie, after rechecking the live floor and the current firing receipts.
         boolean waiting = plan.phase() == HOLD_FIRE && understudy.order() == null && noReload
                 && plan.assignments().values().stream().noneMatch(a -> a.duty() == RELOAD);
+        // Do not steer the planner or manufacture a suppressor. The freshly published duty
+        // must already be non-fire, and the other members must own the entire floor.
+        if (rejoin != null && rejoin.successor != null) {
+            if (!waiting || !acceptsSuccessor(e, team, pinned)
+                    || !current(plan, now, issuer, e.captain, focus, e.target, team.keySet())
+                    || invalid(level, e, team, now) != null)
+                endRejoin(level, e, rejoin, "successor_ineligible", now);
+            else updateRejoin(level, e, team, map, now);
+        }
         TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_PHASE", "plan", now, "phase", plan.phase(),
                 "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire(), "members", team.size(), "movers", reserved.size(),
                 "attempts", attempts, "offers", 0, "offerGate", plan.phase() != HOLD_FIRE ? "NOT_HOLD" : waiting ? "WAIT_RECEIPT" : "BUSY");
@@ -1951,6 +1987,14 @@ final class TeamPhaseDirector {
     }
 
     /** Only movement intent after a measured same-gun rearm. It never creates or reissues a fire duty. */
+    private boolean acceptsSuccessor(Encounter e, Map<UUID, Pillager> team, boolean pinned) {
+        var duty = order(rejoin.member);
+        return SUCCESSOR && e.arena && duty != null && !duty.activeFire()
+                && rejoin.successor.accepts(plan.issuedAt(), e.captain, team.keySet(), plan.phase(), duty.duty(), pinned)
+                && plan.assignments().values().stream().anyMatch(a -> a.duty() == SUPPRESS && a.activeFire())
+                && plan.assignments().values().stream().filter(Assignment::activeFire).count() >= plan.minimumFire();
+    }
+
     private void updateRejoin(ServerLevel level, Encounter e, Map<UUID, Pillager> team, TerrainMap map, long now) {
         var c = rejoin;
         var m = e.members.get(c.member);
@@ -1997,9 +2041,24 @@ final class TeamPhaseDirector {
                 p.onGround() && Math.abs(p.getY() - p.getBlockY()) <= .01,
                 same, same, pinned(m, now), safe, armed);
         var decision = OpenReloadRejoinPolicy.evaluate(c.started, now, c.travelled, gate, route);
+        if (c.successor != null && now > c.successor.expired()
+                && c.successor.mayWait(c.resumed, c.started, now, c.travelled, gate, route)) {
+            stopRejoin(level, e, c);
+            traceSuccessor(level, e, c, "WAIT_NEW_SUPPRESS", now);
+            return;
+        }
         if (decision != OpenReloadRejoinPolicy.Decision.MOVING) {
             endRejoin(level, e, c, decision.name(), now);
             return;
+        }
+        if (c.successor != null && now == c.successor.expired()) {
+            stopRejoin(level, e, c);
+            traceSuccessor(level, e, c, "PLAN_EXPIRED", now);
+            return;
+        }
+        if (c.successor != null && !c.resumed) {
+            c.resumed = true;
+            traceSuccessor(level, e, c, "RESUME_NEW_SUPPRESS", now);
         }
         c.moveTick = now;
         if (!c.logged) {
@@ -2013,9 +2072,14 @@ final class TeamPhaseDirector {
                 "travelled", c.travelled, "armedCover", armed, "deadline", c.started + OpenReloadRejoinPolicy.MAX_TICKS);
     }
 
-    private void endRejoin(ServerLevel level, Encounter e, Rejoin c, String reason, long now) {
-        if (rejoin != c) return;
-        rejoin = null;
+    private void traceSuccessor(ServerLevel level, Encounter e, Rejoin c, String reason, long now) {
+        TacticalTrace.log(level, e, e.members.get(c.member), "OPEN_RELOAD_RETURN_SUCCESSOR",
+                "command", c.command, "request", c.request, "member", c.member, "reason", reason,
+                "oldPlan", c.successor.oldPlan(), "newPlan", plan == null || now == c.successor.expired() ? -1 : plan.issuedAt(),
+                "travelled", c.travelled, "deadline", c.started + OpenReloadRejoinPolicy.MAX_TICKS);
+    }
+
+    private Pillager stopRejoin(ServerLevel level, Encounter e, Rejoin c) {
         c.moveTick = -1;
         var m = e.members.get(c.member);
         var p = SquadManager.loaded(level, e, c.member);
@@ -2024,7 +2088,15 @@ final class TeamPhaseDirector {
             GunnerBrain.stop(m, p);
             lower(m, p);
         }
-        TacticalTrace.log(level, e, m, "OPEN_RELOAD_RETURN_END", "command", c.command, "request", c.request,
+        return p;
+    }
+
+    private void endRejoin(ServerLevel level, Encounter e, Rejoin c, String reason, long now) {
+        if (rejoin != c) return;
+        rejoin = null;
+        var p = stopRejoin(level, e, c);
+        if (c.successor != null) traceSuccessor(level, e, c, reason, now);
+        TacticalTrace.log(level, e, e.members.get(c.member), "OPEN_RELOAD_RETURN_END", "command", c.command, "request", c.request,
                 "member", c.member, "reason", reason, "pos", p == null ? null : p.position(),
                 "travelled", c.travelled, "elapsed", now - c.started);
     }
