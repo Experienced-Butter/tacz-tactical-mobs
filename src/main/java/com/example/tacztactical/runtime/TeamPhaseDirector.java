@@ -1865,7 +1865,7 @@ final class TeamPhaseDirector {
                     "observedXZ", seen == null || p == null ? null : distance(p.position(), seen));
             if (p != null && mayStartRejoin(e.arena, WALK, e.squadCommand != null
                     && e.squadCommand.activeFor(e.captain, now), same, gained, watch.lease().commandId(),
-                    e.squadCommand == null ? null : e.squadCommand.id(), rejoin == null)) {
+                    e.squadCommand == null ? null : e.squadCommand.id(), rejoin != null)) {
                 rejoin = new Rejoin(watch.lease().commandId(), watch.lease().requestId(), id, watch.lease().focus(),
                         watch.start(), watch.threat(), watch.hand(), watch.before().weapon(),
                         watch.before().loaded(), watch.weaponRange(), now);

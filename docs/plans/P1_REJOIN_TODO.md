@@ -59,3 +59,21 @@
 ### 运行时启动闸门回归（已通过）
 
 将真实`observeOpenReloads`使用的返程创建条件收敛为包内纯函数`TeamPhaseDirector.mayStartRejoin`，并新增`OpenReloadRejoinRuntimeTest` 4项：仅arena+WALK+有效command+同栈真实gained+commandId匹配+无既有返程可建立；关闭、非arena、非walk、指挥失效、错/null command、未同栈或未实际增弹、已有返程一律拒绝。主代理`test build --offline --console=plain` exit0：109套件693项，0失败/错误/跳过；JAR754080字节，SHA-256 `4567D268F621B2344E4C8C51651C3D711CAD29AC13304F99A37762781D3E104C`。这验证了启动闸门，不替代返程路径跟随、撤销和复出实弹实机样本。
+
+### 真实受伤撤销与物理装填分离（trial4）
+
+第4局 `line_infantry`镜像：红`19c98b`蓝`04b204`，人工岛恢复端部石墙真实部署后清除内部墙；运行约257s到绝对值tick45929，状态为开战后约5324tick手动停：红4蓝6、红69.67/168蓝108/168、红59发10中蓝125发16中。原始 [live-p1-unfit-revoke-and-gain-5324.log](../astra/live-p1-unfit-revoke-and-gain-5324.log)。
+
+计数：`OPEN_RELOAD_REQUEST=51, GRANT=1, END=1, OBSERVED=1, RELOAD_START=1, RELOAD_DONE=1, FIRE=184, DAMAGE=49, DEATH=4`；但`OPEN_RELOAD_RETURN_REQUEST/START/TICK/END`均为0。
+
+- tick40905：蓝RIFLEMAN `0ae6b1`，M4A1 mag9/30，真实`OPEN_RELOAD_GRANT` request1，command `f45fc9c2-1c3a-4dbe-a018-971972913beb`，唯一真实coverer蓝MG `0f894e24`，goal后撤到`XZ[23.8191,102.1660]`，deadline40945。
+- tick40905–40913：9条`OPEN_RELOAD_TICK`均为`WALK_INTENT`、`sprinting=false`、`aiming=false`、`reloading=true`、`magazine=9`、`navActive=false`；位置约从`(23.90,62,96.17)`到`(23.79,62,96.99)`，累计progress0.89格。
+- tick40914：`OPEN_RELOAD_END reason=UNFIT`，已started、`reloading=true`、`blocked=false`、progress0.89。同tick真实`DAMAGE`：`tacz.bullet via=PROJECTILE attacker=RIVAL sourceSquad=19c98b amount=4.80 health=19.20`，随后`amount=1.20 health=18.00`，低于策略健康阈值20；下一tick readiness为`OVERWATCH rounds=10 reload=true warning=false canFire=false`，计划以`open_reload_ended`退出。这是**真实受伤导致的战术授权撤销**，不是超时或人工停表。
+- tick40943：TaCZ物理装填未因授权撤销而回滚，真实`OPEN_RELOAD_OBSERVED sameStack=true before=10 after=31 gained=true elapsed=38 matched=true blocked=false plan=40915 duty=OVERWATCH canFire=true aiming=false pos=23.79,62,97.29 range=42 sameFocus=true observedXZ=43.08`。`RELOAD_START/DONE`各1。此时距原目标约43.08格，仍大于本枪42格；该队员没有重新开火。
+- 蓝指挥对象在40943仍有效；41063才由`SQUAD_COMMAND_DISBAND reason=captain_down`解散（蓝队长`87e52297`），这是独立于受伤撤销的另一真实指挥撤销。此后该队不再有合法返程依据。
+
+### 修复返程创建实参反转，并追加一局未获合法窗口
+
+- 主线查字节码确认运行的是含新闸门的类，随后定位真实调用点错误：`mayStartRejoin`最后参数语义是`alreadyReturning`，调用却传了`rejoin == null`（没有返程时反而拒绝）；纯函数测试传`false`无法捕获实参反转。已修为`rejoin != null`，只改调用点，策略安全门与阈值不变。重新`test build --offline --console=plain` exit0：109套件693项，0失败/错误/跳过；JAR754080字节，SHA-256 `1E4F830C7868DD031140F0FF2C33B758D67AE8CC81A3A3D5D2687C2EAB178CB0`。
+- 修复后受控`line_infantry`镜像红`c88eb2`蓝`464908`，运行约366s到开战后约7512tick手动停：红5蓝5、红66.16/168蓝50.25/168、红71发18中蓝107发17中；`FIRE=178, TEAM_SHOT=161, DAMAGE=67, DEATH=4`。原始 [live-p1-rejoin-fixed-no-grant-7512.log](../astra/live-p1-rejoin-fixed-no-grant-7512.log)。
+- 本局`OPEN_RELOAD_REQUEST=7`：蓝CAPTAIN `UNSAFE_ROUTE cover=UNAVAILABLE safe=false`1次、蓝MG `UNSAFE_ROUTE cover=UNAVAILABLE safe=false`6次（多数候选为空）。没有任何`GRANT/END/OBSERVED/RELOAD_START`，所以返程创建分支没有执行机会，`RETURN_*`仍全为0；只说明修复版在无合法窗口时安全不触发，**尚未证明修复后真实返程移动成功或复出实弹**。
