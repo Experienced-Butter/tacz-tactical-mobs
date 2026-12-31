@@ -39,6 +39,15 @@ public final class TeamPhasePlanner {
     }
 
     public static Result plan(TeamSnapshot s) {
+        return plan(s, false);
+    }
+
+    /** Only ordinary stationary fire changes preference. Do not displace a locked suppressor. */
+    public static Result planDirectHold(TeamSnapshot s) {
+        return plan(s, true);
+    }
+
+    private static Result plan(TeamSnapshot s, boolean directHold) {
         if (!s.commanderAlive() || s.posture() == Posture.INDEPENDENT
                 || s.members().stream().noneMatch(m -> m.role() == Role.CAPTAIN))
             return Result.refused(Status.NO_COMMANDER);
@@ -69,7 +78,8 @@ public final class TeamPhasePlanner {
 
         // Locked assignments include each moving sector's designated suppressor. Never reload them.
         var locked = java.util.Set.copyOf(orders.keySet());
-        for (Member m : s.members()) orders.putIfAbsent(m.id(), station(m));
+        for (Member m : s.members()) orders.putIfAbsent(m.id(), directHold && phase == HOLD_FIRE
+                && m.gun().live() && m.contact().aimedLane() ? still(m, AIMED_FIRE, 1) : station(m));
         long active = orders.values().stream().filter(Assignment::activeFire).count();
         if (active < floor) return Result.refused(Status.NO_ACTIVE_FIRE);
         boolean spareFire = active > floor;

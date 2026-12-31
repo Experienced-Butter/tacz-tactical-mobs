@@ -18,6 +18,7 @@ import net.minecraft.world.phys.Vec3;
 
 import java.util.HashMap;
 import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.StringJoiner;
@@ -35,6 +36,28 @@ final class TeamExposureDirector {
         boolean fresh(UUID focus, long now, int age) {
             return target != null && target.equals(focus) && point != null && tick >= 0 && tick <= now && now - tick <= age;
         }
+    }
+
+    enum Source { SELF_BODY, TEAM_AREA }
+    record Entry(Source source, UUID reporter, Observation sample) {
+        Observation pointFor(Burst burst) {
+            if (source == Source.TEAM_AREA) return burst.shots == 0 ? sample : burst.lastVisible;
+            return burst.lastVisible == null ? sample : burst.lastVisible;
+        }
+    }
+
+    /** Freeze one original, linked visual sample. Do not copy a teammate's sight into personal memory. */
+    static Entry entry(UUID id, UUID focus, Set<UUID> linked, Map<UUID, Observation> personal, long now) {
+        if (!linked.contains(id)) return null;
+        var own = personal.get(id);
+        if (own != null && own.fresh(focus, now, 12)) return new Entry(Source.SELF_BODY, id, own);
+        Entry best = null;
+        for (var observer : linked) {
+            var sample = personal.get(observer);
+            if (observer.equals(id) || sample == null || !sample.fresh(focus, now, 12)) continue;
+            if (best == null || best.sample().tick() < sample.tick()) best = new Entry(Source.TEAM_AREA, observer, sample);
+        }
+        return best;
     }
 
     /** No reset on a missed shot, a squad report or a blind tick. */
@@ -75,18 +98,21 @@ final class TeamExposureDirector {
     private final UUID focus;
     private final Candidate cover;
     private final Peek window;
-    private final long issued, until;
+    private final long issued, until, granted;
+    private final Entry origin;
     private final Observation entry;
     private final Burst burst = new Burst();
     private Phase phase = Phase.HIDDEN;
     private long exposed = -1, back = -1;
 
-    private TeamExposureDirector(UUID id, TeamPhasePlan plan, Candidate cover, Peek window, Observation entry) {
+    private TeamExposureDirector(UUID id, TeamPhasePlan plan, Candidate cover, Peek window, Entry origin, long now) {
         this.id = id;
-        this.focus = entry.target();
+        this.origin = origin;
+        this.granted = now;
+        this.focus = origin.sample().target();
         this.cover = cover;
         this.window = window;
-        this.entry = entry;
+        this.entry = origin.sample();
         issued = plan.issuedAt();
         until = issued + plan.leaseTicks();
     }
@@ -157,7 +183,8 @@ final class TeamExposureDirector {
     }
 
     static TeamExposureDirector offer(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-            TerrainMap map, CoverField field, TeamPhasePlan draft, Observation own, long now) {
+            TerrainMap map, CoverField field, TeamPhasePlan draft, Entry source, long now) {
+        var own = source == null ? null : source.sample();
         var hide = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
         if (own == null || !own.fresh(e.target, now, 12) || TeamPhaseDirector.pinned(m, now)
                 || m.peek != null || m.needsDraw || m.reloadStarted >= 0 || now < m.coverAfter || m.prone
@@ -178,11 +205,12 @@ final class TeamExposureDirector {
         var failed = new LinkedHashSet<String>();
         for (var peek : CoverTactics.peeks(field, hide, e.cover.threats, m.role, false)) {
             if (!singleStep(hide, peek)) { failed.add("NOT_SINGLE_STEP"); continue; }
-            var candidate = new TeamExposureDirector(m.id, draft, new Candidate(key, hide), peek, own);
+            var candidate = new TeamExposureDirector(m.id, draft, new Candidate(key, hide), peek, source, now);
             if (!candidate.windowOpen(level, e, field, p, m, now, failed)) continue;
             if (!CoverCoordinator.reserve(level, e, m, key, hide, now)) { failed.add("RESERVATION"); continue; }
             TacticalTrace.log(level, e, m, "TEAM_EXPOSURE_OFFER_ACCEPTED", "plan", draft.issuedAt(),
-                    "offered", true, "ownAge", P0Diagnostics.age(now, own.tick()), "side", peek.side());
+                    "offered", true, "source", source.source(), "reporter", source.reporter(),
+                    "sampleAge", now - own.tick(), "side", peek.side());
             return candidate;
         }
         return rejected(level, e, m, draft, now, own, failed.isEmpty() ? "NO_PEEK" : String.join("|", failed));
@@ -269,6 +297,7 @@ final class TeamExposureDirector {
 
     private String expose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, CoverField field, long now) {
         if (!focus.equals(e.target) || now >= until || e.withdrawing()) return "order_lost";
+        if (until - now <= 14) return "return_budget";
         if (now < m.hurtUntil) return "injured";
         if (TeamPhaseDirector.pinned(m, now)) return "near_miss_hold";
         if (!TeamPhaseDirector.fit(p) || p.isSprinting() || m.needsDraw || now < m.relocateUntil
@@ -283,7 +312,7 @@ final class TeamExposureDirector {
         if (phase == Phase.HIDDEN) {
             if (!ready || !PeekController.arrived(p.position(), cover.hide())
                     || !PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) return "hide_or_gun_lost";
-            if (!posed) return now - issued < 3 ? null : "not_raised";
+            if (!posed) return now - granted < 3 ? null : "not_raised";
             m.aimSince = now;
             m.burst = 0;
             phase = Phase.PEEK_OUT;
@@ -292,7 +321,7 @@ final class TeamExposureDirector {
         if (!posed || m.aimSince < 0) return "stance_lost";
         boolean at = PeekController.atFiringPoint(field, p.position(), window, m.role, e.cover.threats, e.environment);
         if (phase == Phase.PEEK_OUT) {
-            if (now - issued >= 14 || !ready) return "exit_timeout_or_unready";
+            if (now - granted >= 14 || !ready) return "exit_timeout_or_unready";
             if (!at) {
                 if (!PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) return "early_exposure";
                 var aim = entry.point();
@@ -302,6 +331,7 @@ final class TeamExposureDirector {
             }
             phase = Phase.EXPOSED;
             exposed = now;
+            m.aimSince = now; // The outbound walk is not stable aim time.
             trace(level, e, "exposed", "window", now);
         }
         if (!at || burst.expired(exposed, now)) return "window_or_budget";
@@ -311,13 +341,15 @@ final class TeamExposureDirector {
             if (!FireControl.clearShot(level, e, m, p, now) || !focus.equals(e.target)) return "direct_lane_blocked";
             burst.seen(new Observation(focus, m.sight, now));
         }
-        boolean settled = now - m.aimSince >= FireControl.delay(e, m, advice, false)
-                && PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement());
+        boolean still = PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement());
+        if (!still) m.aimSince = now;
+        boolean settled = still && now - m.aimSince >= FireControl.delay(e, m, advice, false);
         // A blind entry can finish its pair on the original personal report, never on a squad refresh.
-        var intent = !visible && burst.lastVisible == null && burst.shots == 1
+        var intent = origin.source() == Source.SELF_BODY && !visible && burst.lastVisible == null && burst.shots == 1
                 ? Intent.SUPPRESSIVE_BURST : burst.intent(visible, settled, focus, now);
         if (intent == null) return "continuation_expired";
-        var point = burst.lastVisible == null ? entry : burst.lastVisible;
+        var point = origin.pointFor(burst);
+        if (point == null) return "no_personal_followup";
         if (!point.fresh(focus, now, 12) || p.getEyePosition().distanceTo(point.point()) > FireControl.range(m.role, e.environment)
                 || !FireControl.lane(level, e, p, point.point())) return "no_safe_lane";
         if (!ready) return burst.shots > 0 && (g.shootCooldownMs() > 0 || now < m.nextShot) ? null : "not_ready";
@@ -327,9 +359,11 @@ final class TeamExposureDirector {
         boolean fired = burst.record(intent, result, now);
         TacticalTrace.log(level, e, m, "TEAM_EXPOSURE", "plan", issued, "sector", focus, "stage", "attempt",
                 "intent", intent, "result", result, "shots", burst.shots, "visible", visible,
+                "source", intent == Intent.SUPPRESSIVE_ENTRY ? origin.source() : Source.SELF_BODY,
                 "sampleAge", now - point.tick(), "exposedTicks", now - exposed);
         if (!fired) return "trigger_" + result;
         e.phase.recordShot(level, e, m, now, result, intent.name(), false);
+        if (origin.source() == Source.TEAM_AREA && burst.lastVisible == null) return "team_entry_only";
         if (result == FireControl.Outcome.LAST_SHOT || g.loadedRounds() <= 1 || burst.lastVisible == null && burst.shots >= 2
                 || burst.shots >= 6 || burst.continued >= 2) return "burst_end";
         return null;

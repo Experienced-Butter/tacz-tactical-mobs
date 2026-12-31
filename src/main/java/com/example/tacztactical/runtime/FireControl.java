@@ -197,6 +197,30 @@ final class FireControl {
         return true;
     }
 
+    // Opt-in A/B comparison for the arena only. Both callers must have just verified personal visibility.
+    private static final boolean UPPER = Boolean.getBoolean("tacztactical.p0.upperTorso");
+
+    static Vec3 visiblePoint(ServerLevel level, Encounter e, Pillager p, AABB body, double range,
+                             java.util.function.Consumer<P0Diagnostics.Lane> trace) {
+        var eye = p.getEyePosition();
+        var center = body.getCenter();
+        if (!(eye.distanceTo(center) <= range)) {
+            if (trace != null) trace.accept(P0Diagnostics.Lane.OUTOFRANGE);
+            return null;
+        }
+        if (!UPPER || !e.arena) return laneFrom(level, e, p, eye, center, trace) ? center : null;
+        var reason = new P0Diagnostics.Lane[1];
+        if (laneFrom(level, e, p, eye, center, verdict -> reason[0] = verdict)) {
+            if (trace != null) trace.accept(reason[0]);
+            return center;
+        }
+        if (trace != null) trace.accept(reason[0]);
+        if (reason[0] != P0Diagnostics.Lane.BLOCK) return null;
+        var upper = center.add(0, body.getYsize() * .22, 0);
+        return body.contains(upper) && eye.distanceTo(upper) <= range && laneFrom(level, e, p, eye, upper, trace)
+                ? upper : null;
+    }
+
     /** Acquire a fresh, real sight sample at the peek. A squad report alone never grants fire. */
     static boolean clearShot(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         var target = CombatTarget.resolve(level, e);
@@ -205,6 +229,12 @@ final class FireControl {
         if (!target.getUUID().equals(e.target) || m.sight == null || m.sightAt != now) return false;
         e.cover.remember(e.target, CoverCoordinator.point(target.getEyePosition()), now);
         if (e.arena) e.phase.observe(m, e.target, now);
+        if (e.arena && e.phase.aimed(m.id)) {
+            var point = visiblePoint(level, e, p, target.getBoundingBox(), range(m.role, e.environment), null);
+            if (point == null) return false;
+            m.sight = point;
+            return true;
+        }
         return lane(level, e, p, m.sight);
     }
 
@@ -235,6 +265,12 @@ final class FireControl {
         LivingEntity target = CombatTarget.resolve(level, e);
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
+        if (e.arena && e.phase.aimed(m.id)) {
+            if (m.sightAt != now || !target.getBoundingBox().contains(m.sight)
+                    || p.getEyePosition().distanceTo(m.sight) > range(m.role, e.environment)
+                    || !lane(level, e, p, m.sight)) return Outcome.WAIT;
+            point = m.sight;
+        }
         if (m.role == Role.MACHINE_GUNNER && !e.phase.aimed(m.id)) {
             // Sweep the latest observed lane instead of following the victim's head every round.
             Vec3 axis = SquadTactics.away(p.position(), m.sight);
@@ -330,6 +366,7 @@ final class FireControl {
         float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + yawError);
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())) + pitchError, -90, 90);
         Vec3 end = start.add(Vec3.directionFromRotation(pitch, yaw).scale(Math.max(6, delta.length())));
+        if (e.arena && e.phase.exposing(m.id) && !laneFrom(level, e, p, start, end)) return Outcome.WAIT;
         for (var id : e.members.keySet()) {
             if (id.equals(p.getUUID())) continue;
             var ally = SquadManager.loaded(level, e, id);

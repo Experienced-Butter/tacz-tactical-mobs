@@ -102,6 +102,12 @@ final class CoverCoordinator {
         return report != null && report.tick <= now && now - report.tick <= maxAge ? report.eye : null;
     }
 
+    /** Timestamp of the actual eye report only. A remembered feet fallback cannot mint a preparation. */
+    long visualTick(UUID target) {
+        var report = reports.get(target);
+        return report != null && "TEAM_VISUAL_EYE".equals(report.source) ? report.tick : -1;
+    }
+
     /** No refresh, point lookup by the caller, or implicit promotion of a clue to an observation. */
     P0Diagnostics.Report reportInfo(UUID target, long now) {
         var report = reports.get(target);
