@@ -305,6 +305,8 @@ final class TeamPhaseDirector {
         return new Reading(gun, state, state.reasons(), hardCover);
     }
 
+    private final CommandGapTrace commandGapTrace = new CommandGapTrace();
+
     private void traceDecision(ServerLevel level, Encounter e, long now, String reason, Decision result,
                                int linked, Map<UUID, Reading> rows) {
         if (!TacticalTrace.enabled()) return;
@@ -336,6 +338,22 @@ final class TeamPhaseDirector {
                 "activeFireCount", gate ? null : draft == null ? 0 : draft.assignments().values().stream().filter(Assignment::activeFire).count(),
                 "floor", draft == null ? 1 : draft.minimumFire(), "preparing", 0);
         lastReportedAttempt = attempts;
+        // GATE has no planner rows. Observe resources, never run lane/cover probes or create a plan here.
+        if (commandGapTrace.sample(e.arena, gate, reason, now)) {
+            for (var m : e.members.values()) {
+                var actor = SquadManager.loaded(level, e, m.id);
+                var gun = actor == null ? null : TaczGunAdapter.snapshot(actor).orElse(null);
+                Integer rounds = gun == null ? null : gun.loadedRounds();
+                Boolean healthy = actor == null ? null : fit(actor);
+                TacticalTrace.log(level, e, m, "TEAM_COMMAND_GAP", "decisionKey", decisionKey,
+                        "reason", reason, "health", actor == null ? null : actor.getHealth(),
+                        "maxHealth", actor == null ? null : actor.getMaxHealth(), "fit", healthy,
+                        "gunId", gun == null ? null : gun.gunId(), "rounds", rounds,
+                        "reload", gun == null ? null : gun.reloading(), "canFire", gun == null ? null : gun.canFire(),
+                        "resource", CommandGapTrace.resource(healthy, rounds, gun != null && gun.reloading()),
+                        "direct", Lane.NOT_SAMPLED, "area", Lane.NOT_SAMPLED);
+            }
+        }
         if (gate) return;
         // At most two skipped, loaded guns per emitted frame. Never scan, refresh or use these in the plan.
         var skipped = rows.entrySet().stream().filter(v -> v.getValue().gun() != null && !v.getValue().gun().live()
