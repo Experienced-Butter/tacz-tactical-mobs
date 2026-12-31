@@ -30,3 +30,14 @@
 
 - `TEAM_COMMAND_GAP=964`，`TEAM_RECOVERY_SCAN=1`；P4 `PROXIMITY_SCAN`存在但CQB_*仍全0。P2/P4目标未完成。
 - 最新main `a59fefa`领先40提交，未推送、未部署；任务板继续保持in_progress，目标active。下一次实机可用新`TeamPhaseValidity`区分到期/焦点/名册，并寻找换弹完成时计划仍有足够剩余时间、换弹者不再中弹的真实窗口；不得放低20血、early、真实回执或延长计划来凑正向。
+
+## 3. 最新`a59fefa`构建真实回归：新的原因码/P3预检均实际生效
+
+原始日志：[live-wave6-validity-reasons-9862.log](../astra/live-wave6-validity-reasons-9862.log)。使用含`TeamPhaseValidity`的main a59fefa（JAR781106/SHA-5A48E2F5…）在同人工岛line_infantry镜像显式开启双开关。红`1c8dc7`蓝`4802ba`，约486s到开战约9862tick手动停：红5蓝6、红72.13/168蓝114.50/168、红51发8中蓝109发14中；`FIRE=160,TEAM_SHOT=69`（SHOT59/LAST_SHOT10）、DAMAGE43、DEATH3、无ARENA_RESULT。
+
+- 本局`OPEN_RELOAD_REQUEST=0`，没有GRANT/RETURN新样本；P1已有两套真实成功换弹→返程移动/撤销证据仍是上一文档所述，不新增复出实弹。
+- `TEAM_PHASE_END.reason`真实分布：`PLAN_EXPIRED=3`（每条带`until`，例如tick137960 until137960、138092 until138092、138141 until138141）、`ROSTER_CHANGED=1`、`captain_down=1`、`arrived=1`、`pinned_or_defensive=1`、`no_command_or_observation=1`、`gun_or_health=1`。不再全部混为`lease_roster_or_focus`，且到期仍立即停止，没有延租/越权。
+- P3 `TEAM_EXPOSURE_OFFER_REJECTED=8`：2条`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`（tick137930、137983，均为红`b4935b`），6条`PINNED`。与上一局1条合计，新approach预检已在真实专服三次拒绝明确提前失去头遮挡的RIGHT路线；仍无OFFER_ACCEPTED/OUTBOUND/attempt，所以P3实弹正向仍0，拒绝不计正向。
+- P2 `TEAM_RECOVERY_SCAN=80`全为红`1c8dc7 NO_ADJACENT`；`TEAM_COMMAND_GAP=588`。再次说明当前瓶颈包含真实地形无硬障碍邻接格，不能归因于96/32预算；自然终局未证。
+- P4 `PROXIMITY_SCAN=200`全`OUTSIDE_ENVELOPE`（OPEN102、NO_CAPTAIN98），CQB_*全0。真实CQB正向仍0。
+- 本轮仅主线验收，无新增Astra代码。最新代码提交a59fefa、文档/证据提交随后；未推送/未部署、无Java进程，目标active。
