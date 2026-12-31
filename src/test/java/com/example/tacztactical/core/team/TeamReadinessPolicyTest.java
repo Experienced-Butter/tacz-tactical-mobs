@@ -77,6 +77,13 @@ class TeamReadinessPolicyTest {
         assertTrue(policy.grant(NO_ACTIVE_FIRE, C, E, TEAM, GUNS, AREA, 128, 128));
     }
 
+    @Test void physicallyReadyGunnerMayStillNeedAuthorizedPosePreparation() {
+        // Live P0B evidence: canFire/ready=true, aiming=false, area=PASS. These were wrongly
+        // excluded by an inverted !g.ready() gate, leaving TEAM_PREPARE_GRANT at zero.
+        assertTrue(candidate(member(R, 30, true, false, true), true, true, 0, 0, 0));
+        assertFalse(candidate(member(R, 30, true, false, true), true, false, 0, 0, 0));
+    }
+
     @Test void refusesMissingAuthorityAndBoundsTeamAndOriginalObservation() {
         var policy = new TeamReadinessPolicy();
         for (var status : TeamPhasePlanner.Status.values()) if (status != NO_ACTIVE_FIRE)

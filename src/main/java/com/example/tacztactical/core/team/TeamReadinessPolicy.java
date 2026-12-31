@@ -35,7 +35,9 @@ public final class TeamReadinessPolicy {
     public static boolean candidate(Member m, boolean operational, boolean needsPose, long cooldownMs,
                                     long nextShot, long relocate) {
         var g = m.gun();
-        return operational && !g.ready() && !g.reloading() && !g.warningOnly() && g.rounds() > 0
+        // g.ready() describes a usable gun, not a raised/settled firing pose. Requiring !ready()
+        // here rejected every physically ready gunner who merely needed the authorized prep.
+        return operational && !g.reloading() && !g.warningOnly() && g.rounds() > 0
                 && !m.closeConflict() && !m.contact().recentlyHit() && m.health() > WithdrawalPolicy.CRITICAL_HEALTH
                 && (m.contact().aimedLane() || m.contact().suppressionLane() && g.rounds() >= 6)
                 && cooldownMs <= 50L * TICKS && nextShot <= TICKS && relocate <= TICKS
