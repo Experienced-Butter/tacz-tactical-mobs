@@ -1,15 +1,15 @@
 # Goal and acceptance criteria
-P0P：独立重析 P0O 冷启动首局，在不放宽安全规则的前提下区分长静默中主绕行与备用绕行的最终拒绝原因。改后需主代理专服复验。
+P0Q：独立重析 P0P 冷启动首局，修复恢复候选争抢共享预算导致的长期漏查；保持每轮总检查上限 3，所有成本与战斗授权不放宽。改后需主代理专服复验。
 
 # Completed changes
-基线 b66f14f，未提交。RecoveryProbeAudit、TeamPhaseDirector 对 MOVE_GRANT/DENY 增加 detourDetails，复用已有暴露累加，记录移动者 slot、来源、目的格、ETA/上限、首段及总暴露、复合拒绝原因。新增 RecoveryDetourAuditTest、docs/astra/P0P_REANALYSIS.md（含口径）；历史见 docs/astra/P0O_REANALYSIS.md。
+基线 1b58eca，未提交。新增 RecoveryProbeBudget 与 RecoveryProbeBudgetTest；TeamPhaseDirector.tryRecovery 对无路线且有池没获检查的情况在下一轮预留一席，主游标按实际检查推进，换焦点重置，不保存路线。证据和边界见 docs/astra/P0Q_REANALYSIS.md；前情见 docs/astra/P0P_REANALYSIS.md。
 
 # Checks and actual results
-独占 gradlew.bat -p tacz-tactical-mobs test build --offline --console=plain：56s exit 0；XML 96 套 593 项（新增 6），0 失败/错误/跳过。jar 685876 字节；代码阶段 git diff --check exit 0，仅 LF/CRLF 提示。未启动游戏。
-P0O 冷启动日志 7832 行，−30 红缺 5 蓝缺 7，+0 齐员 OPEN 与 FIGHT，+28 CONTACT。红 63 精瞄/66 压制，蓝 20/130，共 279 FIRE 同人同 tick 全匹配 TEAM_SHOT；16 DAMAGE 合 9 组，蓝死 2 红死 0。6 次恢复签发 5 次抵达，红队长及步枪手抵达后确有开火。蓝末枪 +2155，+4009 快照已静默 1854 tick，末行 +4097 已静默 1942 tick，手停无 RESULT。红两支空枪无硬掩体，蓝两远枪各余 5 发且直射 BLOCK；无换弹。末枪后双方各 130 次 EXPOSURE_LIMIT，519 次绕行全 detourRejected、零 miss，旧日志不能区分实路超时或暴露。
+独占 gradlew.bat -p tacz-tactical-mobs test build --offline --console=plain：58s exit 0，XML 97 套 601 项（新增 8），0 失败/错误/跳过。jar 688238 字节，含策略与调用类。代码阶段 git diff --check exit 0，仅 LF/CRLF 提示。未启动游戏。
+P0P 7158 行，+0 齐员 OPEN/FIGHT，+31 CONTACT；红 58 精瞄/31 压制，蓝 30/5。124 FIRE 全匹配，28 DAMAGE 合 16 组，红杀 3 蓝杀 1。准备 5 转计划 2，恢复 9 签发 7 抵达，蓝 +225 唯一直出 +228 中止。蓝末枪 +2013，+4032 快照静默 2019 tick、+4115 末行静默 2102 tick，手停无 RESULT。全局绕行 789 次，GRAPH miss 579，PRIMARY 最终拒绝 210（139 仅超时、71 仅暴露）。红尾段 138 轮连续每轮有 1 个直出候选却零复核；按相同池大小且持续无解模拟，新策略复核 92 次，不代表抵达。蓝尾段没有直出候选，步枪手 25 发 ALLY/ALLY。
 
 # Remaining work and first action
-主代理独立审核、串行构建，实机运行到自然结算或明确记录截断点。按队和移动者 slot 复核 detourDetails 条数与 detourRejected 一致，对照目标格、首段与总暴露、超时，确认是否有安全替代路线；继续验证换弹、接班、精瞄实伤、CQB。P0N 直接出发尚无实机采用证据。
+主代理独立审核（含未跟踪新文件）、串行构建、实机运行到自然结算或明确截断点。按队与同焦点连续拒绝链看 detourChecks + departureChecks ≤ 3、备用和直出池是否轮到、departureRecheck/Unsafe、抵达与随后实弹；另查蓝方持续友军挡线与尾段静默。
 
 # Constraints and lessons learned
-未改旧测试、配置、适配器、资源、存档、胜负或行动门槛。此次只补诊断，不声称解决静默。不可因扣除首段后成本合格就跳过实际出发路径复核；不允许放宽 LOS、友军、射程、暴露、硬掩体、保底火力、RUN 禁射、CQB 优先。禁止并发构建；Node 脚本由标准输入传给 $env:DSH_NODE_EXECUTABLE。
+未改旧测试、配置、适配器、资源、存档、胜负、火力或行动门槛。仅修漏查，不能保证候选安全、实机采用或静默解除。流式主窗口在欠查池消失时可能暂时少用一席。不得扣除真实首段或放宽 ETA、LOS、友军、低弹压制、硬掩体、最低火力、准备或 CQB 优先。禁止并发构建。

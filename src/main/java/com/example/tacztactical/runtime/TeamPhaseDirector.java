@@ -16,6 +16,7 @@ import com.example.tacztactical.core.cover.CoverTactics.Point;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 import com.example.tacztactical.core.team.EngagementBand;
 import com.example.tacztactical.core.team.RecoveryDeparturePolicy;
+import com.example.tacztactical.core.team.RecoveryProbeBudget;
 import com.example.tacztactical.core.team.RecoveryDetourPolicy;
 import com.example.tacztactical.core.team.RecoveryDetourPolicy.Failure;
 import com.example.tacztactical.core.team.RecoveryManeuverPolicy;
@@ -65,7 +66,7 @@ final class TeamPhaseDirector {
             return detour != null && origin != Origin.EXPOSED ? 0 : RecoveryManeuverPolicy.exposureLimit(lease);
         }
     }
-    private int detourOffset, spareOffset, departureOffset;
+    private final RecoveryProbeBudget probeBudget = new RecoveryProbeBudget();
     private final RecoverySearchWindow extendedWindow = new RecoverySearchWindow();
     private RecoveryRoute recoveryRoute;
     private Progress recoveryProgress;
@@ -644,6 +645,7 @@ final class TeamPhaseDirector {
         var spares = new ArrayList<Spare>();
         var departures = new ArrayList<Departure>();
         var starts = new ArrayList<Start>();
+        probeBudget.begin(gate.focus());
         extendedWindow.retain(e.members.keySet());
         if (gate.open()) for (var sample : samples) {
             var id = UUID.fromString(sample.id());
@@ -749,7 +751,7 @@ final class TeamPhaseDirector {
                         case SAFE -> safeExposed++;
                     }
                     if (leg.eta() > RecoveryManeuverPolicy.MAX_ETA) longExposed++;
-                    if (!RecoveryDetourPolicy.probe(detourOffset, overexposed - 1)) continue;
+                    if (!probeBudget.primary(overexposed - 1)) continue;
                     detourChecks++;
                     var resultPath = detour(level, e, p, field, c, seen, now, purpose, origin);
                     leg = resultPath.leg();
@@ -779,10 +781,8 @@ final class TeamPhaseDirector {
                 else if (better(route, best)) best = route;
             }
         }
-        detourOffset = RecoveryDetourPolicy.nextOffset(detourOffset, overexposed);
-        // No existing route is displaced. Spend only unused searches, with no route retained across decisions.
-        var spare = RecoveryDetourPolicy.spare(spareOffset, spares.size(), detourChecks, best != null);
-        spareOffset = spare.next();
+        // A previously starved pool may have one slot reserved, never an extra search.
+        var spare = probeBudget.spares(overexposed, detourChecks, spares.size(), departures.size(), best != null);
         for (int i = 0; i < spares.size(); i++) {
             if (!spare.includes(i)) continue;
             var item = spares.get(i);
@@ -819,8 +819,7 @@ final class TeamPhaseDirector {
             else if (better(route, best)) best = route;
         }
         // Last resort only. Reuse the unused budget and an actual vanilla path, not another search.
-        var departuresNow = RecoveryDetourPolicy.spare(departureOffset, departures.size(), detourChecks, best != null);
-        departureOffset = departuresNow.next();
+        var departuresNow = probeBudget.departures(departures.size(), detourChecks, best != null);
         int departureChecks = 0, departureRecheck = 0, departureUnsafe = 0;
         for (int i = 0; i < departures.size(); i++) {
             if (!departuresNow.includes(i)) continue;
@@ -844,6 +843,8 @@ final class TeamPhaseDirector {
                     probe.purpose(), leg, dest, cost, path, null, Failure.ETA, true);
             if (route != null && better(route, best)) best = route;
         }
+        probeBudget.finish(best != null, !spares.isEmpty() && spare.count() == 0,
+                !departures.isEmpty() && departureChecks == 0);
         if (best != null) {
             var m = e.members.get(UUID.fromString(best.member().id()));
             var c = best.cover();
