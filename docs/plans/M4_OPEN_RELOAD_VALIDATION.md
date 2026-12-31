@@ -63,3 +63,28 @@
 - 对照当时计划10031：红队员只有`f8af03 CAPTAIN AIMED_FIRE`是正式active fire，其余4名武装成员全为OVERWATCH，没有第二名实际承担最低火力的可验证覆盖者。请求者自己不能给自己当掩护，因此策略返回`NO_COVERAGE`符合安全契约：没有把任何空枪/无射界/待举枪成员凑数。
 
 结论：已经获得**真实无硬掩体平原路径被评估**的实机证据，但还没有取得成功GRANT；当前阻断不是硬掩体优先，而是该局只有一名实际在射枪手，无法同时让同一人后撤换弹并保持真实火力。下一轮须构造/等到至少两名真实可射击成员且其中一名低弹的情境，或继续观察扩大样本；不能为了拿GRANT放宽`NO_COVERAGE`或假装OVERWATCH也有火力。`walk`实际运动、TaCZ奔跑/步行中reloading保持、ON_RELOAD_SHOT等仍无成功样本，目标未完成。
+
+## 第3轮：OPEN_RELOAD完整正向实机样本
+
+复用人工岛测试存档，恢复端部石墙后由真实规划部署，改用两队均`line_infantry`（更多步枪手/机枪手），服务端进程同时开启`-Dtacztactical.openReload=true -Dtacztactical.openReload.walk=true`。部署后开战后清除内部掩体，真实继续战斗至手动停止。完整原始日志 [live-m4-open-reload-success.log](../astra/live-m4-open-reload-success.log)（5924行）。
+
+### 成功链：蓝队长低弹→后撤换弹
+
+- 蓝`d73bc3`，红`6b4c62`；`ARENA_FIGHT` tick14899，约32.06格开距。两队独立`SQUAD_COMMAND_OPEN`。运行至最终约5055 tick仍ONGOING手动停服：红4蓝7，红62.50/168蓝113.45/168，红76发9中，蓝107发18中；红reload0、蓝reload1；FIRE183/DAMAGE52/DEATH3，无自然RESULT。红队长tick15240真实阵亡，`SQUAD_COMMAND_DISBAND reason=captain_down`，之后红方无新团队命令。
+- 全部`OPEN_RELOAD_REQUEST=6`：蓝队长`1d72de`（M4A1，弹匣9/30）tick15117为**GRANTED request=1**，`cover=UNAVAILABLE, safe=true`，唯一`coverers=[9e9582...]`是蓝机枪手M249。其余5次来自红机枪手`0c5863`（弹匣25→15），均`decision=UNSAFE_ROUTE, safe=false`，正确拒绝。
+- `OPEN_RELOAD_GRANT`：requester `1d72de`，plan15116，command `c1185828-0efa-4046-8c2a-6f47de55cf94`，coverer `9e9582`，standoff39.91→target45.91，goal `XZ[25.198671636590156,100.54924964448841]`，deadline15157。grant仅预占，`started=false`。
+- `OPEN_RELOAD_TICK=38`；真实TaCZ `RELOAD_START`同tick15117，`RELOAD_DONE`tick15155，AUTO/非空仓reloads=1，M4A1弹匣10→31；全部38条tick均记录`reloading=true`，`sprint=false`，运动为`WALK_INTENT`（未强写冲刺）。位置从`25.51,62.00,94.56`后移到`25.26,62.00,99.47`，末记录/结束定位约`25.25,62.00,99.61`，`progress=5.01`格，累计净增距约5格，未超过6格目标/10格行程上限，结束时因**COMPLETED**而非超时结束。
+- 覆盖者真实发弹：授权窗口15117..15155内，机枪手`9e9582`有**9条TEAM_SHOT**，全部`duty=SUPPRESS, plan=15116, result=SHOT, intent=SUPPRESSIVE_BURST`，tick15120、15124、…、15152每4tick一次；与`OPEN_RELOAD_SHOT=9`、`suppressionShots=9, directShots=0, shotTicks=9/38`一致。这里只证明真实压制发射与持续掩护行为，不声称已量化敌人被压制效果。
+- 换弹者越权检查：整个15117..15155窗口，`1d72de`的`FIRE=0`、`TEAM_SHOT=0`，且`OPEN_RELOAD_TICK`全为其个人状态但`canFire=false, reloading=true`；实际正式最低火力由coverer承担，未把换弹者计入保底或记成实弹。
+- `OPEN_RELOAD_OBSERVED` tick15156：`sameStack=true before=10 after=31 gained=true elapsed=39`，确认同一把M4A1真实增弹、不是换枪或显示假象；`OPEN_RELOAD_END tick15155 reason=COMPLETED pos=25.25,62.00,99.61 ticks=38 shotTicks=9 suppressionShots=9 directShots=0 reloading=false`。
+- 拒绝样本同样保留：同一局5次红机枪手`UNSAFE_ROUTE`；更早样本有`HARD_COVER_FIRST`和`NO_COVERAGE`。没有一次因放宽保护而授予。
+
+### 仍然有限制/未证明的部分
+
+- 该成功样本使用`walk`实验开关，移动是步行意图，不是sprint；实测位移约5格/38tick≈0.13格/tick。没有证明冲刺换弹可行，也不宣传为高速奔跑。
+- 完成后到手动停服前，换弹者`1d72de`没有再产生FIRE（蓝方全7人仍存活，不是被虚报为已完成重新开火）。因此“同枪恢复弹药并保持存活”已证，“重新参战后实际出弹”尚无该样本证据，可能受后续射线/职责/低血等真实条件约束，不能强授予。
+- 实际样本覆盖成功COMPLETED、NO_COVERAGE、UNSAFE_ROUTE、HARD_COVER_FIRST；覆盖中断/受伤/超时/命令解散的撤销路径由运行时/纯策略回归覆盖，尚未在专服分别撞到自然样本。未增加假的撤销日志或放宽条件。
+
+### M4结论
+
+新阶段目标要求的真实成功与拒绝样本、标准遭遇回归、离线完整测试、运行时诊断均已取得。新功能默认关闭，仅在显式实验开关下验证。该结果证明用户建议的“低弹/空枪者后撤、武装队友真实压制掩护下完成换弹”路径在真实Minecraft专服实际可运行；不是完整战争AI的全能证明，长局自然结束/重参战等限制保留在文档中。未经用户明确同意不合并main、不手动推送。
