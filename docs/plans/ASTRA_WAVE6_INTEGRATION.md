@@ -50,3 +50,12 @@
 - 第2局红`da7aec`蓝`a5f69b`，开战约9872tick：红4蓝3、红84.71/168蓝54/168、红62发20中蓝108发13中；FIRE170/TEAM_SHOT129/DAMAGE60/DEATH7。日志[live-wave7b-no-grant-9872.log](../astra/live-wave7b-no-grant-9872.log)。`OPEN_RELOAD_REQUEST=16, GRANT=0`：全为红CAPTAIN `da7aec` `NO_COVERAGE cover=UNAVAILABLE safe=true`。`TEAM_COMMAND_GAP=291`，`TEAM_RECOVERY_SCAN=93`：红`da7aec NO_ADJACENT=91, ENDPOINT_FILTERED=1`，蓝`a5f69b NO_ADJACENT=1`；继续说明采样中的真实掩体供给不足。P3 `OFFER_REJECTED=4`，**全为`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`**，无ACCEPTED，真实出弹仍0。P4 `PROXIMITY_SCAN=200`全`OUTSIDE_ENVELOPE`（OPEN104/NO_CAPTAIN96），`CQB_*`全0。
 - 第2局`TEAM_PHASE_END.reason`真实分布：`PLAN_EXPIRED=5, ROSTER_CHANGED=1, FOCUS_CHANGED=2, arrived=2, pinned_or_defensive=1, gun_or_health=3`。新增`FOCUS_CHANGED`首次真实出现，证明复合原因已可细分。加上前两次approach拒绝，累计7次真实候选被预检拒绝，仍无另一侧合法获准或实弹；这是安全负例，不是P3正向成果。
 - 最新main仍为a59fefa代码；这两个原始日志随后提交。无Java残留、未推送/未部署，目标active，等待下一轮真实健康且租期/焦点存续/候选合法窗口。
+
+## 5. 第16轮：两局均未形成合法P1窗口，P3/P2真实瓶颈持续
+
+仍用同一最新构建a59fefa（JAR781106/5A48E2F5…），人工岛line_infantry镜像显式双开，各约487s到开战约9875/9903tick手动停，无自然终局。两局均未改变代码或门槛。
+
+- 第1局红`facaaa`蓝`783956`，约9875tick：红5蓝3、红97.50/168蓝43.25/168、红126发21中蓝79发12中；FIRE205/TEAM_SHOT97/DAMAGE63/DEATH6。日志[live-wave8-no-request-9875.log](../astra/live-wave8-no-request-9875.log)。`OPEN_RELOAD_REQUEST=0, GRANT=0`，旧硬掩体换弹拒绝`NO_HARD_COVER=954`，没有进入开放换弹请求；`TEAM_COMMAND_GAP=782`（红有弹300/空匣190；蓝有弹194/UNFIT98）。P3 `OFFER_REJECTED=13`：`LANE_ALLY|NOT_SINGLE_STEP=8`、`FIRING_POINT|NOT_SINGLE_STEP=5`，无ACCEPTED/TEAM_EXPOSURE射击。P2本局`TEAM_RECOVERY_SCAN=0`。CQB全0。
+- 第2局红`6165ee`蓝`a3ff20`，约9903tick：红2蓝7、红42.50/168蓝133.08/168、红35发5中蓝133发21中；FIRE168/TEAM_SHOT141/DAMAGE47/DEATH5。日志[live-wave8b-no-grant-9903.log](../astra/live-wave8b-no-grant-9903.log)。`OPEN_RELOAD_REQUEST=29, GRANT=0`：蓝MG `a3ff20 NO_COVERAGE`18次、蓝RIFLEMAN `a3ff20 NO_COVERAGE`11次；`TEAM_COMMAND_GAP=200`。P3本局无offer/reject事件。P2 `TEAM_RECOVERY_SCAN=79`全为蓝`NO_ADJACENT`。P4 `PROXIMITY_SCAN=200`全`OUTSIDE_ENVELOPE`（OPEN102/NO_CAPTAIN98），CQB全0。
+- 两局`TEAM_PHASE_END.reason`继续细分真实生效，包括`PLAN_EXPIRED`合计8、`ROSTER_CHANGED`4、`FOCUS_CHANGED`2、`captain_down`2、`gun_or_health`7、`pinned_or_defensive`2等；没有自动延租或越权。
+- 证据说明实验命中率波动：截至本轮已有健康成功换弹→返程0.91格与0.09格两套真实样本，但之后连续多局只出现无请求/无授予；不因此放宽任何NO_COVERAGE/HARD_COVER/UNSAFE_ROUTE/健康门。真实复出开火、P3实弹出弹、CQB正向及自然终局仍待完成。
