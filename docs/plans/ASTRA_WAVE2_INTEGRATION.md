@@ -51,3 +51,27 @@
 2. P2：用最终构建多局至明确终局，采集新`TEAM_COMMAND_GAP`并核对恢复候选优先后`TEAM_RECOVERY_MOVE_DENY`/派遣/到达/出弹；当前不能声称静默比例或非超时终局提高。
 3. P3：按同遭遇/成员/计划/目标关联`TEAM_EXPOSURE_OFFER_ACCEPTED→attempt SHOT/LAST_SHOT→TEAM_SHOT→DAMAGE`；真实正向仍0。
 4. P4：在真实硬柱/相邻掩体场景保持合法枪线和焦点验证CQB_CONTACT/PLAN/assigned→合规separated或实际近距SHOT/LAST_SHOT+DAMAGE；真实正向仍0；最终成品验收未完成。
+
+## 最终集成版（d295962，含第二波全部四项）两局真实回归
+
+以下两局均运行在已合入全部Astra增量的main代码（JAR 767395字节/SHA-256 `5C55239C…BF8644`），不是第一波e90be6c那份旧运行。相同人工岛恢复端部石墙→真实部署→清除内部墙→JVM显式`openReload=true,walk=true`；运行约426/426s后手动停服，均无自然`ARENA_RESULT`，不能当超时或自动终局样本。
+
+### 第1局：line_infantry镜像
+
+原始日志：[live-final-integrated-8659.log](../astra/live-final-integrated-8659.log)。红`82d5d0`蓝`855cbe`，开战约8659tick：红4蓝6、红70.75/168蓝111.50/168、红68发9中蓝110发17中；`FIRE=178, TEAM_SHOT=136, DAMAGE=50, DEATH=4`。
+
+- `OPEN_RELOAD_REQUEST=17`，全为蓝MG `NO_COVERAGE, cover=UNAVAILABLE, safe=true`；`GRANT/END/OBSERVED/RELOAD_START/RETURN_*`全0。
+- 无`TEAM_EXPOSURE_OFFER_ACCEPTED/RECHECK_REJECTED/EARLY`、无`CQB_*`；新增P3/P4细分诊断本局没有被实际走到，不能据此说验证过它们的分支。
+- `TEAM_COMMAND_GAP=840`：红`82d5d0`有弹254/空匣82；蓝`855cbe`有弹336/空匣84/`UNFIT`84。`TEAM_DECISION_TRACE`中红NO_COMMANDER419、蓝NO_COMMANDER416；多数时间已失去队长，双方后期靠既有自主/残余行为仍有真实射击，但不是团队指挥授权续战。
+- `TEAM_RECOVERY_MOVE_DENY=2`：红`FILTERED_CANDIDATES`（protectedStarts0/exposedStarts7/candidates5/etaReject5/checks0），蓝`COMMAND_OR_DANGER`。没有到达P2-next优先候选扫描的正向证据。
+
+### 第2局：assault镜像
+
+原始日志：[live-final-integrated-assault-8671.log](../astra/live-final-integrated-assault-8671.log)。红`dde26b`蓝`f1cc38`，开战约8671tick：红3蓝4、红61/168蓝96/168、红51发12中蓝115发19中；`FIRE=166, TEAM_SHOT=154, DAMAGE=56, DEATH=7`。
+
+- `OPEN_RELOAD_REQUEST=24`全部未GRANT：蓝MG `HARD_COVER_FIRST cover=REACHABLE safe=false`2次、`NO_COVERAGE cover=UNAVAILABLE safe=true`14次、`BUSY cover=UNAVAILABLE safe=true`1次；红CAPTAIN `NO_COVERAGE cover=UNAVAILABLE safe=true`7次。`GRANT/END/OBSERVED/RELOAD_START/RETURN_*`全0。
+- 无`TEAM_EXPOSURE_*`接受/重检/early事件、无`CQB_*`；不能用这局的普通交火冒充侧探实弹或CQB正向。
+- `TEAM_COMMAND_GAP=339`：仅蓝`f1cc38`采样，有弹255/空匣83/`UNFIT`1；红`dde26b` `TEAM_DECISION_TRACE`重点为`NO_ACTIVE_FIRE=430`而非NO_COMMANDER，说明“有指挥但现计划未产生有效火力”与“已无指挥”必须分治；本局仍有166次FIRE，不代表已解除静默。
+- `TEAM_RECOVERY_MOVE_DENY=557`：`NO_COVER_CANDIDATE=546`、`GUN_OR_PEEK_BUSY=11`。这些被记录行的`checks/candidates`最高均为0，不能声称新优先级改变过某次真实候选扫描，也不能证明候选截断是两局后段静默原因。P2-next现有离线回归只能证明边界正确，真实收益仍未证。
+
+两局合计：最终集成版有真实FIRE344、TEAM_SHOT290、DAMAGE106、DEATH11与持续可观测战斗；但OPEN_RELOAD复出、P3侧探实弹、P4 CQB正向均为0，P2自然终局/持续团队循环仍未证。目标继续保留active，任务板不以离线测试标完成。
