@@ -1,14 +1,14 @@
 # Goal and acceptance criteria
-P0K：独立复核 P0J 两轮自然局，纠正长途搜索重复和低弹压制通道误阻恢复；不放宽射击和机动安全约束。主代理集成与实机验收。
+P0L：核对 P0K 专服全量事件，修复完整默认路因中途节点或实际 ETA 不合格就永不重搜的遗漏。现有可用路线优先，不放宽射击与机动安全门；实机验收由主代理负责。
 
 # Completed changes
-基线 00696d5，保留未提交 P0J（RecoveryDetourPolicy、对应测试、实现文档和两轮日志）。P0K 改 TeamPhaseDirector、RecoveryManeuverPolicy，新增 RecoverySearchWindow、RecoverySearchWindowTest 和 docs/astra/P0K_REANALYSIS.md。先过滤跨高终点，长途每人每轮仍限两项；恢复统一有效火力否决；拆分绕行 miss 及尾项统计。未提交。
+基线 ca45e98。修改 TeamPhaseDirector、RecoveryDetourPolicy；新增 RecoverySpareDetourTest 和 docs/astra/P0L_REANALYSIS.md。复用原版真实绕行，仅用每队每轮 3 次中的剩余名额，轮换检查通过八向 ETA 下界的途中/超时失败；拆分 badLeg、低弹未入围与补搜来源。未提交。
 
 # Checks and actual results
-P0K 用工程 wrapper 执行 test build --offline --console=plain，exit 0，55s，91 套件 563 项（新增 5），0 失败/错误/跳过。git diff --check 无空白错误。两轮 P0J 469 次绕行检查全 miss，0 绕行获签；B 最后一枪 +558，首次绕行 +656。详见 P0K_REANALYSIS.md。未运行游戏。
+工程 wrapper test build --offline --console=plain，exit 0，27s，XML 92 套件 568 项（新增 5），0 失败/错误/跳过。git diff --check 无空白错误。P0K 7002 行，红 11 精瞄/74 压制，蓝 66/9，8 笔伤害对应蓝方 4 组受击，红步枪手死亡。绕行 216 检查、214 graph miss、2 过成本、1 签发到达；末枪 +1020 后静默 2956 tick。P0L 未运行游戏。
 
 # Remaining work and first action
-主代理审查未跟踪文件并独占集成复验。实机检查 heightReject、extendedTailChecks、lowSuppressStarts、detourRegion/Graph/Recheck，联合 GRANT→ARRIVED/END→实际 FIRE、晚段静默与 tick 开销。优先固定配装和首个目标做对照。
+主代理先审查 diff 和新增文件、独占复验；实机核 badFixed/badIncomplete/badInterior、sparePool、retryInterior/retryEta、fallback、lowSuppressUnsafe/lowSuppressIneligible，关联 GRANT→ARRIVED/END→本人 FIRE、静默与 tick 开销。详见 P0L_REANALYSIS.md。
 
 # Constraints and lessons learned
-不改旧测试、配置、适配器、资源或存档；不并发构建。无路、性能、方差与回归不能单凭两轮片段定因。B 蓝空枪无掩体不能换弹，B 红 5 发不能压制；不准盲目放开射程、暴露、换弹或安全门。日志统计请用本机 PowerShell，默认 PATH 未提供 Python/Node。
+不改旧测试、配置、适配器、资源或存档，不并发构建。红 424 次 pathEtaReject，蓝 585 次 badLeg，不证明有替代路。红 5 发仅压制线、蓝空枪无掩体都不能开火；不能放开射程、硬掩体、暴露、换弹或安全门。Node 可通过 $env:DSH_NODE_EXECUTABLE 运行。

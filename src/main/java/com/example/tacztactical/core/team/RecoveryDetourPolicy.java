@@ -23,6 +23,42 @@ public final class RecoveryDetourPolicy {
         return rejected - offset > SEARCHES ? offset + SEARCHES : 0;
     }
 
+    /** Only a complete vanilla route with a replaceable fault can enter the spare search pool. */
+    public enum Failure { FIXED, INCOMPLETE, INTERIOR, ETA }
+
+    public static Failure nodeFailure(Foot start, Foot end, Foot failed) {
+        return failed == null || failed.equals(start) || failed.equals(end) ? Failure.FIXED : Failure.INTERIOR;
+    }
+
+    /** A real alternative must first visit its own centred start node and then walk an eight-way graph.
+     * This optimistic lower bound can discard an impossible search, never authorize a route. */
+    public static boolean worthRetrying(Failure failure, Foot start, Foot end, double centering, int ceiling) {
+        if (failure != Failure.INTERIOR && failure != Failure.ETA || start == null || end == null
+                || start.y() != end.y() || start.equals(end) || !Double.isFinite(centering) || centering < 0) return false;
+        double dx = Math.abs((double) end.x() - start.x()), dz = Math.abs((double) end.z() - start.z());
+        double shortest = centering + Math.max(dx, dz) + (Math.sqrt(2) - 1) * Math.min(dx, dz);
+        return eta(shortest - 1e-9) <= ceiling; // roundoff at an exact tick must not prune a possible path
+    }
+
+    public static int eta(double blocks) {
+        if (!(blocks >= 0)) return Integer.MAX_VALUE;
+        return (int) (11 + Math.ceil(blocks / .14));
+    }
+
+    /** Secondary probes may neither displace an existing choice nor borrow a fourth PathFinder. */
+    public record SpareWindow(int offset, int size, int count) {
+        public boolean includes(int index) {
+            return index >= 0 && index < size && Math.floorMod(index - offset, size) < count;
+        }
+        public int next() { return size == 0 ? 0 : (offset + count) % size; }
+    }
+
+    public static SpareWindow spare(int offset, int size, int primaryChecks, boolean routeFound) {
+        if (size <= 0 || routeFound) return new SpareWindow(0, 0, 0);
+        int count = primaryChecks < 0 || primaryChecks >= SEARCHES ? 0 : Math.min(size, SEARCHES - primaryChecks);
+        return new SpareWindow(offset >= 0 && offset < size ? offset : 0, size, count);
+    }
+
     /** A screened or safe detour must stay hidden, even if the alternate path is short.
      * A SEEK may need to leave an open cell. Only its departure edge can spend the original budget. */
     public static boolean edge(Origin origin, boolean departure, double exposed) {
