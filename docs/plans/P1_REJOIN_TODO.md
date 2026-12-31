@@ -41,3 +41,11 @@
 - `updateRejoin`逐tick按真实位置与累计位移评估；其他队员近8tick内必须有正式SUPPRESS的真实成功发射回执且仍可战有弹，才满足掩护；回程者自己开火被FireControl拦截，并在覆盖统计中排除。
 - `rejoinPath`只允许朝原起点缩短的直线/平地走廊，逐样本检查footprint、真实方块、爆炸物、占位、碰撞、队伍通信与即时威胁；超8格/60tick/失去覆盖/健康/受压/指挥/同枪即停。
 - 到达自身有效射程或原起点后结束返程并交回原planner，不授予射击。当前退出前只完成编译/旧回归，尚需补针对运行时接线的非MC测试并做实机验证，不能据编译通过声称复出成功。
+
+### 主线实机尝试（未触发新返程）
+
+2027-01-01在人工岛恢复端部掩体、真实规划部署`line_infantry`镜像后清除内部掩体，JVM开启`openReload=true,walk=true`。运行约230s到开战5009tick手动停止：红7蓝4、红117.47/168蓝73.50/168、红110发18中蓝96发8中，FIRE206/DAMAGE50/DEATH3，无自然RESULT；`OPEN_RELOAD_MODE=2`。原始 [live-p1-rejoin-not-triggered-5009.log](../astra/live-p1-rejoin-not-triggered-5009.log)。
+
+- `OPEN_RELOAD_REQUEST=34`：红MG `HARD_COVER_FIRST cover=REACHABLE`6次、`UNSAFE_ROUTE UNAVAILABLE`3次；蓝MG `HARD_COVER_FIRST REACHABLE`5次、`NO_COVERAGE UNAVAILABLE`9次；红队长`UNSAFE_ROUTE UNAVAILABLE`11次。
+- 因无任何`GRANT/END/OBSERVED`，`OPEN_RELOAD_RETURN_*`全为0；TEAM_RELOAD_DENY466为空枪无硬掩体旧规则。该局没有形成“低弹且另有一名真实固定压制手”的合法情境，不能证明返程运行成功或失败，只证明新分支在本局安全地没有越权触发。
+- 下一步：补运行时专项测试；实机选择更有利时机/场景（如机枪低弹且队长/步枪手可独立压制）或更长时间等待合法窗口；不能降低NO_COVERAGE/UNSAFE_ROUTE门槛。
