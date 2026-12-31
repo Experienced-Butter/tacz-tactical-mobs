@@ -28,3 +28,9 @@
 - 最终正向证据必须包含同一成员的真实`OPEN_RELOAD_OBSERVED gained=true`之后，经正常规划产生合法`TEAM_ASSIGN`与`FIRE SUCCESS`/对应`TEAM_SHOT`和真实DAMAGE；若条件仍不成立则如实失败。
 - 真实验证至少一种撤销：覆盖丢失、受伤/压力、计划/指挥撤销；其余由回归覆盖并注明。
 - 默认继续关闭，不推远端/不合并其他环境；主代理独立test build和日志验收。
+
+## 主线进展（第2轮）
+
+- 已新增纯Java `OpenReloadRejoinPolicy`：只对启用模式、有效SquadCommand与队长、健康且落地未受压、同枪已真实rearm、存在其他武装覆盖、平地安全路线通过；返回途中距原起点≤0.5格为ARRIVED，或进入自身射程（含0.5格余量）为IN_RANGE；60tick/8格为硬上限，任何输入缺失/非有限值fail-closed，不产出任何开火授权。
+- 新增7项纯测试覆盖disabled/command loss/未rearm/不健康或受压/无cover/坏路径/边界入程/回到起点/时限距离硬截断。主代理独立强制全量：exit0，108套件689项，0失败/错误/跳过；JAR749127字节，SHA-256 `53C9ECB54D2C61C0636B9AD33FC3D5C090D03594CCDE7186D272024E26CE33F6`。
+- **尚未接入运行时/未实机**：下一步需要把OBSERVED gained=true作为唯一起点，在TeamPhaseDirector中保存原始startXZ、威胁XZ、武器射程、request/command，逐tick用真实地面/走廊/覆盖者回执填Gate与Route，WALK级有界返程并让正常planner决定复出；当前没有任何代码声明复出成功。
