@@ -36,6 +36,7 @@ import com.example.tacztactical.core.team.RecoverySearchWindow;
 import com.example.tacztactical.core.team.TeamPhasePlan;
 import com.example.tacztactical.core.team.TeamPhasePlan.Assignment;
 import com.example.tacztactical.core.team.TeamPhasePlanner;
+import com.example.tacztactical.core.team.TeamPhaseValidity;
 import com.example.tacztactical.core.team.ExposureOfferPolicy;
 import com.example.tacztactical.core.team.TeamReadinessPolicy;
 import com.example.tacztactical.core.team.TeamSnapshot;
@@ -194,10 +195,7 @@ final class TeamPhaseDirector {
 
     static boolean current(TeamPhasePlan plan, long now, UUID issuer, UUID captain, UUID focus, UUID target,
                            Set<UUID> linked) {
-        return plan != null && now >= plan.issuedAt() && now - plan.issuedAt() < plan.leaseTicks()
-                && issuer != null && issuer.equals(captain) && focus != null && focus.equals(target)
-                && linked.contains(issuer) && linked.size() == plan.assignments().size()
-                && linked.stream().allMatch(id -> plan.assignments().containsKey(id.toString()));
+        return TeamPhaseValidity.check(plan, now, issuer, captain, focus, target, linked) == TeamPhaseValidity.CURRENT;
     }
 
     static boolean fired(FireControl.Outcome result) {
@@ -1219,7 +1217,8 @@ final class TeamPhaseDirector {
             var p = SquadManager.loaded(level, e, id);
             if (p != null && !evading.contains(id) && !emergency) GunnerBrain.stop(m, p);
         }
-        TacticalTrace.log(level, e, null, "TEAM_PHASE_END", "plan", plan.issuedAt(), "reason", reason);
+        TacticalTrace.log(level, e, null, "TEAM_PHASE_END", "plan", plan.issuedAt(), "reason", reason,
+                "until", plan.issuedAt() + plan.leaseTicks());
         plan = null;
         review.reset();
         extra = null;
@@ -1349,7 +1348,8 @@ final class TeamPhaseDirector {
             return false;
         }
         if (plan != null) {
-            String reason = !current(plan, now, issuer, e.captain, focus, e.target, team.keySet()) ? "lease_roster_or_focus"
+            var validity = TeamPhaseValidity.check(plan, now, issuer, e.captain, focus, e.target, team.keySet());
+            String reason = validity != TeamPhaseValidity.CURRENT ? validity.name()
                     : plan.phase() == LIMITED_ADVANCE && (pinned || defensive) ? "pinned_or_defensive"
                     : invalid(level, e, team, now);
             if (reason == null && rejoin != null) {
