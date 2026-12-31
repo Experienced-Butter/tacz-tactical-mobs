@@ -17,6 +17,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.PriorityQueue;
 import java.util.Set;
+import java.util.function.IntFunction;
+import java.util.function.IntPredicate;
+import java.util.function.Predicate;
 
 /** One server-thread snapshot, never retained by an encounter. No chunk tickets or world edits. */
 final class CoverField implements Field {
@@ -135,6 +138,15 @@ final class CoverField implements Field {
     int index(Foot f) { return map.index(f.x() - map.originX(), f.z() - map.originZ()); }
 
     List<Candidate> candidates(List<Point> threats, double[] nearest, int[] segments, Set<String> reserved) {
+        return candidates(threats, nearest, segments, reserved, null);
+    }
+
+    private Foot cellFoot(int i) {
+        return new Foot(map.originX() + i % map.width(), map.heightAt(i), map.originZ() + i / map.width());
+    }
+
+    List<Candidate> candidates(List<Point> threats, double[] nearest, int[] segments, Set<String> reserved,
+                               Predicate<Foot> preferred) {
         var cells = new ArrayList<Integer>();
         for (int i = 0; i < nearest.length; i++) {
             if (nearest[i] < 0) continue;
@@ -149,18 +161,34 @@ final class CoverField implements Field {
             }
         }
         cells.sort(Comparator.comparingDouble(i -> nearest[i]));
-        var result = new ArrayList<Candidate>();
-        int checks = 0;
-        for (int i : cells) {
-            if (++checks > 96 || result.size() >= 32) break;
+        return scan(cells, preferred == null ? null : i -> preferred.test(cellFoot(i)), i -> {
             int x = i % map.width(), z = i / map.width();
-            Foot hide = new Foot(map.originX() + x, map.heightAt(i), map.originZ() + z);
+            Foot hide = cellFoot(i);
             var face = CoverTactics.assess(this, hide, threats).face().orElse(null);
-            if (face == null || !map.inside(x + face.dx(), z + face.dz())) continue;
+            if (face == null || !map.inside(x + face.dx(), z + face.dz())) return null;
             int root = segments[map.index(x + face.dx(), z + face.dz())];
-            if (root < 0) continue;
+            if (root < 0) return null;
             String id = (map.originX() + root % map.width()) + ":" + (map.originZ() + root / map.width());
-            if (!reserved.contains(id)) result.add(new Candidate(id, hide));
+            return reserved.contains(id) ? null : new Candidate(id, hide);
+        });
+    }
+
+    /** Stable priority within the existing budget. Only assessment can produce a hide. */
+    static <T> List<T> scan(List<Integer> nearestFirst, IntPredicate preferred, IntFunction<T> assess) {
+        final int maxChecks = 96, maxHides = 32;
+        List<Integer> order = nearestFirst;
+        if (preferred != null && nearestFirst.size() > maxHides) {
+            order = new ArrayList<>(nearestFirst.size());
+            var deferred = new ArrayList<Integer>();
+            for (var i : nearestFirst) (preferred.test(i) ? order : deferred).add(i);
+            order.addAll(deferred);
+        }
+        var result = new ArrayList<T>();
+        int checks = 0;
+        for (int i : order) {
+            if (++checks > maxChecks || result.size() >= maxHides) break;
+            T hide = assess.apply(i);
+            if (hide != null) result.add(hide);
         }
         return result;
     }

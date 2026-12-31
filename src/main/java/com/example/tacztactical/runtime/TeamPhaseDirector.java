@@ -754,9 +754,18 @@ final class TeamPhaseDirector {
             var pool = new RecoverySearchWindow.Pool(squadFeet);
             double here = sample.contact().distance();
             var probes = new ArrayList<Probe>();
-            // CoverField already bounds the graph and returns at most 32 hides. Only an actual
-            // path can prove reachability; straight distance is a cheap lower bound on its ETA.
-            for (var c : field.candidates(e.cover.threats, costs, e.cover.segments(map), Set.of())) {
+            // Don't let endpoints we already know will fail consume the entire 96/32 scan.
+            // Priority only: the actual cover, route, occupancy and exposure checks still apply.
+            var from = foot(p);
+            var hides = field.candidates(e.cover.threats, costs, e.cover.segments(map), Set.of(), hide -> {
+                if (hide.equals(from) || hide.y() != p.getBlockY()) return false;
+                double remaining = CoverCoordinator.range(hide, seen);
+                var purpose = RecoveryManeuverPolicy.routePurpose(origin, sample.gun().band(), here, remaining, start.issued());
+                return purpose != null && RecoveryManeuverPolicy.useful(purpose, here, remaining, fireRange)
+                        && eta(pos.distanceTo(CoverField.center(hide)))
+                        <= RecoveryManeuverPolicy.routeMaxEta(origin, purpose, here - remaining);
+            });
+            for (var c : hides) {
                 candidates++;
                 if (c.hide().equals(foot(p))) { same++; continue; }
                 if (now < m.avoidUntil && c.id().equals(m.avoidCover)) { avoided++; continue; }
