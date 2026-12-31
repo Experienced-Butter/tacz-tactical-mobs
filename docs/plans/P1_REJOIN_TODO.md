@@ -77,3 +77,9 @@
 - 主线查字节码确认运行的是含新闸门的类，随后定位真实调用点错误：`mayStartRejoin`最后参数语义是`alreadyReturning`，调用却传了`rejoin == null`（没有返程时反而拒绝）；纯函数测试传`false`无法捕获实参反转。已修为`rejoin != null`，只改调用点，策略安全门与阈值不变。重新`test build --offline --console=plain` exit0：109套件693项，0失败/错误/跳过；JAR754080字节，SHA-256 `1E4F830C7868DD031140F0FF2C33B758D67AE8CC81A3A3D5D2687C2EAB178CB0`。
 - 修复后受控`line_infantry`镜像红`c88eb2`蓝`464908`，运行约366s到开战后约7512tick手动停：红5蓝5、红66.16/168蓝50.25/168、红71发18中蓝107发17中；`FIRE=178, TEAM_SHOT=161, DAMAGE=67, DEATH=4`。原始 [live-p1-rejoin-fixed-no-grant-7512.log](../astra/live-p1-rejoin-fixed-no-grant-7512.log)。
 - 本局`OPEN_RELOAD_REQUEST=7`：蓝CAPTAIN `UNSAFE_ROUTE cover=UNAVAILABLE safe=false`1次、蓝MG `UNSAFE_ROUTE cover=UNAVAILABLE safe=false`6次（多数候选为空）。没有任何`GRANT/END/OBSERVED/RELOAD_START`，所以返程创建分支没有执行机会，`RETURN_*`仍全为0；只说明修复版在无合法窗口时安全不触发，**尚未证明修复后真实返程移动成功或复出实弹**。
+
+- 再一局修复版同条件：红`b2735b`蓝`4b8e07`，约306s到开战后约6281tick手动停；红4蓝5、红74.00/168蓝74.25/168、红66发14中蓝134发15中；`FIRE=200, TEAM_SHOT=121, DAMAGE=56, DEATH=5`。原始 [live-p1-rejoin-fixed-no-grant-6281.log](../astra/live-p1-rejoin-fixed-no-grant-6281.log)。`OPEN_RELOAD_REQUEST=11`，全为蓝RIFLEMAN：3次`HARD_COVER_FIRST cover=REACHABLE safe=false`、8次`NO_COVERAGE cover=UNAVAILABLE safe=true`；仍无GRANT/OBSERVED和任何RETURN事件。累计修复版两局都无合法授予窗口，不能据此评价返程路径跟随或开火。
+
+### 新的Astra审查失败记录
+
+- 应用户建议派 `astra-rejoin-audit`（gpt-6.3-astra，static review only，不构建/不改源码）审查返程运行时的启动、覆盖回执、生命周期、移动/禁射与测试缺口。其运行21个完整响应步骤后因250K上下文上限`INVALID_REQUEST`失败，未写`P1_REJOIN_ASTRA_REVIEW.md`，无交卷。此前 `astra-open-reload-hardening`、`astra-open-reload-rejoin` 也都失效。现阶段不再派会大段读取`TeamPhaseDirector.java`的开放式审查；若再用Astra，应限定为小文件/小片段的单一实现或测试任务，主线负责实机与集成。
