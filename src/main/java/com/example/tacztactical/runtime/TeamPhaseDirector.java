@@ -641,9 +641,10 @@ final class TeamPhaseDirector {
         int retryInterior = 0, retryEta = 0;
         record Start(Member sample, Origin origin, int issued) {}
         record Probe(Candidate cover, Purpose purpose, double remaining, int ceiling, int extendedOrdinal) {}
-        record Spare(Start start, Probe probe, Failure failure) {}
+        record Retry(Start start, Probe probe, Failure failure, Double defaultExposure) {}
         record Departure(Start start, Probe probe, Path path) {}
-        var spares = new ArrayList<Spare>();
+        var spares = new ArrayList<Retry>();
+        Retry deferred = null;
         var departures = new ArrayList<Departure>();
         var starts = new ArrayList<Start>();
         probeBudget.begin(gate.focus());
@@ -731,7 +732,7 @@ final class TeamPhaseDirector {
                     }
                     var feet = foot(p);
                     if (RecoveryDetourPolicy.worthRetrying(failure, feet, c.hide(), pos.distanceTo(CoverField.center(feet)), ceiling))
-                        spares.add(new Spare(start, probe, failure));
+                        spares.add(new Retry(start, probe, failure, null));
                     else if (failure == Failure.ETA && leg.path().getNodeCount() >= 2
                             && RecoveryDeparturePolicy.candidate(origin, purpose, leg.path().getNextNodeIndex(), point(pos),
                                     pathFoot(leg.path(), 0), pathFoot(leg.path(), 1), leg.length()))
@@ -752,7 +753,11 @@ final class TeamPhaseDirector {
                         case SAFE -> safeExposed++;
                     }
                     if (leg.eta() > RecoveryManeuverPolicy.MAX_ETA) longExposed++;
-                    if (!probeBudget.primary(overexposed - 1)) continue;
+                    if (!probeBudget.primary(overexposed - 1)) {
+                        if (probeBudget.deferredPrimary(overexposed - 1))
+                            deferred = new Retry(start, probe, null, defaultCost);
+                        continue;
+                    }
                     detourChecks++;
                     var resultPath = detour(level, e, p, field, c, seen, now, purpose, origin);
                     leg = resultPath.leg();
@@ -782,17 +787,22 @@ final class TeamPhaseDirector {
                 else if (better(route, best)) best = route;
             }
         }
-        // A previously starved pool may have one slot reserved, never an extra search.
-        var spare = probeBudget.spares(overexposed, detourChecks, spares.size(), departures.size(), best != null);
-        for (int i = 0; i < spares.size(); i++) {
-            if (!spare.includes(i)) continue;
-            var item = spares.get(i);
+        // The third primary may precede the first departure in the stream. Only now can we
+        // return its slot if the owed pool vanished. Charge it once; no spare fits in that case.
+        boolean reclaim = probeBudget.resolvePools(spares.size(), departures.size()) && deferred != null;
+        var spare = probeBudget.spares(overexposed, detourChecks + (reclaim ? 1 : 0),
+                spares.size(), departures.size(), best != null);
+        var retries = reclaim ? List.of(deferred) : spares;
+        for (int i = 0; i < retries.size(); i++) {
+            if (!reclaim && !spare.includes(i)) continue;
+            var item = retries.get(i);
             var sample = item.start().sample();
             var origin = item.start().origin();
             var probe = item.probe();
             var id = UUID.fromString(sample.id());
             var p = team.get(id);
-            if (item.failure() == Failure.INTERIOR) retryInterior++; else retryEta++;
+            if (item.failure() == Failure.INTERIOR) retryInterior++;
+            else if (item.failure() == Failure.ETA) retryEta++;
             detourChecks++;
             var resultPath = detour(level, e, p, field, probe.cover(), seen, now, probe.purpose(), origin);
             var leg = resultPath.leg();
@@ -815,7 +825,7 @@ final class TeamPhaseDirector {
                 continue;
             }
             var route = scoreRoute(level, e, e.members.get(id), p, field, seen, now, sample, origin, probe.cover(),
-                    probe.purpose(), leg, dest, cost, leg.path(), null, item.failure(), false);
+                    probe.purpose(), leg, dest, cost, leg.path(), item.defaultExposure(), item.failure(), false);
             if (route == null) noGain++;
             else if (better(route, best)) best = route;
         }
