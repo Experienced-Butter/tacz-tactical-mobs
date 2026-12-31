@@ -49,3 +49,9 @@
 - `OPEN_RELOAD_REQUEST=34`：红MG `HARD_COVER_FIRST cover=REACHABLE`6次、`UNSAFE_ROUTE UNAVAILABLE`3次；蓝MG `HARD_COVER_FIRST REACHABLE`5次、`NO_COVERAGE UNAVAILABLE`9次；红队长`UNSAFE_ROUTE UNAVAILABLE`11次。
 - 因无任何`GRANT/END/OBSERVED`，`OPEN_RELOAD_RETURN_*`全为0；TEAM_RELOAD_DENY466为空枪无硬掩体旧规则。该局没有形成“低弹且另有一名真实固定压制手”的合法情境，不能证明返程运行成功或失败，只证明新分支在本局安全地没有越权触发。
 - 下一步：补运行时专项测试；实机选择更有利时机/场景（如机枪低弹且队长/步枪手可独立压制）或更长时间等待合法窗口；不能降低NO_COVERAGE/UNSAFE_ROUTE门槛。
+
+### 追加两局定位（仍无合法授予窗口）
+
+- `line_infantry`镜像第二局：[live-p1-rejoin-not-triggered-4898.log](../astra/live-p1-rejoin-not-triggered-4898.log)，约4898 tick手动停，红4蓝7，红71发8中蓝114发19中，FIRE185/DAMAGE52/DEATH3；`OPEN_RELOAD_REQUEST=31`,所有GRANT/RETURN均0；该局大量请求没有通过预检。
+- `fire_support`镜像：[live-p1-rejoin-not-triggered-4886.log](../astra/live-p1-rejoin-not-triggered-4886.log)，约4886 tick手动停，红5蓝6，红21发7中蓝69发17中，FIRE90/DAMAGE45/DEATH3；`OPEN_RELOAD_REQUEST=9`：蓝步枪手5次`HARD_COVER_FIRST cover=REACHABLE`（其中3次已有候选coverer）、4次`NO_COVERAGE cover=UNAVAILABLE`。仍无GRANT，不能说明返程代码出错；只是该随机编成/站位没有同时满足旧硬掩体优先、平原、独立固定压制和低弹请求者。
+- 连续两局说明实验命中率低且依赖把特定角色打低弹/双方站位；下一轮不应继续纯碰随机局，优先补运行时专项测试、可复现的受控初始配置/更长时间直到合法窗口，或评估在不降低安全条件下允许机枪长弹链自然成为低弹请求者。不得把无请求当成功。
