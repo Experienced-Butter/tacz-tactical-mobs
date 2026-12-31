@@ -1165,6 +1165,8 @@ final class TeamPhaseDirector {
     }
 
     private void end(ServerLevel level, Encounter e, String reason) {
+        if (rejoin != null) endRejoin(level, e, rejoin, reason, level.getGameTime());
+        coverShots.clear();
         cancelOpen(level, e, reason);
         endRecovery(level, e, level.getGameTime(), reason);
         finishUnderstudy(level, e, level.getGameTime(), reason);
@@ -1197,10 +1199,13 @@ final class TeamPhaseDirector {
         if (captainPresent) {
             if (command != null && command.active() && command.captainId().equals(e.captain)) return;
             if (command != null && command.active()) disbandCommand(level, e, now, "captain_changed");
+            if (rejoin != null) endRejoin(level, e, rejoin, "command_replaced", now);
+            watches.clear();
+            awaitingRearm.clear();
+            shotHands.clear();
             e.openSquadCommand(level, e.captain, now);
             var mode = OPEN_MODE.forEncounter(e.arena);
             open = mode == OpenReloadMode.OFF ? null : new OpenReloadPolicy();
-            rejoin = null;
             coverShots.clear();
             if (e.arena) TacticalTrace.log(level, e, null, "OPEN_RELOAD_MODE", "command", e.squadCommand.id(),
                     "mode", mode, "minWindow", OpenReloadPolicy.MIN_WINDOW, "maxTicks", OpenReloadPolicy.MAX_TICKS,
@@ -1215,10 +1220,7 @@ final class TeamPhaseDirector {
         var command = e.squadCommand;
         if (exposure != null) handOff(level, e, reason);
         end(level, e, reason);
-        if (rejoin != null) endRejoin(level, e, rejoin, reason, now);
         open = null;
-        rejoin = null;
-        coverShots.clear();
         watches.clear();
         awaitingRearm.clear();
         shotHands.clear();
@@ -1296,15 +1298,25 @@ final class TeamPhaseDirector {
             noFireFocus = null;
             return recovering;
         }
+        // A return may borrow only a live stationary plan. Never leave the member fire-blocked
+        // behind a recovery/preparation early return, or move while a sortie owns the floor.
+        if (rejoin != null && (plan == null || plan.phase() != HOLD_FIRE || extra != null || exposure != null
+                || recoveryMove.active() != null || recoveryEnded == now || preparation.order() != null
+                || prepareAborted == now || understudy.order() != null || open == null || open.active() != null))
+            endRejoin(level, e, rejoin, "phase_unavailable", now);
         if (recoveryMove.active() != null) {
             updateRecovery(level, e, team, map, seen, defensive, now);
             return false;
         }
-        if (rejoin != null) updateRejoin(level, e, team, map, now);
         if (plan != null) {
             String reason = !current(plan, now, issuer, e.captain, focus, e.target, team.keySet()) ? "lease_roster_or_focus"
                     : plan.phase() == LIMITED_ADVANCE && (pinned || defensive) ? "pinned_or_defensive"
                     : invalid(level, e, team, now);
+            if (reason == null && rejoin != null) {
+                updateRejoin(level, e, team, map, now);
+                if (rejoin != null) return false; // No rotation, new open lease or extra during movement.
+                reason = "return_replan"; // Do not execute the old duty at the new position this tick.
+            }
             if (reason == null) {
                 var reserve = understudy.order();
                 if (reserve != null && (pinned || !reserve.valid(e.captain, e.target, now)))
@@ -1847,8 +1859,8 @@ final class TeamPhaseDirector {
                     && gun.capacity() == watch.before().capacity();
             if (matched && gun.reloading()) continue;
             boolean gained = matched && gun.loaded() > watch.before().loaded();
-            // Only settle an observed mismatch early. Successful feeds follow the normal service/poll
-            // order so invalid() still sees a newly finished OVERWATCH reload before replanning.
+            // Ordinary successful feeds retain the normal service/poll order. Only a return
+            // candidate below can consume its own completed feed before the four-tick poll.
             if (!matched && m != null && p != null && m.reloadStarted == watch.lease().start())
                 FireControl.observedReload(level, e, m, p, now, state);
             // A range hint from the last observed point, NOT a new LOS query or fire authorization.
@@ -1863,13 +1875,20 @@ final class TeamPhaseDirector {
                     "range", m == null ? null : FireControl.range(m.role, e.environment),
                     "sameFocus", watch.lease().focus().equals(e.target),
                     "observedXZ", seen == null || p == null ? null : distance(p.position(), seen));
-            if (p != null && mayStartRejoin(e.arena, WALK, e.squadCommand != null
-                    && e.squadCommand.activeFor(e.captain, now), same, gained, watch.lease().commandId(),
-                    e.squadCommand == null ? null : e.squadCommand.id(), rejoin != null)) {
+            var observation = new RejoinObservation(watch.lease().commandId(), watch.lease().focus(), watch.lease().start());
+            var activeCommand = e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
+                    ? e.squadCommand.id() : null;
+            if (p != null && m != null && duty != null && plan.phase() == HOLD_FIRE && duty.duty() != RELOAD
+                    && !id.equals(extra) && observation.accepts(e.arena, WALK, same, gained, activeCommand,
+                    e.target, rejoin == null ? null : rejoin.member, m.reloadStarted)) {
+                if (m.reloadStarted == observation.started()) FireControl.observedReload(level, e, m, p, now, state);
                 rejoin = new Rejoin(watch.lease().commandId(), watch.lease().requestId(), id, watch.lease().focus(),
                         watch.start(), watch.threat(), watch.hand(), watch.before().weapon(),
                         watch.before().loaded(), watch.weaponRange(), now);
                 rejoin.last = new OpenReloadRejoinPolicy.XZ(p.getX(), p.getZ());
+                shots.remove(id);
+                shotHands.remove(id);
+                coverShots.remove(id);
                 TacticalTrace.log(level, e, m, "OPEN_RELOAD_RETURN_REQUEST", "command", rejoin.command,
                         "request", rejoin.request, "member", id, "focus", rejoin.focus, "start", rejoin.start,
                         "threat", rejoin.threat, "weaponRange", rejoin.weaponRange, "at", now);
@@ -1905,13 +1924,17 @@ final class TeamPhaseDirector {
                 && gun.weapon().equals(c.weapon) && gun.loaded() > c.beforeLoaded && !gun.reloading()
                 && gun.functional() && p.isAlive();
         boolean armed = false;
-        if (p != null) for (var entry : team.entrySet()) {
-            if (entry.getKey().equals(c.member)) continue;
-            Long fired = coverShots.get(entry.getKey());
-            if (fired == null || fired > now || now - fired > 8) continue;
-            var ally = e.members.get(entry.getKey());
-            var g = TaczGunAdapter.snapshot(entry.getValue()).orElse(null);
-            if (ally != null && operable(ally, g) && g.loadedRounds() > 0 && !g.reloading()) { armed = true; break; }
+        for (var entry : team.entrySet()) {
+            var id = entry.getKey();
+            var duty = order(id);
+            var shooter = entry.getValue();
+            if (duty == null || duty.duty() != SUPPRESS || !duty.activeFire() || openReloading(id) || id.equals(extra)
+                    || !recentRejoinCover(c.member, id, coverShots.get(id), plan.issuedAt(), now)
+                    || !shooter.isAlive() || shotHands.get(id) != shooter.getMainHandItem()) continue;
+            var ally = e.members.get(id);
+            var g = TaczGunAdapter.snapshot(shooter).orElse(null);
+            if (ally != null && ally.reloadStarted < 0 && fit(shooter) && operable(ally, g)
+                    && g.loadedRounds() > 0 && !g.reloading()) { armed = true; break; }
         }
         var current = p == null ? null : new OpenReloadRejoinPolicy.XZ(p.getX(), p.getZ());
         if (current == null || !Double.isFinite(c.travelled)) {
@@ -1922,12 +1945,13 @@ final class TeamPhaseDirector {
             c.travelled = OpenReloadRejoinPolicy.travelled(c.travelled, c.last, current);
             c.last = current;
         }
-        boolean safe = p != null && map != null && command && same && state != null
+        boolean safe = map != null && command && same && state != null
+                && c.travelled + Math.hypot(c.start.x() - current.x(), c.start.z() - current.z()) <= OpenReloadRejoinPolicy.MAX_TRAVEL
                 && rejoinPath(level, e, team, new CoverField(level, map), p, c.start, now);
         var route = new OpenReloadRejoinPolicy.Route(c.start, current, c.threat, c.weaponRange);
         var gate = new OpenReloadRejoinPolicy.Gate(WALK && e.arena, command,
                 e.captain != null && e.members.containsKey(e.captain)
-                        && e.members.get(e.captain).role == Role.CAPTAIN && p != null && p.isAlive(),
+                        && e.members.get(e.captain).role == Role.CAPTAIN && team.get(e.captain).isAlive(),
                 p.isAlive() && SquadTactics.health(p) > MovementThreatPolicy.LOW_HEALTH
                         && now >= m.hurtUntil && m.reloadStarted < 0 && m.peek == null,
                 p.onGround() && Math.abs(p.getY() - p.getBlockY()) <= .01,
@@ -1950,9 +1974,12 @@ final class TeamPhaseDirector {
     }
 
     private void endRejoin(ServerLevel level, Encounter e, Rejoin c, String reason, long now) {
+        if (rejoin != c) return;
+        rejoin = null;
+        c.moveTick = -1;
         var m = e.members.get(c.member);
         var p = SquadManager.loaded(level, e, c.member);
-        if (p != null && m != null) {
+        if (p != null && m != null && !evading.contains(c.member) && !emergency) {
             p.getMoveControl().setWantedPosition(p.getX(), p.getY(), p.getZ(), 0);
             GunnerBrain.stop(m, p);
             lower(m, p);
@@ -1960,7 +1987,26 @@ final class TeamPhaseDirector {
         TacticalTrace.log(level, e, m, "OPEN_RELOAD_RETURN_END", "command", c.command, "request", c.request,
                 "member", c.member, "reason", reason, "pos", p == null ? null : p.position(),
                 "travelled", c.travelled, "elapsed", now - c.started);
-        if (rejoin == c) rejoin = null;
+    }
+
+    // Pass the actual owner and active command, not caller-computed, easy-to-invert flags.
+    record RejoinObservation(UUID command, UUID focus, long started) {
+        boolean accepts(boolean arena, boolean walk, boolean sameStack, boolean gained, UUID activeCommand,
+                        UUID target, UUID returningMember, long reloadStarted) {
+            return focus != null && focus.equals(target) && started >= 0 && (reloadStarted < 0 || reloadStarted == started)
+                    && mayStartRejoin(arena, walk, activeCommand != null, sameStack, gained, command, activeCommand,
+                    returningMember != null);
+        }
+    }
+
+    static boolean recentRejoinCover(UUID mover, UUID shooter, Long shot, long issuedAt, long now) {
+        return mover != null && shooter != null && !mover.equals(shooter) && shot != null
+                && issuedAt >= 0 && shot >= issuedAt && shot <= now && now - shot <= 8;
+    }
+
+    static boolean suppressionReceipt(String intent, FireControl.Outcome result) {
+        return TeamExposureDirector.Intent.SUPPRESSIVE_BURST.name().equals(intent)
+                && (result == FireControl.Outcome.SHOT || result == FireControl.Outcome.LAST_SHOT);
     }
 
     /** Pure gate used at the real post-reload observation point. No movement or fire is authorized here. */
@@ -1972,7 +2018,8 @@ final class TeamPhaseDirector {
 
     private void runRejoin(Encounter.Member m, Pillager p, long now) {
         var c = rejoin;
-        if (c == null || now != c.moveTick) return;
+        if (c == null || !c.member.equals(m.id) || now < 0 || now != c.moveTick) return;
+        c.moveTick = -1; // Single-use intent; a second dispatch cannot replay this tick's decision.
         lower(m, p);
         p.getMoveControl().setWantedPosition(c.start.x(), p.getY(), c.start.z(), MovementState.WALK.speedMultiplier());
     }
@@ -1994,13 +2041,14 @@ final class TeamPhaseDirector {
         var captain = team.get(e.captain);
         for (int i = 0; i <= steps; i++) {
             double x = from.x() + dx * i / steps, z = from.z() + dz * i / steps;
+            // Threat distance is continuous; only block-level work may be deduplicated by Foot.
+            for (var threat : e.cover.threats)
+                if (FocusPolicy.immediateThreat(Math.hypot(x - threat.x(), z - threat.z()))) return false;
             for (int cx = (int) Math.floor(x - pad); cx <= Math.floor(x + pad); cx++)
                 for (int cz = (int) Math.floor(z - pad); cz <= Math.floor(z + pad); cz++) {
                     var f = new Foot(cx, p.getBlockY(), cz);
                     if (!checked.add(f)) continue;
                     var pos = CoverField.center(f);
-                    for (var threat : e.cover.threats)
-                        if (FocusPolicy.immediateThreat(Math.hypot(x - threat.x(), z - threat.z()))) return false;
                     if (!field.walkable(f) || !HazardSensor.cool(level, BlockPos.containing(pos))
                             || !SquadManager.get(level).occupancy.free(e.id, p.getUUID(), null, f, now)
                             || !level.noCollision(p, p.getBoundingBox().move(pos.subtract(p.position())))) return false;
@@ -2121,6 +2169,7 @@ final class TeamPhaseDirector {
             if (plan != prior) {
                 finishUnderstudy(level, e, now, "hold_reissue");
                 shots.clear(); // No receipt may cross the new command boundary. Keep personal burst budgets.
+                coverShots.clear();
                 shotHands.clear();
                 TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_HOLD_REISSUE", "prior", prior.issuedAt(),
                         "plan", now, "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire());
@@ -2167,7 +2216,7 @@ final class TeamPhaseDirector {
             var a = order(m.id);
             var g = TaczGunAdapter.snapshot(p).orElse(null);
             if (!Objects.equals(weapons.get(m.id), g == null ? null : g.gunId().toString())) return "weapon_changed";
-            if (m.id.equals(extra) || openReloading(m.id)) continue; // Personal leases have their own validation.
+            if (m.id.equals(extra) || openReloading(m.id) || rejoining(m.id)) continue; // Personal leases have their own validation.
             if (a.duty() == RELOAD && (g == null || !g.reloading() && (m.reloadStarted >= plan.issuedAt()
                     || 3L * g.loadedRounds() >= g.capacity()))) return "reload_finished_or_lost";
             if (a.duty() == OVERWATCH && m.reloadStarted >= 0 && g != null && !g.reloading()) return "reload_finished";
@@ -2427,12 +2476,13 @@ final class TeamPhaseDirector {
                     String intent, boolean fixed) {
         var a = order(m.id);
         if (a == null || !fired(result)) return;
-        if (fixed && !m.id.equals(extra) && !openReloading(m.id)) {
+        if (fixed && !m.id.equals(extra) && !openReloading(m.id) && !rejoining(m.id)) {
             shots.put(m.id, now);
-            if (plan != null && order(m.id) != null && order(m.id).duty() == SUPPRESS)
-                coverShots.put(m.id, now);
             if (open != null && plan.phase() == HOLD_FIRE && a.activeFire()) {
                 var shooter = SquadManager.loaded(level, e, m.id);
+                if (WALK && shooter != null && a.duty() == SUPPRESS && suppressionReceipt(intent, result))
+                    coverShots.put(m.id, now);
+                else coverShots.remove(m.id);
                 if (shooter != null) shotHands.put(m.id, shooter.getMainHandItem());
                 else shotHands.remove(m.id);
                 var lease = open.active();
