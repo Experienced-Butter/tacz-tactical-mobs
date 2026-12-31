@@ -35,3 +35,11 @@
 | 覆盖、伤害、压力 | 策略用例覆盖 NO_COVERAGE、UNFIT、失去回执。旧局 NO_COVERAGE 是拒绝，不是已授权撤销 | 真实覆盖射线丢失、射手 LAST_SHOT 停顿、换弹者受伤或承压；检查 END 后无旧租约 MOVE/SHOT。可能先由整体计划以 lane_lost、gun_or_health 等结束。 |
 | 超时、计划与队长 | 纯策略独占截止、错命令、换计划、旧回调、丢帧；旧局红队长死时未持有该租约 | 实际装填超过截止，或计划/焦点先失效，或持租约期间同队队长阵亡。区分 TIMED_OUT 与更早的 lease_roster_or_focus；解散后只期待个人 RELOAD_DONE/INTERRUPTED，不期待旧指挥 OBSERVED。 |
 | 同型换枪与步态 | 身份和容量用纯对象验证；旧步行只有一次正例 | 真正换同型枪/改附件/中断，核对两账。空仓和战术低弹各至少三次静止/步行，双采样、TPS 和脚下安全复核；未验证更快步态。 |
+
+## 主代理对加固版的实机复核（尚未取得新的复出样本）
+
+强制重跑：107套件682项，exit 0。随后在人工岛实验存档恢复端部掩体、真实部署`line_infantry`镜像，开战后清除内部掩体；同一专服JVM开启`-Dtacztactical.openReload=true -Dtacztactical.openReload.walk=true`。原始记录 [live-p1-hardened-walk-4746.log](../astra/live-p1-hardened-walk-4746.log)。
+
+- `OPEN_RELOAD_MODE=2`，两队各自指挥对象均在真实开战时记录`mode=WALK_INTENT,minWindow=20,maxTicks=40,gain=6,maxTravel=10`，证明fail-closed模式解析与只读启动日志在专服生效。
+- 本局运行到约4746 tick手动停服仍ONGOING：红5蓝5，红70.37/168蓝78.50/168，红77发15中蓝114发17中，FIRE191、DAMAGE60、DEATH4，普通reload0。战斗正常，默认/实验边界没有破坏射击。
+- `OPEN_RELOAD_REQUEST=0`，因此没有本版新的GRANT/TICK/END/OBSERVED样本；本局没有自然出现“低弹且另有一名真实固定覆盖者”的窗口，不能把旧版成功冒充为本加固版成功，也不能宣称复出已证。P1的复出/撤销实机目标仍待继续。
