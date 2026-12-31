@@ -36,3 +36,30 @@
    - `RELOAD_DONE`/`OPEN_RELOAD_END`及`OPEN_RELOAD_OBSERVED sameStack=true,gained=true`，完成后是否可重新参战；
    - 覆盖失效、受伤、超时、计划变更、队长阵亡时是否撤销，不取消物理安装完成但不再有团队授权。
 4. 标准化恢复世界后，先用开关关闭或仅静止对照确保旧行为不变，再开walk。未经此阶段完成，不把目标标complete，不合并main。
+
+## 第2轮：人工岛合法部署与真实无掩体拒因
+
+### 场地构建
+
+新随机存档只用于测试，初始`TERRAIN_SURVEY`为`ground=0, water=7225`，是纯海洋不能部署。仅通过测试存档RCON搭建并保留了封闭石质人工岛：先用石墙建立可部署端点，扫描得到`ground=3104, water=3585, hazard=0, cliff=364, blocked=172, meanCover=8.76`；真实`arena start`成功进入倒计时并正常开战。未改源码/配置/资源来放宽竞技场规划。
+
+- `run/world-plain-experiment-20260101`：上一轮抹平失败存档，保留。
+- `run/world-open-test-20260101`：本轮人工岛实验存档，保留。
+- 下一轮若要从头复现，需恢复或重新生成可部署端部掩体；当前存档在开战后被主动改为无掩体，不能再直接开局复用。
+
+### 场地样本A：人工岛有端墙，正常交火但硬掩体优先
+
+移除位于蓝方视线前的墙后，静态对照（仅`-Dtacztactical.openReload=true`，无walk）跑至4128 tick：红4蓝7、红75.75/168蓝168/168，红8发蓝147发，FIRE155 DAMAGE27 DEATH3，无自然结算。`OPEN_RELOAD_REQUEST=40`，全部为`HARD_COVER_FIRST, cover=REACHABLE`，无GRANT/RELOAD_START。说明真实规划仍把可取硬掩体放在首要位置，开阔通道没有抢占旧规则。raw中间日志`run/m4-island-static2.log`，最终归档见下。
+
+（更早一道位于蓝方出生点前的墙造成4114 tick零射击，这是实验布局遮挡而非战术引擎结论，已移除，不计为有效玩法样本。）
+
+### 场地样本B：开战后移除全部内部掩体，真实进入无掩体路径评估
+
+在部署并开战后，仅对测试存档RCON清除内部掩体；边界用`minecraft:barrier`隔离，避免水体流入且不充当可依赖硬掩体。随后同一真实战斗继续运行。最终完整切片 [live-m4-plain-no-coverage.log](../astra/live-m4-plain-no-coverage.log)（5251行）显示：
+
+- `ARENA_FIGHT` red `90228a` / blue `b2b435`，均约32格开距；FIRE186、DAMAGE65、DEATH6；跑到4437 tick时红5蓝3、红90.71/168蓝43.50/168、红105发21中蓝81发14中，之后5010 tick仍同状态无RESULT，手动停服。
+- 两队独立SQUAD_COMMAND_OPEN在开战时产生；蓝队长在tick9782真实阵亡，`SQUAD_COMMAND_DISBAND reason=captain_down`。
+- `OPEN_RELOAD_REQUEST=10`，**全部** `cover=UNAVAILABLE, safe=true, candidates=[], decision=NO_COVERAGE`，请求者为红队长`f8af03`，弹匣从8逐步消耗到1。`OPEN_RELOAD_GRANT=0/TICK=0/SHOT=0/END=0/OBSERVED=0`，RELOAD_START/DONE=0。
+- 对照当时计划10031：红队员只有`f8af03 CAPTAIN AIMED_FIRE`是正式active fire，其余4名武装成员全为OVERWATCH，没有第二名实际承担最低火力的可验证覆盖者。请求者自己不能给自己当掩护，因此策略返回`NO_COVERAGE`符合安全契约：没有把任何空枪/无射界/待举枪成员凑数。
+
+结论：已经获得**真实无硬掩体平原路径被评估**的实机证据，但还没有取得成功GRANT；当前阻断不是硬掩体优先，而是该局只有一名实际在射枪手，无法同时让同一人后撤换弹并保持真实火力。下一轮须构造/等到至少两名真实可射击成员且其中一名低弹的情境，或继续观察扩大样本；不能为了拿GRANT放宽`NO_COVERAGE`或假装OVERWATCH也有火力。`walk`实际运动、TaCZ奔跑/步行中reloading保持、ON_RELOAD_SHOT等仍无成功样本，目标未完成。
