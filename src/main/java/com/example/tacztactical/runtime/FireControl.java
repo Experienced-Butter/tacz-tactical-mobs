@@ -58,24 +58,38 @@ final class FireControl {
                 && (e.arena || m.role != Role.MACHINE_GUNNER))) {
             // Both empty and tactical reloads, including the NO_AMMO and suppression paths.
             if (e.arena && !e.phase.authorizeReload(level, e, m, p, now, empty)) return !empty && state.canFire();
-            boolean started = empty ? TaczGunAdapter.requestReload(p) : TaczGunAdapter.requestTacticalReload(p);
-            if (started) {
-                m.reloads++;
-                m.reloadStarted = now;
-                m.reloadWeapon = m.weapon;
-                m.beforeReload = state.loadedRounds();
-                TacticalTrace.log(level, e, m, "RELOAD_START", "weapon", m.weapon, "rounds", m.beforeReload,
-                        "empty", empty, "reloads", m.reloads);
-                m.aimSince = -1;
-                m.burst = 0;
-                int window = m.role != Role.MACHINE_GUNNER ? 12 : m.reloads % 3 == 0 ? 600 : 120;
-                m.nextShot = Math.max(m.nextShot, now + window);
-            }
+            startReload(level, e, m, p, now, state);
             return false;
         }
         // The warning is a made-up effect, so it must not bypass the real gun's readiness.
         if (m.role.needsWarningShot() && !m.warned && !state.canFire()) return false;
         return state.shootCooldownMs() <= 0;
+    }
+
+    /** Separate authority; never pass a made-up safeWindow to the hard-cover service. */
+    static boolean startOpenReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (!e.arena || !e.phase.startReserved(m.id, now) || m.reloadStarted >= 0) return false;
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
+        return TeamPhaseDirector.operable(m, g) && g.shootCooldownMs() == 0 && TaczGunAdapter.unlocked(p)
+                && g.gunId().toString().equals(m.weapon) && 3L * g.loadedRounds() <= g.capacity()
+                && !g.aiming() && !g.prone() && startReload(level, e, m, p, now, g);
+    }
+
+    private static boolean startReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                       TaczGunAdapter.State state) {
+        boolean empty = state.loadedRounds() == 0;
+        if (!(empty ? TaczGunAdapter.requestReload(p) : TaczGunAdapter.requestTacticalReload(p))) return false;
+        m.reloads++;
+        m.reloadStarted = now;
+        m.reloadWeapon = m.weapon;
+        m.beforeReload = state.loadedRounds();
+        TacticalTrace.log(level, e, m, "RELOAD_START", "weapon", m.weapon, "rounds", m.beforeReload,
+                "empty", empty, "reloads", m.reloads);
+        m.aimSince = -1;
+        m.burst = 0;
+        int window = m.role != Role.MACHINE_GUNNER ? 12 : m.reloads % 3 == 0 ? 600 : 120;
+        m.nextShot = Math.max(m.nextShot, now + window);
+        return true;
     }
 
     private static void bolt(ServerLevel level, Encounter e, Encounter.Member m, Pillager p) {
@@ -256,7 +270,7 @@ final class FireControl {
                         TacticAdvisor.Advice advice, OrderType order, boolean walking, int maximum) {
         boolean peek = maximum != Integer.MAX_VALUE;
         if (peek && (walking || !e.cover.knows(e.target, now))) return Outcome.WAIT;
-        if (!m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
+        if (e.phase.openReloading(m.id) || !m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return Outcome.WAIT;
         int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
         boolean suppress = !e.phase.aimed(m.id) && suppressing(e, m, order);
@@ -363,7 +377,7 @@ final class FireControl {
     static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                    long now, OrderType order, Vec3 aimPoint, boolean walking) {
         if (e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
-        if (!m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
+        if (e.phase.openReloading(m.id) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
         m.nextShot = now + 2;
         if (!service(level, e, m, p, now, false)) return Outcome.END;

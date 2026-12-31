@@ -162,6 +162,19 @@ public final class TaczGunAdapter {
                 gun.data.getAimTime(), gun.data.getDrawTime(), gun.data.getSprintTime()));
     }
 
+    /** Read-only companion to snapshot. A cooldown alone does not rule out a concurrent script,
+     * heat, draw or sprint lock. The caller separately checks ammo, reload, bolt and cooldowns. */
+    public static boolean unlocked(Mob mob) {
+        IGunOperator op = operator(mob);
+        if (op == null) return false;
+        Gun gun = resolve(mob.getMainHandItem());
+        if (gun == null || !drawn(op, gun)) return false;
+        var holder = op.getDataHolder();
+        return !holder.gunScriptFailed && !mob.isSprinting() && holder.sprintTimeS <= 0
+                && gun.item.getCurrentAmmoCount(gun.stack) >= 0
+                && !(gun.data.hasHeatData() && gun.item.isOverheatLocked(gun.stack));
+    }
+
     /** Angles are in Minecraft degrees, yaw then pitch. TaCZ takes the suppliers in reverse order. */
     public static Shot shoot(Mob mob, float yaw, float pitch) {
         IGunOperator op = operator(mob);
