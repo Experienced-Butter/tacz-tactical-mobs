@@ -40,6 +40,7 @@ final class CoverConflictDirector {
     private long issued, until;
     private final Set<UUID> interrupted = new HashSet<>();
     private final Map<UUID, Long> liveShots = new HashMap<>();
+    private final ProximityAudit audit = new ProximityAudit();
 
     static boolean shared(double horizontalSquared, double height, boolean contact, boolean sharedObstacle) {
         return horizontalSquared >= 0 && horizontalSquared <= 4 && Math.abs(height) <= 1
@@ -101,24 +102,32 @@ final class CoverConflictDirector {
         return contact ? Evidence.BODY_CONTACT : assignedHide ? Evidence.ASSIGNED_HIDE : Evidence.COMMON_OBSTACLE;
     }
 
-    private static Evidence physical(CoverField field, Encounter.Member m, Pillager p, Pillager other) {
+    @FunctionalInterface interface HardCell { boolean hard(int x, int y, int z); }
+
+    static boolean commonObstacle(Foot a, Foot b, HardCell field) {
+        int y = Math.max(a.y(), b.y());
+        for (int x = Math.max(a.x(), b.x()) - 1; x <= Math.min(a.x(), b.x()) + 1; x++) {
+            for (int z = Math.max(a.z(), b.z()) - 1; z <= Math.min(a.z(), b.z()) + 1; z++) {
+                if (field.hard(x, y, z) || field.hard(x, y + 1, z)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static Evidence physical(CoverField field, Encounter.Member m, Pillager p, Pillager other,
+                                     ProximityAudit.Scan scan, boolean linked) {
         double d2 = p.position().subtract(other.position()).horizontalDistanceSqr();
         double dy = p.getY() - other.getY();
-        if (d2 > 4 || Math.abs(dy) > 1) return null;
+        if (scan != null) scan.distance(d2, dy);
+        if (!shared(d2, dy, true, false)) return null;
         var a = foot(p);
         var b = foot(other);
         boolean contact = a.equals(b) || p.getBoundingBox().intersects(other.getBoundingBox());
         boolean assignedHide = m.peek != null && a.equals(m.peek.assignment.cover().hide());
-        if (contact || assignedHide) return evidence(d2, dy, contact, assignedHide, false);
-        boolean cover = false;
-        // A common trunk/wall remains physical evidence long after both teams' visual memory expires.
-        for (int x = Math.max(a.x(), b.x()) - 1; !cover && x <= Math.min(a.x(), b.x()) + 1; x++) {
-            for (int z = Math.max(a.z(), b.z()) - 1; !cover && z <= Math.min(a.z(), b.z()) + 1; z++) {
-                int y = Math.max(a.y(), b.y());
-                cover = field.hard(x, y, z) || field.hard(x, y + 1, z);
-            }
-        }
-        return evidence(d2, dy, false, false, cover);
+        // Trace also checks the shared wall when the ordinary evidence priority is body/hide.
+        boolean hard = (scan != null || !contact && !assignedHide) && commonObstacle(a, b, field::hard);
+        if (scan != null && hard) scan.hard(m.id, other.getUUID(), d2, dy, linked);
+        return evidence(d2, dy, contact, assignedHide, hard);
     }
 
     private static Gun gun(Encounter.Member m, Pillager p, long now) {
@@ -234,12 +243,18 @@ final class CoverConflictDirector {
     boolean update(ServerLevel level, Encounter e, TerrainMap map, long now) {
         var captain = SquadManager.loaded(level, e, e.captain);
         var rival = SquadManager.get(level).squads.get(e.rival);
-        if (!e.arena || map == null || captain == null || !e.members.containsKey(e.captain)
-                || e.members.get(e.captain).role != Role.CAPTAIN || !e.hostile(rival) || e.withdrawing()
-                || e.command != null && e.command.canStart(now, true, true)
-                && (e.command.type() == OrderType.WITHDRAW_REAR || e.command.type() == OrderType.WITHDRAW_TEAM))
+        boolean tracing = e.arena && TacticalTrace.enabled();
+        if (!e.arena || map == null || !e.hostile(rival)) {
+            if (tracing) audit.publish(level, e, now, new ProximityAudit.Scan(), map == null ? "NO_MAP" : "NO_RIVAL");
             return stop(level, e, "command_lost_or_withdraw");
-        var directive = e.directiveFor(now, true);
+        }
+        boolean commander = captain != null && e.members.containsKey(e.captain)
+                && e.members.get(e.captain).role == Role.CAPTAIN;
+        boolean blocked = !commander || e.withdrawing() || e.command != null && e.command.canStart(now, true, true)
+                && (e.command.type() == OrderType.WITHDRAW_REAR || e.command.type() == OrderType.WITHDRAW_TEAM);
+        if (blocked && !tracing) return stop(level, e, "command_lost_or_withdraw");
+        var scan = tracing ? new ProximityAudit.Scan() : null;
+        var directive = blocked ? null : e.directiveFor(now, true);
         boolean defensive = directive != null && directive.tempo() == Tempo.DEFENSIVE;
         var field = new CoverField(level, map);
         var team = new LinkedHashMap<UUID, Pillager>();
@@ -252,12 +267,14 @@ final class CoverConflictDirector {
         }
         for (var m : e.members.values()) {
             var p = SquadManager.loaded(level, e, m.id);
-            if (p == null || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p))) continue;
-            team.put(m.id, p);
+            if (p == null) continue;
+            boolean linked = !blocked && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
+            if (linked) team.put(m.id, p);
+            else if (!tracing) continue;
             double nearest = Double.POSITIVE_INFINITY;
             for (var other : enemies.values()) {
-                var cause = physical(field, m, p, other);
-                if (cause == null) continue;
+                var cause = physical(field, m, p, other, scan, linked);
+                if (!linked || cause == null) continue; // Audit-only pairs cannot become sights or orders.
                 double score = p.distanceToSqr(other) + (Perception.visible(level, e, p, other, 4) ? 0 : 10);
                 if (score < nearest) {
                     close.put(m.id, other.getUUID());
@@ -266,6 +283,8 @@ final class CoverConflictDirector {
                 }
             }
         }
+        if (scan != null) audit.publish(level, e, now, scan, !commander ? "NO_CAPTAIN" : blocked ? "WITHDRAW" : "OPEN");
+        if (blocked) return stop(level, e, "command_lost_or_withdraw");
         // HazardSensor caches its answer between scans, including the later per-member call this tick.
         // Never stop an escape path during publication or count an evading gun as support.
         if (!close.isEmpty()) team.entrySet().removeIf(entry -> {
