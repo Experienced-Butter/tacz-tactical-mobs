@@ -2,6 +2,7 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.config.TacticalConfig;
 import com.example.tacztactical.core.CombatState;
+import com.example.tacztactical.core.arena.ArenaOpeningGate;
 import com.example.tacztactical.core.arena.ArenaOutcome;
 import com.example.tacztactical.core.arena.ArenaRules;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
@@ -43,13 +44,12 @@ final class ArenaDirector {
     // A survey may reach three chunks from the command chunk. Entity ticking needs two more levels.
     private static final int RADIUS = (TerrainSurvey.ARENA_RADIUS + 15) / 16 + 2;
     private record Match(Encounter red, Encounter blue, ChunkPos center, UUID ticket, TerrainMap terrain,
-                         BattleEnvironment environment, long start) {}
+                         BattleEnvironment environment, ArenaOpeningGate opening) {}
     /** Target opening for controlled monster tests; narrower terrain degrades through two fallback tiers. */
     static final int ARENA_MIN_OPENING_BLOCKS = 48, ARENA_MAX_OPENING_BLOCKS = 54;
     static final double ARENA_PREFERRED_OPENING_BLOCKS = 50.0;
     private record Strength(int alive, double health) {}
     private Match match;
-    private boolean fighting;
     private final Set<UUID> playerCombatants = new HashSet<>();
     private long cleanupAt = -1;
     private ArenaOutcome decidedOutcome;
@@ -58,7 +58,9 @@ final class ArenaDirector {
     final Set<UUID> projectiles = new HashSet<>();
 
     boolean active() { return match != null; }
-    boolean fighting() { return fighting; }
+    boolean fighting() {
+        return active() && cleanupAt < 0 && match.opening.stage() == ArenaOpeningGate.Stage.OPEN;
+    }
     boolean playerInvolved() { return !playerCombatants.isEmpty(); }
     UUID redSquad() { return match == null ? null : match.red.id; }
     UUID blueSquad() { return match == null ? null : match.blue.id; }
@@ -140,7 +142,11 @@ final class ArenaDirector {
                     "redId", red.code(), "redFaction", red.faction, "redDoctrine", redDoctrine.id(), "redRoles", redRoles,
                     "blueId", blue.code(), "blueFaction", blue.faction, "blueDoctrine", blueDoctrine.id(), "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_COUNTDOWN_START", "redId", red.code(), "blueId", blue.code(), "fightAt", start);
-            match = new Match(red, blue, chunk, ticket, map, environment, start);
+            if (TacticalTrace.enabled()) {
+                traceOpening(level, red, blue, "DEPLOYED", start,
+                        openingRoster(level, manager, red), openingRoster(level, manager, blue));
+            }
+            match = new Match(red, blue, chunk, ticket, map, environment, new ArenaOpeningGate(start));
             cleanupAt = -1;
             decidedOutcome = null;
             contactAnnounced = false;
@@ -199,6 +205,50 @@ final class ArenaDirector {
         }
     }
 
+    private static ArenaOpeningGate.Roster openingRoster(ServerLevel level, SquadManager manager, Encounter team) {
+        int missing = 0, invalid = 0, notTicking = 0;
+        for (UUID id : team.members.keySet()) {
+            var entity = level.getEntity(id);
+            if (entity == null) missing++;
+            else if (!(entity instanceof Pillager mob) || !mob.isAlive() || mob.isRemoved()
+                    || manager.owner(mob) != team) invalid++;
+            else if (!level.isPositionEntityTicking(mob.blockPosition())) notTicking++;
+        }
+        return new ArenaOpeningGate.Roster(team.initialSize, team.members.size(), missing, invalid, notTicking,
+                manager.squads.get(team.id) == team && !out(team));
+    }
+
+    private static void traceOpening(ServerLevel level, Encounter red, Encounter blue, String stage, long scheduledAt,
+                                     ArenaOpeningGate.Roster r, ArenaOpeningGate.Roster b) {
+        TacticalTrace.log(level, null, null, "ARENA_OPENING", "stage", stage, "fightAt", scheduledAt,
+                "redId", red.code(), "redExpected", r.expected(), "redEnrolled", r.enrolled(), "redActive", r.active(),
+                "redMissing", r.missing(), "redInvalid", r.invalid(), "redNotTicking", r.notTicking(),
+                "redAnchorTicking", level.isPositionEntityTicking(BlockPos.containing(red.anchor)),
+                "blueId", blue.code(), "blueExpected", b.expected(), "blueEnrolled", b.enrolled(), "blueActive", b.active(),
+                "blueMissing", b.missing(), "blueInvalid", b.invalid(), "blueNotTicking", b.notTicking(),
+                "blueAnchorTicking", level.isPositionEntityTicking(BlockPos.containing(blue.anchor)));
+    }
+
+    private boolean openIfReady(ServerLevel level, SquadManager manager, long now) {
+        var opening = match.opening;
+        if (now < opening.scheduledAt()) return false;
+        var red = openingRoster(level, manager, match.red);
+        var blue = openingRoster(level, manager, match.blue);
+        var previous = opening.stage();
+        var stage = opening.sample(now, red, blue);
+        if (stage != previous && TacticalTrace.enabled())
+            traceOpening(level, match.red, match.blue, stage.name(), opening.scheduledAt(), red, blue);
+        if (stage == ArenaOpeningGate.Stage.OPEN) return true;
+        if (stage == ArenaOpeningGate.Stage.WAITING) {
+            if (stage != previous) chat(level, Component.literal("等待双方实体加载，暂不开战。"));
+            return false;
+        }
+        LOGGER.warn("Arena opening aborted: {} red={} {} blue={} {}", stage, match.red.code(), red, match.blue.code(), blue);
+        chat(level, Component.literal("双方未能完整就绪，本局取消，不计胜负。").withStyle(ChatFormatting.YELLOW));
+        stop(level, manager);
+        return false;
+    }
+
     void tick(ServerLevel level, SquadManager manager, long now) {
         if (!active()) return;
         level.resetEmptyTime(); // Keep the arena chunks/entities alive through countdown, fight and aftermath.
@@ -213,9 +263,8 @@ final class ArenaDirector {
             stop(level, manager);
             return;
         }
-        if (now < match.start) return;
-        if (!fighting) {
-            fighting = true;
+        if (!fighting()) {
+            if (!openIfReady(level, manager, now)) return;
             // Field squads have no base or command post. Encounter.anchor is only the transient
             // coordinate where this formation appeared; it is never built, held or used for respawn.
             // Deployment is not contact: search roughly toward the opponent's starting direction,
@@ -230,7 +279,7 @@ final class ArenaDirector {
         if (!contactAnnounced && (match.red.target != null || match.blue.target != null)) {
             contactAnnounced = true;
             var snapshot = snapshot(level, now);
-            long elapsed = Math.max(0, now - match.start);
+            long elapsed = snapshot.elapsedTicks();
             TacticalTrace.log(level, null, null, "ARENA_CONTACT", "redId", match.red.code(), "blueId", match.blue.code(),
                     "ticks", elapsed, "redSighted", match.red.target != null, "blueSighted", match.blue.target != null);
             chat(level, Component.literal("首次真实接敌：").withStyle(ChatFormatting.YELLOW)
@@ -299,7 +348,7 @@ final class ArenaDirector {
      * No player name or UUID is written to the trace, and leaving the area does not restart the clock.
      */
     private void notePlayer(ServerLevel level, ServerPlayer player, UUID squadId, String evidence) {
-        if (!fighting || match == null || player == null || player.level() != level || !player.isAlive()
+        if (!fighting() || player == null || player.level() != level || !player.isAlive()
                 || player.isRemoved() || player.isSpectator() || squadId == null
                 || !(squadId.equals(match.red.id) || squadId.equals(match.blue.id))) return;
         if (!playerCombatants.add(player.getUUID())) return;
@@ -320,7 +369,7 @@ final class ArenaDirector {
 
     void finishWithdrawal(ServerLevel level, SquadManager manager, long now) {
         // Both brains must have run before either squad's successful retreat can decide the match.
-        if (fighting && (out(match.red) || out(match.blue))) evaluate(level, manager, now);
+        if (fighting() && (out(match.red) || out(match.blue))) evaluate(level, manager, now);
     }
 
     private static boolean out(Encounter e) {
@@ -345,12 +394,12 @@ final class ArenaDirector {
         var red = strength(level, match.red);
         var blue = strength(level, match.blue);
         return new ArenaRules.Snapshot(red.alive, red.health, blue.alive, blue.health,
-                out(match.red), out(match.blue), Math.max(0, now - match.start), TacticalConfig.ARENA_MAX_MATCH_TICKS.get(),
+                out(match.red), out(match.blue), match.opening.elapsed(now), TacticalConfig.ARENA_MAX_MATCH_TICKS.get(),
                 playerInvolved());
     }
 
     private void evaluate(ServerLevel level, SquadManager manager, long now) {
-        if (cleanupAt >= 0) return;
+        if (!fighting()) return;
         var snapshot = snapshot(level, now);
         ArenaOutcome outcome = ArenaRules.evaluate(snapshot);
         if (!ArenaRules.finished(outcome)) return;
@@ -361,7 +410,6 @@ final class ArenaDirector {
         // Announce and freeze immediately, but leave the resolved scene in place for 3 seconds.
         decidedOutcome = outcome;
         cleanupAt = now + ArenaRules.RESULT_LINGER_TICKS;
-        fighting = false;
         TacticalTrace.log(level, null, null, "ARENA_AFTERMATH", "redId", match.red.code(), "blueId", match.blue.code(),
                 "winner", outcome, "cleanupAt", cleanupAt, "lingerTicks", ArenaRules.RESULT_LINGER_TICKS);
         announceResult(level, snapshot, outcome);
@@ -372,7 +420,10 @@ final class ArenaDirector {
         long now = level.getGameTime();
         String state = cleanupAt >= 0
                 ? "arena=aftermath winner=" + decidedOutcome + " cleanupIn=" + Math.max(0, cleanupAt - now) + " "
-                : fighting ? "arena=fighting " : "arena=countdown remaining=" + Math.max(0, match.start - now) + " ";
+                : fighting() ? "arena=fighting "
+                : match.opening.stage() == ArenaOpeningGate.Stage.WAITING
+                ? "arena=waiting_for_roster waited=" + Math.max(0, now - match.opening.scheduledAt()) + " "
+                : "arena=countdown remaining=" + Math.max(0, match.opening.scheduledAt() - now) + " ";
         return state + report(match.red, match.blue, snapshot(level, now),
                 decidedOutcome == null ? ArenaOutcome.ONGOING : decidedOutcome);
     }
@@ -391,9 +442,8 @@ final class ArenaDirector {
         if (!active()) return false;
         Match old = match;
         TacticalTrace.log(level, null, null, "ARENA_STOP", "redId", old.red.code(), "blueId", old.blue.code(),
-                "fighting", fighting, "projectiles", projectiles.size());
+                "fighting", fighting(), "projectiles", projectiles.size());
         match = null;
-        fighting = false;
         cleanupAt = -1;
         decidedOutcome = null;
         contactAnnounced = false;
