@@ -539,15 +539,23 @@ final class TeamPhaseDirector {
     }
 
     private static double exposureCost(CoverField field, Vec3 pos, Path path, List<Point> threats, int first) {
-        double exposed = 0;
+        return measureExposure(field, pos, path, threats, first).total();
+    }
+
+    private record PathExposure(double toStart, double total) {}
+
+    // Keep the original summation order and early stop. The graph omits the approach to node zero.
+    private static PathExposure measureExposure(CoverField field, Vec3 pos, Path path, List<Point> threats, int first) {
+        double exposed = 0, toStart = Double.NaN;
         for (int i = first; i < path.getNodeCount(); i++) {
             var b = path.getNodePos(i);
             var next = new Vec3(b.getX() + .5, b.getY(), b.getZ() + .5);
             exposed += segmentExposure(field, pos, next, threats);
-            if (!Double.isFinite(exposed)) return Double.POSITIVE_INFINITY;
+            if (i == 0) toStart = exposed;
+            if (!Double.isFinite(exposed)) return new PathExposure(toStart, Double.POSITIVE_INFINITY);
             pos = next;
         }
-        return exposed;
+        return new PathExposure(toStart, exposed);
     }
 
     private static boolean busyRecovery(Encounter.Member m, long now) {
@@ -755,9 +763,15 @@ final class TeamPhaseDirector {
                         continue;
                     }
                     alternate = leg.path();
-                    cost = exposureCost(field, pos, alternate, e.cover.threats);
+                    var measured = measureExposure(field, pos, alternate, e.cover.threats, alternate.getNextNodeIndex());
+                    cost = measured.total();
                     dest = new Destination(c.hide(), remaining, leg.eta(), true);
-                    if (!RecoveryDetourPolicy.accepts(origin, purpose, dest, cost, here)) { detourRejected++; continue; }
+                    if (!RecoveryDetourPolicy.accepts(origin, purpose, dest, cost, here)) {
+                        detourRejected++;
+                        if (TacticalTrace.enabled()) audit.rejectedDetour(m.slot, null, origin, purpose, dest,
+                                ceiling, measured.toStart(), cost);
+                        continue;
+                    }
                 }
                 var route = scoreRoute(level, e, m, p, field, seen, now, sample, origin, c, purpose,
                         leg, dest, cost, alternate, defaultCost, null, false);
@@ -790,10 +804,14 @@ final class TeamPhaseDirector {
                 }
                 continue;
             }
-            double cost = exposureCost(field, p.position(), leg.path(), e.cover.threats);
+            var measured = measureExposure(field, p.position(), leg.path(), e.cover.threats, leg.path().getNextNodeIndex());
+            double cost = measured.total();
             var dest = new Destination(probe.cover().hide(), probe.remaining(), leg.eta(), true);
             if (!RecoveryDetourPolicy.accepts(origin, probe.purpose(), dest, cost, sample.contact().distance())) {
-                detourRejected++; continue;
+                detourRejected++;
+                if (TacticalTrace.enabled()) audit.rejectedDetour(e.members.get(id).slot, item.failure(), origin,
+                        probe.purpose(), dest, probe.ceiling(), measured.toStart(), cost);
+                continue;
             }
             var route = scoreRoute(level, e, e.members.get(id), p, field, seen, now, sample, origin, probe.cover(),
                     probe.purpose(), leg, dest, cost, leg.path(), null, item.failure(), false);
@@ -857,7 +875,7 @@ final class TeamPhaseDirector {
                             "directDeparture", best.directDeparture(), "departurePool", departures.size(), "departureChecks", departureChecks,
                             "departureRecheck", departureRecheck, "departureUnsafe", departureUnsafe,
                             "detourMiss", detourMiss, "detourRejected", detourRejected, "detourRegion", detourRegion,
-                            "detourGraph", detourGraph, "detourRecheck", detourRecheck);
+                            "detourGraph", detourGraph, "detourRecheck", detourRecheck, "detourDetails", audit.detourDetails());
                     return true;
                 }
                 CoverCoordinator.release(level, e, m, false, "recovery_refused");
@@ -879,6 +897,7 @@ final class TeamPhaseDirector {
                 "seekExposed", seekExposed, "screenedExposed", screenedExposed, "safeExposed", safeExposed,
                 "detourChecks", detourChecks, "detourMiss", detourMiss, "detourRejected", detourRejected,
                 "detourRegion", detourRegion, "detourGraph", detourGraph, "detourRecheck", detourRecheck,
+                "detourDetails", audit.detourDetails(),
                 "badFixed", audit.fixedTotal(), "badIncomplete", badIncomplete, "badInterior", badInterior,
                 "allyReject", allyReject, "fixedReasons", audit.fixedReasons(), "closestPathEta", audit.closestOverrun(),
                 "straightEtaReject", etaLimit - pathEta, "spareBoundReject", badInterior + pathEta - spares.size(),
