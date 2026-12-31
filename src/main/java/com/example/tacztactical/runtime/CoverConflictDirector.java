@@ -46,6 +46,13 @@ final class CoverConflictDirector {
                 && (contact || sharedObstacle);
     }
 
+    // Trace-only: losing a temporary peek assignment is not proof that either body moved.
+    static String pairEnd(boolean observed, double horizontalSquared, double height) {
+        if (!observed || !Double.isFinite(horizontalSquared) || horizontalSquared < 0 || !Double.isFinite(height))
+            return "participant_lost";
+        return shared(horizontalSquared, height, true, false) ? "evidence_lost" : "separated";
+    }
+
     /** Pure adapter: no substitute commander, no offensive fallback when the planner rejects the team. */
     static Map<String, Assignment> decide(String issuer, String captain, TeamSnapshot s) {
         if (issuer == null || !issuer.equals(captain) || s.members().stream().noneMatch(Member::closeConflict)
@@ -87,14 +94,23 @@ final class CoverConflictDirector {
 
     private static Foot foot(Pillager p) { return new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ()); }
 
-    private static boolean physical(CoverField field, Encounter.Member m, Pillager p, Pillager other) {
+    enum Evidence { BODY_CONTACT, ASSIGNED_HIDE, COMMON_OBSTACLE }
+
+    static Evidence evidence(double d2, double dy, boolean contact, boolean assignedHide, boolean hard) {
+        if (!shared(d2, dy, contact, assignedHide || hard)) return null;
+        return contact ? Evidence.BODY_CONTACT : assignedHide ? Evidence.ASSIGNED_HIDE : Evidence.COMMON_OBSTACLE;
+    }
+
+    private static Evidence physical(CoverField field, Encounter.Member m, Pillager p, Pillager other) {
         double d2 = p.position().subtract(other.position()).horizontalDistanceSqr();
         double dy = p.getY() - other.getY();
-        if (d2 > 4 || Math.abs(dy) > 1) return false;
+        if (d2 > 4 || Math.abs(dy) > 1) return null;
         var a = foot(p);
         var b = foot(other);
         boolean contact = a.equals(b) || p.getBoundingBox().intersects(other.getBoundingBox());
-        boolean cover = m.peek != null && a.equals(m.peek.assignment.cover().hide());
+        boolean assignedHide = m.peek != null && a.equals(m.peek.assignment.cover().hide());
+        if (contact || assignedHide) return evidence(d2, dy, contact, assignedHide, false);
+        boolean cover = false;
         // A common trunk/wall remains physical evidence long after both teams' visual memory expires.
         for (int x = Math.max(a.x(), b.x()) - 1; !cover && x <= Math.min(a.x(), b.x()) + 1; x++) {
             for (int z = Math.max(a.z(), b.z()) - 1; !cover && z <= Math.min(a.z(), b.z()) + 1; z++) {
@@ -102,7 +118,7 @@ final class CoverConflictDirector {
                 cover = field.hard(x, y, z) || field.hard(x, y + 1, z);
             }
         }
-        return shared(d2, dy, contact, cover);
+        return evidence(d2, dy, false, false, cover);
     }
 
     private static Gun gun(Encounter.Member m, Pillager p, long now) {
@@ -193,7 +209,8 @@ final class CoverConflictDirector {
                 m.nextMove = level.getGameTime();
             }
         }
-        TacticalTrace.log(level, e, null, "CQB_END", "plan", issued, "reason", reason);
+        TacticalTrace.log(level, e, null, "CQB_END", "plan", issued, "reason", reason,
+                "elapsed", level.getGameTime() - issued);
         orders = Map.of();
         conflicts = Map.of();
         liveShots.clear();
@@ -228,6 +245,7 @@ final class CoverConflictDirector {
         var team = new LinkedHashMap<UUID, Pillager>();
         var enemies = new TreeMap<UUID, Pillager>();
         var close = new LinkedHashMap<UUID, UUID>();
+        var causes = new HashMap<UUID, Evidence>();
         for (var id : rival.members.keySet()) {
             var other = SquadManager.loaded(level, rival, id);
             if (other != null) enemies.put(id, other);
@@ -238,9 +256,14 @@ final class CoverConflictDirector {
             team.put(m.id, p);
             double nearest = Double.POSITIVE_INFINITY;
             for (var other : enemies.values()) {
-                if (!physical(field, m, p, other)) continue;
+                var cause = physical(field, m, p, other);
+                if (cause == null) continue;
                 double score = p.distanceToSqr(other) + (Perception.visible(level, e, p, other, 4) ? 0 : 10);
-                if (score < nearest) { close.put(m.id, other.getUUID()); nearest = score; }
+                if (score < nearest) {
+                    close.put(m.id, other.getUUID());
+                    causes.put(m.id, cause);
+                    nearest = score;
+                }
             }
         }
         // HazardSensor caches its answer between scans, including the later per-member call this tick.
@@ -252,8 +275,30 @@ final class CoverConflictDirector {
             close.remove(m.id);
             return true;
         });
-        if (close.isEmpty() || !team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM)
-            return stop(level, e, "clear_or_unlinked");
+        if (close.isEmpty() || !team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM) {
+            if (!causes.isEmpty()) {
+                String reason = close.isEmpty() ? "hazard_filtered" : "team_unlinked";
+                TacticalTrace.log(level, e, null, "CQB_REJECT", "reason", reason,
+                        "physical", causes.size(), "eligible", close.size(), "members", team.size());
+                return stop(level, e, reason);
+            }
+            if (orders.isEmpty()) return false;
+            if (!team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM || !e.captain.equals(issuer))
+                return stop(level, e, "team_unlinked");
+            boolean separated = !conflicts.isEmpty();
+            for (var pair : conflicts.entrySet()) {
+                var p = team.get(pair.getKey());
+                var other = enemies.get(pair.getValue());
+                var delta = p == null || other == null ? null : p.position().subtract(other.position());
+                String reason = pairEnd(delta != null, delta == null ? 0 : delta.horizontalDistanceSqr(),
+                        delta == null ? 0 : delta.y);
+                separated &= reason.equals("separated");
+                TacticalTrace.log(level, e, e.members.get(pair.getKey()), "CQB_PAIR_END", "plan", issued,
+                        "opponent", pair.getValue(), "reason", reason, "horizontal", delta == null ? null : delta.horizontalDistance(),
+                        "dy", delta == null ? null : delta.y);
+            }
+            return stop(level, e, separated ? "separated" : "contact_unconfirmed");
+        }
         if (!orders.isEmpty() && now < until && Objects.equals(focus, e.target) && issuer.equals(e.captain)
                 && team.size() == orders.size() && team.keySet().stream().allMatch(id -> orders.containsKey(id.toString()))
                 && conflicts.equals(close) && !(defensive && orders.values().stream().anyMatch(a -> a.duty() == FLANK))) {
@@ -291,7 +336,11 @@ final class CoverConflictDirector {
         var snapshot = new TeamSnapshot(now, true, defensive ? Posture.DEFENSIVE : Posture.FREE, false, members,
                 new Window(false, -1, -1, -1, false), Optional.empty(), Feint.DISABLED);
         orders = decide(captain.getUUID().toString(), e.captain.toString(), snapshot);
-        if (orders.isEmpty()) return false;
+        if (orders.isEmpty()) {
+            TacticalTrace.log(level, e, e.members.get(e.captain), "CQB_REJECT", "reason", "planner_refused",
+                    "eligible", close.size(), "members", team.size());
+            return false;
+        }
         focus = e.target;
         issuer = e.captain;
         conflicts = Map.copyOf(close);
@@ -305,6 +354,11 @@ final class CoverConflictDirector {
             var m = e.members.get(id);
             var p = team.get(id);
             var a = orders.get(id.toString());
+            if (close.containsKey(id)) {
+                var delta = p.position().subtract(enemies.get(close.get(id)).position());
+                TacticalTrace.log(level, e, m, "CQB_CONTACT", "plan", issued, "opponent", close.get(id),
+                        "reason", causes.get(id), "horizontal", delta.horizontalDistance(), "dy", delta.y);
+            }
             if (m.peek != null) m.peek.cancel(level, e, m, p, now, "cqb_order", false);
             else GunnerBrain.stop(m, p);
             m.aimSince = -1;
