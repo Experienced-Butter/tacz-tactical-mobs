@@ -49,3 +49,11 @@
 - `TEAM_COMMAND_GAP=966`（红324/蓝642）；`TEAM_RECOVERY_SCAN=1`蓝`NO_ADJACENT`。P3 `OFFER_REJECTED=4`：1次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`、3次`PINNED`；无ACCEPTED/射击。P4 `PROXIMITY_SCAN=224`但CQB全0。
 
 两局`TEAM_PHASE_END`继续真实输出`PLAN_EXPIRED`（带until）、`arrived`等明确原因；主路径无回归。下一轮仍需真实健康窗口，验收顺序：`OPEN_RELOAD_RETURN_SUCCESSOR PLAN_EXPIRED → WAIT_NEW_SUPPRESS → RESUME_NEW_SUPPRESS`，核对oldPlan/newPlan、新计划独立真实SUPPRESS射击、等待期无位移、恢复后位置缩短与总预算，以及最终IN_RANGE/ARRIVED后的正常planner是否真实复出FIRE/TEAM_SHOT/DAMAGE。仍需验证属性关闭/非arena对照组。目标active，任务板保持in_progress，不把离线通过当实机成功。
+
+## 4. 第18轮追加两局successor启用真实回归：仍无触发
+
+仍显式三开关、同一最新构建a88a35d（代码292be43/JAR784773/0F331395…），人工岛line_infantry镜像各约545s到开战约11065/11055tick手动停，无自然终局。两局均无GRANT，所以`OPEN_RELOAD_RETURN_SUCCESSOR=0`，续行策略仍未得到实机执行。
+
+- 第3局日志[live-successor-no-grant-11065.log](../astra/live-successor-no-grant-11065.log)：红`259a00`蓝`7bf67b`，约11065tick；红4蓝6、红57/168蓝126.93/168、红50发8中蓝120发18中；FIRE170/TEAM_SHOT132/DAMAGE49/DEATH4。`OPEN_RELOAD_REQUEST=18`全为蓝MG `7bf67b NO_COVERAGE cover=UNAVAILABLE safe=true`；`GRANT/END/OBSERVED/RETURN_*`全0。`TEAM_COMMAND_GAP=448`；`TEAM_RECOVERY_SCAN=104`全蓝`NO_ADJACENT`；P3无offer拒绝/接受事件；P4 `PROXIMITY_SCAN=225`全远距（OPEN114/NO_CAPTAIN111），CQB全0。
+- 第4局日志[live-successor-no-grant-11055.log](../astra/live-successor-no-grant-11055.log)：红`91a0ef`蓝`f3e4a0`，约11055tick；红3蓝6、红38.88/168蓝97/168、红38发12中蓝115发22中；FIRE153/TEAM_SHOT144/DAMAGE63/DEATH5。`OPEN_RELOAD_REQUEST=17`：蓝MG `f3e4a0 NO_COVERAGE`10次、`BUSY`7次；GRANT/RETURN仍0。`TEAM_COMMAND_GAP=648`（全蓝：有弹324/空匣108/UNFIT216）；`TEAM_RECOVERY_SCAN=0`；P3 `OFFER_REJECTED=4`全`PINNED`，无接受/出弹；P4 `PROXIMITY_SCAN=224`（OPEN116/NO_CAPTAIN108），CQB全0。
+- 累计四局显式successor启用全部未获合法GRANT，原因是真实`NO_COVERAGE/BUSY`等预检拒绝，并非续行逻辑拒绝。新属性尚无单独启动确认日志，也无任何真实`OPEN_RELOAD_RETURN_SUCCESSOR`事件；继续不将纯测试/构建通过称为实机成功。自然终局、P1复出实弹、P3实弹、P4 CQB正向仍待完成。
