@@ -27,3 +27,11 @@
 用户要求不创建Astra期间，主代理在P0S构建上启动全新真实专服，首次arena start即正常通过就绪门：`DEPLOYED`时红missing=0、蓝missing=7，到`OPEN`双方均missing=0后才`FIGHT`。运行约201秒到开战后4026 tick仍ONGOING，人工停止并归档 [live-p0s-budget-4026.log](astra/live-p0s-budget-4026.log)。最终快照红6、蓝4；红138/168、蓝87/168；红61发12命中、蓝51发4命中；换弹均0，无自然结算。
 
 原始日志统计：FIRE=112（同人同tick配对TEAM_SHOT=110；主代理未进一步对账差额），DAMAGE=30、DEATH=4；红杀3蓝杀1（按DEATH队别，序列为蓝RIFLEMAN +563、蓝SHOTGUNNER +688、蓝ASSAULTER +760、红CAPTAIN +847）。正式计划35/结束35；准备GRANT6/END6；HOLD复核446；恢复GRANT11/ARRIVED9/END11/DENY200；出现step2、step3接力；`TEAM_RECOVERY_LANDING_TRANSFER=0`，本局没有触发P0R回执迁移或P0S动态焦点游标分支，因此只证明该构建能正常冷启动并产生较强双方交火，不证明P0S新调度分支的实机效果。FIRE含精瞄与区域压制，不能从发弹数推断压制效果；日志无ARENA_RESULT，目标未完成。
+
+## 主线完整12000 tick自然时长运行
+
+主代理在同一P0S构建上启动全新专服并运行到系统自动结算，不再人工停止；完整原始记录 [live-p0s-natural-timecap-12000.log](astra/live-p0s-natural-timecap-12000.log)，10853行（从最后ARENA_START起）。冷启动`DEPLOYED`时红missing=5蓝missing=7，到`OPEN`双方missing=0才开战。ARENA_FIGHT tick881114，ARENA_RESULT tick893114：**winner=BLUE_WIN ticks=12000 redAlive=5 blueAlive=6 redHealth=120/168 blueHealth=132/168 redShots=74 blueShots=43 redHits=5 blueHits=7 redReloads=blueReloads=0 redWithdrawn=false blueWithdrawn=false**，之后ARENA_STOP。仍是时间上限按剩余生命裁决，不是全灭/主动撤退；终局与约4817 tick现场快照相同，说明后段无进一步有效战果。
+
+原始事件汇总：FIRE117、TEAM_SHOT115（差额2未对账），DAMAGE23、DEATH3；阵亡为红MACHINE_GUNNER +665、蓝RIFLEMAN +760、红CAPTAIN +840。FIRE含精瞄与区域压制（非压制：红MG18、红CAPTAIN9、蓝RIFLEMAN23、蓝CAPTAIN8；其余压制），不能仅按FIRE数断言压制效果。正式计划/结束32/32；准备GRANT/END6/6；HOLD复核425；RELOAD_GRANT0、RELOAD_DENY0；恢复GRANT4/ARRIVED3/END4/DENY740（蓝EXPOSURE_LIMIT736、NO_SAFE_LEG1；红GUN_OR_PEEK_BUSY1、COMMAND_OR_DANGER2）。`TEAM_RECOVERY_LANDING_TRANSFER=0`，P0R迁移与P0S新游标分支仍未在该局实机触发。
+
+本局首次采到此前长期为零的团队暴露/备位事件：`TEAM_EXPOSURE_OFFER_ACCEPTED=3`，均为红CAPTAIN `14a396`，接敌后+323/+378/+427，source=TEAM_AREA、reporter=5283d0fa...、sampleAge=1、side=RIGHT；三次均实际进入`TEAM_EXPOSURE ready`，随后分别因`floor_lost`、`early_exposure`、`floor_lost`在下一tick以`protected_return`结束，shots=0、没有授权开火或造成伤害。`TEAM_RELIEF_ARRIVED=1`：红CAPTAIN `14a396`，+306抵达Foot[x_7,y_64,z_75]，随后获得上述侧探机会，但仍然没有从侧探产生实弹。CQB_*事件仍为0。故只能确认授权侧探与备位到达状态首次真实发生，不能宣称侧探解除压制、精瞄或CQB实弹闭环。
