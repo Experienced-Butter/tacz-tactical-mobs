@@ -41,7 +41,7 @@ final class FireControl {
     /** Service a real gun; do not overwrite the stack or fabricate a damage event. */
     static boolean service(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean safeWindow) {
         var state = TaczGunAdapter.snapshot(p).orElse(null);
-        observedReload(level, e, m, now, state);
+        observedReload(level, e, m, p, now, state);
         if (state == null) {
             m.needsDraw = true;
             m.nextDraw = now + 40;
@@ -69,10 +69,24 @@ final class FireControl {
     /** Separate authority; never pass a made-up safeWindow to the hard-cover service. */
     static boolean startOpenReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!e.arena || !e.phase.startReserved(m.id, now) || m.reloadStarted >= 0) return false;
+        var hand = p.getMainHandItem();
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        return TeamPhaseDirector.operable(m, g) && g.shootCooldownMs() == 0 && TaczGunAdapter.unlocked(p)
-                && g.gunId().toString().equals(m.weapon) && 3L * g.loadedRounds() <= g.capacity()
-                && !g.aiming() && !g.prone() && startReload(level, e, m, p, now, g);
+        if (!TeamPhaseDirector.operable(m, g) || g.shootCooldownMs() != 0 || !TaczGunAdapter.unlocked(p)
+                || !g.gunId().toString().equals(m.weapon) || 3L * g.loadedRounds() > g.capacity()
+                || g.aiming() || g.prone() || !startReload(level, e, m, p, now, g)) return false;
+        // TaCZ callbacks can revoke the command synchronously. Physical accounting is still required.
+        e.phase.openFeeds.put(m.id, new OpenFeed<>(hand, g.gunId().toString(), g.capacity(), now));
+        return true;
+    }
+
+    /** No tactical authority. A replacement gun can share an ID or even compare equal to the old stack. */
+    record OpenFeed<T>(T hand, String weapon, int capacity, long started) {
+        Integer observe(T current, String id, int size, int magazine, boolean chambered, boolean reloading) {
+            if (current != hand || !weapon.equals(id) || size != capacity || magazine < 0 || magazine > capacity
+                    || chambered && magazine == Integer.MAX_VALUE) return -1;
+            if (reloading) return null;
+            return magazine + (chambered ? 1 : 0);
+        }
     }
 
     private static boolean startReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
@@ -99,13 +113,24 @@ final class FireControl {
     /** Observe completion even when the brain is running or the machine gun is in its long cooldown. */
     static void pollReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (m.reloadStarted >= 0 && (now - m.reloadStarted) % 4 == 0) {
-            observedReload(level, e, m, now, TaczGunAdapter.snapshot(p).orElse(null));
+            observedReload(level, e, m, p, now, TaczGunAdapter.snapshot(p).orElse(null));
         }
     }
 
-    private static void observedReload(ServerLevel level, Encounter e, Encounter.Member m, long now, TaczGunAdapter.State state) {
-        if (m.reloadStarted < 0 || state != null && state.reloading()) return;
-        int rounds = state != null && m.reloadWeapon.equals(state.gunId().toString()) ? state.loadedRounds() : -1;
+    static void observedReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, TaczGunAdapter.State state) {
+        if (m.reloadStarted < 0) return;
+        var feed = e.arena ? e.phase.openFeeds.get(m.id) : null;
+        int rounds;
+        if (feed != null && feed.started() == m.reloadStarted) {
+            Integer sample = state == null ? Integer.valueOf(-1) : feed.observe(p.getMainHandItem(), state.gunId().toString(),
+                    state.capacity(), state.magazine(), state.chambered(), state.reloading());
+            if (sample == null) return;
+            rounds = sample;
+        } else {
+            if (state != null && state.reloading()) return;
+            rounds = state != null && m.reloadWeapon.equals(state.gunId().toString()) ? state.loadedRounds() : -1;
+        }
+        if (feed != null) e.phase.openFeeds.remove(m.id);
         TacticalTrace.log(level, e, m, rounds > m.beforeReload ? "RELOAD_DONE" : "RELOAD_INTERRUPTED",
                 "weapon", m.reloadWeapon, "rounds", rounds, "started", m.reloadStarted, "observedAfter", now - m.reloadStarted);
         m.reloadStarted = -1;

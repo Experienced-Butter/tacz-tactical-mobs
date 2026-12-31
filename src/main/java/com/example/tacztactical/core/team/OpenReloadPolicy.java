@@ -114,6 +114,8 @@ public final class OpenReloadPolicy {
 
     public Lease active() { return active; }
     public boolean blocksFire(UUID id) { return active != null && active.requester.equals(id); }
+    /** A spent retreat prevents another retreat, never a return to ordinary fire. */
+    public boolean awaitingRearm(UUID id) { return spent.containsKey(id); }
 
     /** A cancelled or timed-out retreat cannot become a new leg just because the plan changed.
      * Also call after a real reload that finishes outside the lease (e.g. after reaching standoff). */

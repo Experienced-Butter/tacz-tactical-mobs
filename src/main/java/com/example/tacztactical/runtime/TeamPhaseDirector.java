@@ -15,6 +15,7 @@ import com.example.tacztactical.core.cover.CoverTactics.Foot;
 import com.example.tacztactical.core.cover.CoverTactics.Point;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 import com.example.tacztactical.core.team.EngagementBand;
+import com.example.tacztactical.core.team.OpenReloadMode;
 import com.example.tacztactical.core.team.OpenReloadPolicy;
 import com.example.tacztactical.core.team.OpenReloadPolicy.HardCover;
 import com.example.tacztactical.core.team.OpenReloadPolicy.Lease;
@@ -91,12 +92,15 @@ final class TeamPhaseDirector {
     private final Map<UUID, Candidate> reserved = new HashMap<>();
     private final Map<UUID, EngagementBand> bands = new HashMap<>();
     private final Map<UUID, Long> shots = new HashMap<>();
-    private static final boolean OPEN = Boolean.getBoolean("tacztactical.openReload");
-    private static final boolean WALK = Boolean.getBoolean("tacztactical.openReload.walk");
+    private static final OpenReloadMode OPEN_MODE = OpenReloadMode.parse(System.getProperty("tacztactical.openReload"),
+            System.getProperty("tacztactical.openReload.walk"));
+    private static final boolean WALK = OPEN_MODE == OpenReloadMode.WALK_INTENT;
     private OpenReloadPolicy open;
     private final Map<UUID, ItemStack> shotHands = new HashMap<>();
     private record ReloadWatch(Lease lease, ItemStack hand, OpenReloadPolicy.Gun before) {}
     private final Map<UUID, ReloadWatch> watches = new HashMap<>();
+    // Member-local physical receipt only: no command, plan, lease or movement survives disband here.
+    final Map<UUID, FireControl.OpenFeed<ItemStack>> openFeeds = new HashMap<>();
     private final Map<UUID, ItemStack> awaitingRearm = new HashMap<>();
     private long moveTick = -1;
     private int openCursor;
@@ -1167,7 +1171,11 @@ final class TeamPhaseDirector {
             if (command != null && command.active() && command.captainId().equals(e.captain)) return;
             if (command != null && command.active()) disbandCommand(level, e, now, "captain_changed");
             e.openSquadCommand(level, e.captain, now);
-            if (OPEN && e.arena) open = new OpenReloadPolicy();
+            var mode = OPEN_MODE.forEncounter(e.arena);
+            open = mode == OpenReloadMode.OFF ? null : new OpenReloadPolicy();
+            if (e.arena) TacticalTrace.log(level, e, null, "OPEN_RELOAD_MODE", "command", e.squadCommand.id(),
+                    "mode", mode, "minWindow", OpenReloadPolicy.MIN_WINDOW, "maxTicks", OpenReloadPolicy.MAX_TICKS,
+                    "gain", OpenReloadPolicy.GAIN, "maxTravel", OpenReloadPolicy.MAX_TRAVEL);
         } else if (command != null && command.active()) {
             disbandCommand(level, e, now, e.captain == null ? "captain_lost" : "captain_unavailable");
         }
@@ -1207,6 +1215,7 @@ final class TeamPhaseDirector {
         boolean captainPresent = liveCaptain != null && liveCaptain.isAlive() && e.members.containsKey(e.captain)
                 && e.members.get(e.captain).role == Role.CAPTAIN;
         reconcileCommand(level, e, captainPresent, now);
+        if (!openFeeds.isEmpty()) openFeeds.keySet().retainAll(e.members.keySet());
         if (open != null && (!watches.isEmpty() || !awaitingRearm.isEmpty())) observeOpenReloads(level, e, now);
         personal.entrySet().removeIf(s -> !e.members.containsKey(s.getKey()) || !s.getValue().fresh(e.target, now, FRESH));
         if (exposure != null && (cqb || map == null || e.withdrawing() || e.reactingToFirstContact(now)
@@ -1732,6 +1741,9 @@ final class TeamPhaseDirector {
         var state = TaczGunAdapter.snapshot(p).orElse(null);
         if (now != moveTick || !lease.started() || watch == null || watch.hand() != p.getMainHandItem()
                 || state == null || !state.reloading() || !state.gunId().toString().equals(watch.before().weapon())
+                || state.capacity() != watch.before().capacity() || !ammo(state) || !TaczGunAdapter.unlocked(p)
+                || !p.isAlive() || p.isNoAi() || !(SquadTactics.health(p) > MovementThreatPolicy.LOW_HEALTH)
+                || now < e.threatUntil || now < m.relocateUntil || now < m.coverAfter || m.peek != null
                 || e.squadCommand == null || !e.squadCommand.activeFor(e.captain, now)
                 || !lease.commandId().equals(e.squadCommand.id()) || now < m.hurtUntil || pinned(m, now)) {
             cancelOpen(level, e, "execution_interrupted");
@@ -1748,7 +1760,7 @@ final class TeamPhaseDirector {
         if (WALK) p.getMoveControl().setWantedPosition(goal.x(), p.getY(), goal.z(), MovementState.WALK.speedMultiplier());
         TacticalTrace.log(level, e, m, "OPEN_RELOAD_TICK", "command", lease.commandId(), "request", lease.requestId(),
                 "requester", m.id, "plan", plan.issuedAt(), "coverers", lease.coverers(), "deadline", lease.until(),
-                "movement", WALK ? "WALK_INTENT" : "STATIC_CONTROL", "pos", p.position(), "remaining", remaining,
+                "movement", OPEN_MODE, "pos", p.position(), "remaining", remaining,
                 "progress", lease.travelled(), "sprint", p.isSprinting(), "aiming", state.aiming(), "reloading", state.reloading(),
                 "weapon", state.gunId(), "sameStack", true, "navActive", !p.getNavigation().isDone(),
                 "drawMs", state.drawCooldownMs(), "speedIntent", WALK ? MovementState.WALK.speedMultiplier() : 0,
@@ -1774,6 +1786,7 @@ final class TeamPhaseDirector {
         }
         TacticalTrace.log(level, e, m, "OPEN_RELOAD_END", "command", lease.commandId(), "request", lease.requestId(),
                 "requester", lease.requester(), "reason", reason, "coverers", lease.coverers(), "deadline", lease.until(),
+                "plan", plan == null ? null : plan.issuedAt(), "started", lease.started(), "blocked", openReloading(lease.requester()),
                 "progressAtLastMove", lease.travelled(), "pos", p == null ? null : p.position(), "ticks", openShots.ticks,
                 "shotTicks", openShots.firedTicks, "suppressionShots", openShots.suppression, "directShots", openShots.direct,
                 "reloading", p == null || "tick_exception".equals(reason) ? null
@@ -1793,12 +1806,26 @@ final class TeamPhaseDirector {
             boolean same = m != null && p != null && p.getMainHandItem() == watch.hand();
             var state = same ? TaczGunAdapter.snapshot(p).orElse(null) : null;
             var gun = state == null ? null : openGun(m, p, state);
-            if (gun != null && gun.reloading()) continue;
-            boolean gained = gun != null && gun.weapon().equals(watch.before().weapon())
-                    && gun.capacity() == watch.before().capacity() && gun.loaded() > watch.before().loaded();
+            boolean matched = gun != null && gun.weapon().equals(watch.before().weapon())
+                    && gun.capacity() == watch.before().capacity();
+            if (matched && gun.reloading()) continue;
+            boolean gained = matched && gun.loaded() > watch.before().loaded();
+            // Only settle an observed mismatch early. Successful feeds follow the normal service/poll
+            // order so invalid() still sees a newly finished OVERWATCH reload before replanning.
+            if (!matched && m != null && p != null && m.reloadStarted == watch.lease().start())
+                FireControl.observedReload(level, e, m, p, now, state);
+            // A range hint from the last observed point, NOT a new LOS query or fire authorization.
+            var seen = e.target == null ? null : e.cover.observed(e.target, now, FRESH);
+            var duty = order(id);
             TacticalTrace.log(level, e, m, "OPEN_RELOAD_OBSERVED", "command", watch.lease().commandId(),
                     "request", watch.lease().requestId(), "requester", id, "sameStack", same, "before", watch.before().loaded(),
-                    "after", gun == null ? null : gun.loaded(), "gained", gained, "elapsed", now - watch.lease().start());
+                    "after", gun == null ? null : gun.loaded(), "gained", gained, "elapsed", now - watch.lease().start(),
+                    "matched", matched, "blocked", openReloading(id), "plan", plan == null ? null : plan.issuedAt(),
+                    "duty", duty == null ? null : duty.duty(), "canFire", state == null ? null : state.canFire(),
+                    "aiming", state == null ? null : state.aiming(), "pos", p == null ? null : p.position(),
+                    "range", m == null ? null : FireControl.range(m.role, e.environment),
+                    "sameFocus", watch.lease().focus().equals(e.target),
+                    "observedXZ", seen == null || p == null ? null : distance(p.position(), seen));
             it.remove();
         }
         // An interruption can be followed much later by an ordinary hard-cover reload. Do not
@@ -1807,13 +1834,12 @@ final class TeamPhaseDirector {
             UUID id = entry.getKey();
             if (openReloading(id)) return false;
             var m = e.members.get(id);
-            if (m == null) return true;
+            if (m == null || !open.awaitingRearm(id)) return true;
             var p = SquadManager.loaded(level, e, id);
             if (p == null || p.getMainHandItem() != entry.getValue()) return false;
             var g = openGun(m, p, TaczGunAdapter.snapshot(p).orElse(null));
-            if (g == null || !g.functional() || g.category() == WeaponCategory.UNKNOWN || g.reloading() || g.low()) return false;
             open.observeRearmed(id, g);
-            return true;
+            return !open.awaitingRearm(id); // Identity/capacity mismatch is not a refund.
         });
     }
 
