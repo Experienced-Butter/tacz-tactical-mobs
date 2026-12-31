@@ -323,7 +323,9 @@ final class TeamPhaseDirector {
     }
     private static Leg leg(ServerLevel level, Encounter e, Pillager p, CoverField field, Candidate candidate,
                            Point eye, long now) {
-        return leg(level, e, p, field, candidate, eye, now, Purpose.FORWARD);
+        // Formal advances never use recovery's extended zero-exposure ceiling.
+        var path = leg(level, e, p, field, candidate, eye, now, Purpose.FORWARD);
+        return path != null && path.eta() <= RecoveryManeuverPolicy.MAX_ETA ? path : null;
     }
     private static Leg leg(ServerLevel level, Encounter e, Pillager p, CoverField field, Candidate candidate,
                            Point eye, long now, Purpose purpose) {
@@ -344,7 +346,7 @@ final class TeamPhaseDirector {
         Vec3 prev = p.position();
         double min = CoverCoordinator.range(f, eye);
         // A side step can end farther away than its first node. Formal advances keep the original floor.
-        if (purpose != Purpose.FORWARD) min = Math.min(min, distance(prev, eye) - .5);
+        if (purpose == Purpose.REPOSITION || purpose == Purpose.SEEK_COVER) min = Math.min(min, distance(prev, eye) - .5);
         for (int i = path.getNextNodeIndex(); i < path.getNodeCount(); i++) {
             var b = path.getNodePos(i);
             var step = new Foot(b.getX(), b.getY(), b.getZ());
@@ -355,7 +357,7 @@ final class TeamPhaseDirector {
             length += prev.distanceTo(next);
             prev = next;
         }
-        return eta(length) <= RecoveryManeuverPolicy.MAX_ETA ? new Leg(path, eta(length), length) : null;
+        return new Leg(path, eta(length), length);
     }
 
     /** A route hint only. No hypothetical position enters Contact, covered(), or an actual firing order. */
@@ -482,6 +484,14 @@ final class TeamPhaseDirector {
         return Math.abs(cross) >= .75 * here || Math.abs(distance(to, seen) - ideal) + .5 < Math.abs(here - ideal);
     }
 
+    static int recoveryRank(Purpose purpose) {
+        return switch (purpose) {
+            case FORWARD, RELAY -> 0;
+            case REPOSITION -> 1;
+            case SEEK_COVER -> 2;
+        };
+    }
+
     private boolean tryRecovery(ServerLevel level, Encounter e, Map<UUID, Pillager> team, TerrainMap map,
                                 CoverField field, Point seen, List<Member> samples, Decision result,
                                 boolean defensive, long now) {
@@ -501,7 +511,8 @@ final class TeamPhaseDirector {
         int protectedStarts = 0, exposedStarts = 0, unsafeStarts = 0, checks = 0, reachable = 0;
         int candidates = 0, same = 0, avoided = 0, range = 0, etaLimit = 0, occupied = 0, badLeg = 0;
         int unknownOrNear = 0, overexposed = 0, noGain = 0;
-        record Start(Member sample, Origin origin) {}
+        int capped = 0, interrupted = 0, lostStart = 0, pathEta = 0, longExposed = 0;
+        record Start(Member sample, Origin origin, int issued) {}
         var starts = new ArrayList<Start>();
         if (gate.open()) for (var sample : samples) {
             var id = UUID.fromString(sample.id());
@@ -511,8 +522,12 @@ final class TeamPhaseDirector {
             var origin = recoveryOrigin(field, p, e.cover.threats, sample.hardCover());
             if (origin == null) { unsafeStarts++; continue; }
             if (origin == Origin.EXPOSED) exposedStarts++; else protectedStarts++;
-            if (recoveryMove.eligibleForCover(gate, sample, origin, busyRecovery(m, now), now))
-                starts.add(new Start(sample, origin));
+            var chain = recoveryMove.chain(gate.focus(), id);
+            if (chain.issued() >= RecoveryManeuverPolicy.MAX_STEPS) capped++;
+            else if (chain.issued() > 0 && chain.landed() == null) interrupted++;
+            else if (!chain.permits(origin, foot(p))) lostStart++;
+            else if (recoveryMove.eligibleStep(gate, sample, origin, foot(p), busyRecovery(m, now), now))
+                starts.add(new Start(sample, origin, chain.issued()));
         }
         starts.sort(Comparator.comparing(s -> s.origin() == Origin.EXPOSED));
         for (var start : starts) {
@@ -531,27 +546,33 @@ final class TeamPhaseDirector {
                 if (c.hide().equals(foot(p))) { same++; continue; }
                 if (now < m.avoidUntil && c.id().equals(m.avoidCover)) { avoided++; continue; }
                 double remaining = CoverCoordinator.range(c.hide(), seen);
-                var purpose = RecoveryManeuverPolicy.purpose(origin, sample.gun().band(), sample.contact().distance(), remaining);
+                var purpose = RecoveryManeuverPolicy.stepPurpose(origin, sample.gun().band(), sample.contact().distance(), remaining, start.issued());
                 if (purpose == null) { range++; continue; }
-                if (eta(pos.distanceTo(CoverField.center(c.hide()))) > RecoveryManeuverPolicy.maxEta(origin)) { etaLimit++; continue; }
+                int ceiling = RecoveryManeuverPolicy.stepMaxEta(origin, purpose);
+                if (eta(pos.distanceTo(CoverField.center(c.hide()))) > ceiling) { etaLimit++; continue; }
                 if (!SquadManager.get(level).occupancy.free(e.id, id, c.id(), c.hide(), now)) { occupied++; continue; }
                 checks++;
                 var leg = leg(level, e, p, field, c, seen, now, purpose);
                 if (leg == null) { badLeg++; continue; }
-                if (leg.eta() > RecoveryManeuverPolicy.maxEta(origin)) { etaLimit++; continue; }
+                if (leg.eta() > ceiling) { etaLimit++; pathEta++; continue; }
                 reachable++;
                 double cost = exposureCost(field, pos, leg.path(), e.cover.threats);
                 if (!Double.isFinite(cost)) { unknownOrNear++; continue; }
                 var dest = new Destination(c.hide(), remaining, leg.eta(), true);
-                if (!RecoveryManeuverPolicy.coverDestination(sample, origin, dest, cost)) { overexposed++; continue; }
+                if (!RecoveryManeuverPolicy.stepCost(origin, purpose, dest, cost)) {
+                    overexposed++;
+                    if (leg.eta() > RecoveryManeuverPolicy.MAX_ETA) longExposed++;
+                    continue;
+                }
                 boolean window = purpose != Purpose.SEEK_COVER && reliefWindow(level, e, m, p, field, c.hide(), seen, now);
                 if (purpose == Purpose.REPOSITION && !alternatePosition(pos, CoverField.center(c.hide()), seen,
                         sample.gun().band().ideal(), window, origin)) { noGain++; continue; }
                 if (window) dest = new Destination(c.hide(), remaining, leg.eta(), true, true);
                 double score = purpose == Purpose.SEEK_COVER ? -leg.length()
                         : (window ? 100 : 0) + (remaining <= FireControl.range(m.role, e.environment) ? 15 : 0)
-                        + sample.contact().distance() - remaining - cost * 4 - leg.eta() * .03;
-                if (best == null || purpose.compareTo(best.purpose()) < 0 || purpose == best.purpose() && score > best.score())
+                        + (start.issued() > 0 ? 8 : 0) + sample.contact().distance() - remaining - cost * 4 - leg.eta() * .03;
+                if (best == null || recoveryRank(purpose) < recoveryRank(best.purpose())
+                        || recoveryRank(purpose) == recoveryRank(best.purpose()) && score > best.score())
                     best = new RecoveryRoute(sample, origin, c, dest, cost, score, m.weapon, purpose, pos);
             }
         }
@@ -559,7 +580,8 @@ final class TeamPhaseDirector {
             var m = e.members.get(UUID.fromString(best.member().id()));
             var c = best.cover();
             if (CoverCoordinator.reserve(level, e, m, c.id(), c.hide(), now)) {
-                if (recoveryMove.grantCover(gate, best.member(), best.origin(), busyRecovery(m, now), best.dest(), best.exposure(), now)) {
+                if (recoveryMove.grantStep(gate, best.member(), best.origin(), foot(team.get(m.id)), busyRecovery(m, now),
+                        best.dest(), best.exposure(), now)) {
                     recoveryRoute = best;
                     recoveryProgress = null;
                     exposedTicks = 0;
@@ -569,7 +591,9 @@ final class TeamPhaseDirector {
                             "until", recoveryMove.active().until(), "origin", best.origin(), "feet", c.hide(),
                             "remaining", best.dest().remainingDistance(), "exposed", best.exposure(), "window", best.dest().reliefWindow(),
                             "purpose", best.purpose(), "eta", best.dest().etaTicks(), "candidates", candidates,
-                            "checks", checks, "reachable", reachable, "exposureTickLimit", RecoveryManeuverPolicy.exposureTicks(best.origin()));
+                            "checks", checks, "reachable", reachable, "exposureTickLimit", RecoveryManeuverPolicy.exposureLimit(recoveryMove.active()),
+                            "step", recoveryMove.chain(e.target, m.id).issued(), "fromRange", best.member().contact().distance(),
+                            "ideal", best.member().gun().band().ideal());
                     return true;
                 }
                 CoverCoordinator.release(level, e, m, false, "recovery_refused");
@@ -585,7 +609,8 @@ final class TeamPhaseDirector {
                 "protectedStarts", protectedStarts, "exposedStarts", exposedStarts, "unsafeStarts", unsafeStarts,
                 "origins", starts.size(), "candidates", candidates, "same", same, "avoided", avoided, "rangeReject", range,
                 "etaReject", etaLimit, "occupied", occupied, "checks", checks, "badLeg", badLeg, "reachable", reachable,
-                "unknownOrNear", unknownOrNear, "overexposed", overexposed, "noGain", noGain);
+                "unknownOrNear", unknownOrNear, "overexposed", overexposed, "noGain", noGain,
+                "stepCap", capped, "noArrival", interrupted, "lostStart", lostStart, "pathEtaReject", pathEta, "longExposed", longExposed);
         return false;
     }
 
@@ -594,6 +619,10 @@ final class TeamPhaseDirector {
     }
 
     private void endRecovery(ServerLevel level, Encounter e, long now, String reason) {
+        endRecovery(level, e, now, reason, null);
+    }
+
+    private void endRecovery(ServerLevel level, Encounter e, long now, String reason, Foot protectedArrival) {
         var lease = recoveryMove.active();
         if (lease == null) return;
         var m = e.members.get(lease.mover());
@@ -604,14 +633,16 @@ final class TeamPhaseDirector {
             GunnerBrain.stop(m, p);
             lower(m, p);
         }
-        recoveryMove.finish(now);
+        var purpose = recoveryRoute.purpose();
+        recoveryMove.finish(now, protectedArrival, protectedArrival != null);
         recoveryRoute = null;
         recoveryEnded = now;
         retryAt = now + 1;
         noFireFocus = null;
         e.cover.replan();
         TacticalTrace.log(level, e, m, "TEAM_RECOVERY_MOVE_END", "start", lease.start(), "focus", lease.focus(),
-                "reason", reason, "origin", lease.origin(), "exposedTicks", exposedTicks);
+                "reason", reason, "origin", lease.origin(), "exposedTicks", exposedTicks, "purpose", purpose,
+                "step", recoveryMove.chain(lease.focus(), lease.mover()).issued(), "until", lease.until());
     }
 
     private void updateRecovery(ServerLevel level, Encounter e, Map<UUID, Pillager> team, TerrainMap map,
@@ -626,25 +657,34 @@ final class TeamPhaseDirector {
         var c = recoveryRoute.cover();
         var field = new CoverField(level, map);
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        boolean valid = !busyRecovery(m, now) && operable(m, g) && g.loadedRounds() > 0 && g.gunId().toString().equals(recoveryRoute.weapon())
-                && SquadTactics.health(p) > MovementThreatPolicy.LOW_HEALTH && HazardSensor.cool(level, p.blockPosition())
-                && ownsRecovery(SquadManager.get(level).occupancy, e.id, m.id, c.hide(), now)
-                && safe(field, c.hide(), e.cover.threats) && HazardSensor.cool(level, new BlockPos(c.hide().x(), c.hide().y(), c.hide().z()))
-                && outsideThreats(p.position(), p.position(), e.cover.threats)
-                && RecoveryManeuverPolicy.purpose(lease.origin(), recoveryRoute.member().gun().band(),
-                        distance(recoveryRoute.start(), seen), CoverCoordinator.range(c.hide(), seen)) != null;
+        int step = recoveryMove.chain(lease.focus(), m.id).issued();
+        var currentPurpose = RecoveryManeuverPolicy.stepPurpose(lease.origin(), recoveryRoute.member().gun().band(),
+                distance(recoveryRoute.start(), seen), CoverCoordinator.range(c.hide(), seen), step - 1);
+        String invalid = busyRecovery(m, now) ? "busy_or_pinned"
+                : !operable(m, g) || g.loadedRounds() <= 0 ? "gun_unavailable"
+                : !g.gunId().toString().equals(recoveryRoute.weapon()) ? "weapon_changed"
+                : !(SquadTactics.health(p) > MovementThreatPolicy.LOW_HEALTH) ? "low_health"
+                : !HazardSensor.cool(level, p.blockPosition()) ? "local_hazard"
+                : !ownsRecovery(SquadManager.get(level).occupancy, e.id, m.id, c.hide(), now) ? "reservation_lost"
+                : !safe(field, c.hide(), e.cover.threats) ? "destination_unsafe"
+                : !HazardSensor.cool(level, new BlockPos(c.hide().x(), c.hide().y(), c.hide().z())) ? "destination_hazard"
+                : !outsideThreats(p.position(), p.position(), e.cover.threats) ? "near_threat"
+                : currentPurpose == null || recoveryRank(currentPurpose) != recoveryRank(recoveryRoute.purpose()) ? "target_geometry" : null;
+        if (invalid != null) { endRecovery(level, e, now, invalid); return; }
         boolean arrived = PeekController.arrived(p.position(), c.hide());
-        var result = lease.check(now, valid, arrived, arrived && protectedHere(field, p, e.cover.threats));
+        var result = lease.check(now, true, arrived, arrived && recoveryProgress != null && foot(p).equals(c.hide())
+                && protectedHere(field, p, e.cover.threats));
         if (result == RecoveryManeuverPolicy.Outcome.RESAMPLE) {
             reliefArrival = m.id;
             reliefFocus = lease.focus();
             reliefUntil = now + 8;
             TacticalTrace.log(level, e, m, "TEAM_RECOVERY_MOVE_ARRIVED", "start", lease.start(), "focus", lease.focus(),
-                    "feet", c.hide(), "origin", lease.origin(), "purpose", recoveryRoute.purpose(), "exposedTicks", exposedTicks);
-            endRecovery(level, e, now, "resample"); return;
+                    "feet", c.hide(), "origin", lease.origin(), "purpose", recoveryRoute.purpose(), "exposedTicks", exposedTicks,
+                    "step", step, "actualRange", distance(p.position(), seen));
+            endRecovery(level, e, now, "resample", foot(p)); return;
         }
         if (result == RecoveryManeuverPolicy.Outcome.STOP || now - (recoveryProgress == null ? lease.start() : recoveryProgress.tick()) > 10) {
-            endRecovery(level, e, now, "invalid_or_stalled"); return;
+            endRecovery(level, e, now, arrived ? "arrival_unprotected" : "stalled"); return;
         }
         if ((now - lease.start()) % 3 == 0) for (var entry : team.entrySet()) {
             if (entry.getKey().equals(m.id)) continue;
@@ -681,24 +721,29 @@ final class TeamPhaseDirector {
         }
         // Count the departure tick too. Repathing and momentary protection never reset this budget.
         if (!PeekController.protectedAt(field, p.position(), CoverTactics.Stance.STANDING, e.cover.threats)
-                && ++exposedTicks > RecoveryManeuverPolicy.exposureTicks(lease.origin())) {
+                && ++exposedTicks > RecoveryManeuverPolicy.exposureLimit(lease)) {
             endRecovery(level, e, now, "exposure_limit"); return;
         }
         var center = CoverField.center(c.hide());
         double d = p.position().distanceTo(center);
         if (foot(p).equals(c.hide())) {
-            if (!safe(field, c.hide(), e.cover.threats) || !RecoveryManeuverPolicy.coverDestination(
-                    recoveryRoute.member(), lease.origin(), lease.destination(), segmentExposure(field, p.position(), center, e.cover.threats))) {
+            if (!safe(field, c.hide(), e.cover.threats) || !RecoveryManeuverPolicy.stepCost(
+                    lease.origin(), recoveryRoute.purpose(), lease.destination(), segmentExposure(field, p.position(), center, e.cover.threats))) {
                 endRecovery(level, e, now, "hide_lost"); return;
             }
             p.getMoveControl().setWantedPosition(center.x, center.y, center.z, Math.min(1, d * 1.5));
         } else {
             var path = leg(level, e, p, field, c, seen, now, recoveryRoute.purpose());
-            if (path == null || path.eta() > RecoveryManeuverPolicy.maxEta(lease.origin())
-                    || !RecoveryManeuverPolicy.coverDestination(recoveryRoute.member(), lease.origin(), lease.destination(),
-                    exposureCost(field, p.position(), path.path(), e.cover.threats)) || p.getNavigation().getPath() != path.path()
+            int ceiling = lease.destination().etaTicks() > RecoveryManeuverPolicy.MAX_ETA
+                    ? RecoveryManeuverPolicy.SCREENED_ADVANCE_ETA : RecoveryManeuverPolicy.maxEta(lease.origin());
+            if (path == null || path.eta() > ceiling) { endRecovery(level, e, now, "unsafe_path"); return; }
+            if (!RecoveryManeuverPolicy.stepCost(lease.origin(), recoveryRoute.purpose(), lease.destination(),
+                    exposureCost(field, p.position(), path.path(), e.cover.threats))) {
+                endRecovery(level, e, now, "path_exposure_or_unknown"); return;
+            }
+            if (p.getNavigation().getPath() != path.path()
                     && !p.getNavigation().moveTo(path.path(), MovementState.RUN.speedMultiplier())) {
-                endRecovery(level, e, now, "unsafe_path"); return;
+                endRecovery(level, e, now, "navigation_refused"); return;
             }
         }
         if (recoveryProgress == null || d < recoveryProgress.remaining() - .1) recoveryProgress = new Progress(d, now);
