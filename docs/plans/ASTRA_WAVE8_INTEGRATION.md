@@ -1,0 +1,40 @@
+# Astra P1续行可达性修订：正式直射新回执与如实未触发边界
+
+## 1. 前版为何在真实样本上不可达
+
+前版`a600b83`/main292be43由`astra-p1-rejoin-successor`实现：新HOLD紧邻到期后tick建立，但要求新计划在创建时已有独立正式`SUPPRESS`岗。主线用唯一真实“计划到期”样本复盘发现该门无法通过：
+
+- `docs/astra/live-wave5-rejoin-movement-8715.log`：旧plan118804到期118852，下一tick新plan118853（minFire1）岗位是返程者10379c OVERWATCH、CAPTAIN912189 **AIMED_FIRE**、MG1ca91a **OVERWATCH**，其余OVERWATCH；**无SUPPRESS岗**。
+- 既有review于118856发现MG `DIRECT center=PASS`，118859 `TEAM_HOLD_REISSUE prior=118853 plan=118859 until=118901 minimumFire1`；新plan118859把MG1ca91a提升为**AIMED_FIRE**（不是SUPPRESS）；118863/118867/118869是CAPTAIN912189以`AIMED_FIRE`真实打出SHOT/SHOT/LAST_SHOT。此路径没有产生SUPPRESS。
+- 因此旧`acceptsSuccessor`要求新计划`anyMatch(SUPPRESS&&activeFire)`在真实plan118853创建当tick就必然`successor_ineligible`，纯测试通过也无法实际续行。这是可达性缺陷，不是实机证明成功或失败。
+
+## 2. Astra修订`c7a2a38`→main `dbe7467`
+
+`astra-p1-successor-v2`在独立worktree接手。它在第20个完整响应步骤遇`INVALID_REQUEST`，但上下文约45%且未完成；按用户最新“断联后等待再由同一代理继续、上下文未满继续真实任务”的指示，主线确认其`TeamPhaseDirector.java`有35行未提交修改后向同一Astra发继续指令，最终累计37步交卷，未另开重复代理。
+
+设计变化（独立flag仍默认关闭、仅WALK+arena）：
+
+- 岗位资格：新HOLD请求仍需同指挥/指挥官、同焦点、冻结roster一致、紧邻下一tick、返程者OVERWATCH；其他正式`AIMED_FIRE`或`SUPPRESS`岗在目标扇区独立满足minimumFire即可让返程者原地等待。任何成员岗位RELOAD、表不完整、无足够其他正式射手都拒绝。返程者不参与support计数。
+- 真实回执：普通返程与原到期检查仍**只认正式SUPPRESS**回执；仅在successor处于跨计划等待/恢复，并且回执由新计划签发后，才额外接受其他正式`AIMED_FIRE`岗以`intent=AIMED_FIRE`打出的真实SHOT/LAST_SHOT。`SUPPRESSIVE_CONTINUE`、非正式枪声、旁队/自身/出击、旧计划、错误职责或过期回执都不行。
+- 标记准确：AIMED_FIRE回执记`support=DIRECT_FIRE`，SUPPRESS回执记`SUPPRESSIVE_FIRE`；不把直射称为压制。`OPEN_RELOAD_RETURN_SUCCESSOR`增加`shooter/support/shotTick`，事件原因改`WAIT_NEW_COVER/RESUME_NEW_COVER`。
+- 新计划仍需清空旧orders/shotHands/coverShots；等待中静止，最多8tick；若枪声发生在第8个等待tick，可在下一更新（expired+9）观察到并恢复，绝不再晚；恢复后仍需近8tick内真实新鲜回执。总60tick/8格不重置、最多跨一次、健康/路径/命令/同枪等门不变。
+- 新增`RejoinSuccessorCoverTest`6项与更新纯策略，覆盖单独AIMED队长满足floor不制造suppressor、只有其他正式同焦点火力可计数、坏表不覆盖指挥官/名册/压力/邻接、direct只opt-in且绝不武装普通返程、过期/旁队/错职责/自身不能resume、8tick窗口边界。
+
+## 3. 主线集成验证
+
+`gradlew.bat test build --offline --console=plain --rerun-tasks`
+
+- exitCode 0，BUILD SUCCESSFUL，7 tasks executed。
+- **123套件、756项，0失败/0错误/0跳过**（前122/750+6项新测试）。
+- JAR：**788,104字节**。
+- SHA-256：`4AC01DED9F546804BB76B89A97F0B6B9652E6EB015D007884C3CAF66FF857B42`。
+- 最新代码提交`dbe7467`；未推送、未部署。
+
+## 4. 修订版首局真实专服：仍未触发续行
+
+原始日志：[live-successor-v2-no-grant-11056.log](../astra/live-successor-v2-no-grant-11056.log)。三开关显式开启，红`d153e3`蓝`d00263`。约546s到开战约11056tick手动停，无自然终局：红4蓝5、红67.25/168蓝93.50/168、红62发12中蓝126发18中；FIRE188/TEAM_SHOT139/DAMAGE56/DEATH5。
+
+- `OPEN_RELOAD_REQUEST=30, GRANT=0`：蓝RIFLEMAN `NO_COVERAGE cover=UNAVAILABLE safe=true`9次、蓝MG `UNSAFE_ROUTE cover=UNAVAILABLE safe=false`21次。`OPEN_RELOAD_RETURN_*=0`及`OPEN_RELOAD_RETURN_SUCCESSOR=0`；新直射支撑逻辑尚未在真实GRANT/到期路径执行，因此只证明构建与测试通过，不能称为真机续行成功。
+- `TEAM_COMMAND_GAP=977`：红有弹330/空匣106/UNFIT1；蓝有弹325/空匣215。`TEAM_RECOVERY_SCAN=1`红`ENDPOINT_FILTERED`。
+- P3 `OFFER_REJECTED=8`全`FIRING_POINT|NOT_SINGLE_STEP`；无OFFER_ACCEPTED/TEAM_EXPOSURE射击，真实出弹仍0。P4 `PROXIMITY_SCAN`存在但CQB_*全0，真实CQB正向仍0。
+- 仍需真实健康窗口：核对`OPEN_RELOAD_RETURN_SUCCESSOR PLAN_EXPIRED → WAIT_NEW_COVER → RESUME_NEW_COVER`、同计划独立`TEAM_SHOT`的shooter/shotTick/support=DIRECT_FIRE或SUPPRESSIVE_FIRE、等待期间无移动、恢复后位置缩短与预算不重置，以及最终IN_RANGE/ARRIVED后正常planner真实复出FIRE/TEAM_SHOT/DAMAGE。关闭开关和非arena对照仍待实机/回归确认。目标active、任务板in_progress。
