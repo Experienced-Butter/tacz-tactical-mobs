@@ -29,4 +29,13 @@
 2. 对`early_exposure`记录进入PEEK_OUT时的实际脚位、中心偏差、`protectedAt`检查结果以及一步目标，判断是合法安全中止还是几何判定与实际步进不一致；不得简单允许暴露中开火。
 3. 若证明`covered`在已满足真实回执/姿态的同一准备阶段因非安全原因抖动，可评估与现有`SHOT_TTL`同口径的有界迟滞，但必须要求真实在射枪、真实近期实弹回执、有限tick、保底人仍可战，且侧探不得在保底断档期间开火。
 
-本轮只新增诊断记录，没有修改源码、测试或放宽任何战斗安全门；P0目标仍未完成。
+本轮没有放宽任何战斗安全门；P0目标仍未完成。
+
+## 已落盘诊断实现与验证
+
+主代理按上述第1、2项补了只读诊断，不改`covered`、`floorReady`、`SHOT_TTL`或`expose`判定：
+
+- `TeamPhaseDirector.floorAudit`在`floor_lost`分支记录`TEAM_EXPOSURE_FLOOR`，逐名正式active shooter输出`UNLOADED/GUN_UNAVAILABLE`或复合原因（`UNFIT/NOT_STILL/RELOCATING/JITTER/EMPTY/WEAPON_CHANGED/NEEDS_WARNING/LOW_AMMO/NO_AREA/NO_DIRECT/NOT_RAISED/NOT_SETTLED/NOT_READY/NO_RECEIPT/RECEIPT_AGE`），并带`minimumFire`所需数量。
+- `TeamExposureDirector.expose`在`early_exposure`分支记录`TEAM_EXPOSURE_EARLY`：计划、sector、phase、实际position/block、hide、exit、exitCenter、grantedAge、windowSide、shots。只在追踪启用时计算。
+
+强制执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`：exit 0，99套件609项，0失败/错误/跳过；JAR691598字节，SHA-256 `16A7FF452B30765D848E0AEA962D8C451217D3563E77AD4C31B2D3D3EF163EA1`。随后真实专服约200.7秒到开战后4017 tick人工停止并归档 [live-p0t-exposure-diag-4017.log](astra/live-p0t-exposure-diag-4017.log)：红7蓝6、红148/168蓝135.75/168、红62发4中、蓝104发3中、FIRE166、DAMAGE14、无自然结算。此局`TEAM_EXPOSURE_OFFER_ACCEPTED=0`，因此新`TEAM_EXPOSURE_FLOOR`与`TEAM_EXPOSURE_EARLY`均为0，只证明代码可运行且该局未见接受侧探，未取得新诊断实际样本。下一轮待现有Astra复盘。
