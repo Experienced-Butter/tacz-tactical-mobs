@@ -315,41 +315,58 @@ final class FireControl {
 
     static Outcome fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                         TacticAdvisor.Advice advice, OrderType order, boolean walking, int maximum) {
+        return fire(level, e, m, p, now, advice, order, walking, maximum, null);
+    }
+
+    static Outcome firePersonal(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                PersonalThreat.Sight sight) {
+        if (sight == null || sight.tick() != now || !e.phase.mayDefend(e, m, p, now)) return Outcome.WAIT;
+        return fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD,
+                false, Integer.MAX_VALUE, sight);
+    }
+
+    private static Outcome fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                TacticAdvisor.Advice advice, OrderType order, boolean walking, int maximum,
+                                PersonalThreat.Sight personal) {
+        Vec3 sight = personal == null ? m.sight : personal.point();
+        long sightAt = personal == null ? m.sightAt : personal.tick();
+        long aimSince = personal == null ? m.aimSince : m.defence.aimSince;
         boolean peek = maximum != Integer.MAX_VALUE;
         if (peek && (walking || !e.cover.knows(e.target, now))) return Outcome.WAIT;
-        if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || m.sight == null || e.target == null || e.waiting() || e.paused()
-                || m.aimSince < 0 || now < m.nextShot || now - m.sightAt > 10 || m.needsDraw) return Outcome.WAIT;
-        int aimTicks = Math.clamp(now - m.aimSince, 0, 600);
-        boolean suppress = !e.phase.aimed(m.id) && suppressing(e, m, order);
+        if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || sight == null || e.target == null || e.waiting() || e.paused()
+                || aimSince < 0 || now < m.nextShot || now - sightAt > 10 || m.needsDraw) return Outcome.WAIT;
+        int aimTicks = Math.clamp(now - aimSince, 0, 600);
+        boolean suppress = personal == null && !e.phase.aimed(m.id) && suppressing(e, m, order);
         if (aimTicks < delay(e, m, advice, suppress)) return Outcome.WAIT;
         m.nextShot = now + 2;
         if (!service(level, e, m, p, now, false)) return Outcome.END;
         // A swap or attachment change may have increased the delay since the last sample.
         int delay = delay(e, m, advice, suppress);
         if (aimTicks < delay) return Outcome.WAIT;
-        if (m.readyAim != m.aimSince) {
-            m.readyAim = m.aimSince;
+        if (m.readyAim != aimSince) {
+            m.readyAim = aimSince;
             TacticalTrace.log(level, e, m, "AIM_READY", "order", order, "aimTicks", aimTicks, "delay", delay,
-                    "targetDist", p.position().distanceTo(m.sight));
+                    "targetDist", p.position().distanceTo(sight), "personal", personal != null);
         }
-        LivingEntity target = CombatTarget.resolve(level, e);
+        LivingEntity target = personal == null ? CombatTarget.resolve(level, e) : personal.target();
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
-        if (bodyPoint(e, m)) {
-            if (m.sightAt != now || !target.getBoundingBox().contains(m.sight)
-                    || p.getEyePosition().distanceTo(m.sight) > range(m.role, e.environment)
-                    || !lane(level, e, p, m.sight)) return Outcome.WAIT;
-            point = m.sight;
+        if (personal != null || bodyPoint(e, m)) {
+            if (sightAt != now || !target.getBoundingBox().contains(sight)
+                    || p.getEyePosition().distanceTo(sight) > range(m.role, e.environment)
+                    || !lane(level, e, p, sight)) return Outcome.WAIT;
+            point = sight;
         }
-        if (m.role == Role.MACHINE_GUNNER && !e.phase.aimed(m.id)) {
+        if (personal == null && m.role == Role.MACHINE_GUNNER && !e.phase.aimed(m.id)) {
             // Sweep the latest observed lane instead of following the victim's head every round.
             Vec3 axis = SquadTactics.away(p.position(), m.sight);
             double sweep = Math.sin(m.shots * 0.6) * 1.4;
             point = m.sight.add(axis.z * sweep, 0, -axis.x * sweep);
         }
         Vec3 delta = point.subtract(p.getEyePosition());
-        var input = new AccuracyModel.Input(m.role, m.role.defaultWeapon(), delta.length(), m.targetSpeed,
-                aimTicks, m.visibility, now < m.hurtUntil ? 1 : 0, 1 - SquadTactics.health(p), walking, m.burst, !m.warned);
+        var input = new AccuracyModel.Input(m.role, m.role.defaultWeapon(), delta.length(),
+                personal == null ? m.targetSpeed : personal.speed(), aimTicks, personal == null ? m.visibility : personal.visibility(),
+                now < m.hurtUntil ? 1 : 0, 1 - SquadTactics.health(p), walking, m.burst, !m.warned);
         var aim = AccuracyModel.sample(input, ThreadLocalRandom.current());
         if (!aim.allowLiveRound()) {
             warn(level, p, point, Math.signum(aim.yawDegrees()));
@@ -363,7 +380,7 @@ final class FireControl {
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
         // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
-        if ((peek || e.phase.aimed(m.id) || ShortRangePolicy.shortGun(m.role) || e.environment.kind() != EnvironmentKind.OPEN)
+        if ((personal != null || peek || e.phase.aimed(m.id) || ShortRangePolicy.shortGun(m.role) || e.environment.kind() != EnvironmentKind.OPEN)
                 && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
             return Outcome.WAIT;
         }
@@ -383,7 +400,8 @@ final class FireControl {
                         && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                         "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
-                        "intent", suppress ? "SUPPRESSIVE" : "AIMED_FIRE",
+                        "intent", suppress ? "SUPPRESSIVE" : "AIMED_FIRE", "personal", personal != null,
+                        "victimAim", TacticalTrace.code(target.getUUID()),
                         "aimPoint", point, "upper", e.phase.aimed(m.id) && point.y > target.getBoundingBox().getCenter().y,
                         "walking", walking, "commandLinked", commandLinked, "commandDistance", commandDistance, "pos", p.position());
                 if (outcome == Outcome.LAST_SHOT) {

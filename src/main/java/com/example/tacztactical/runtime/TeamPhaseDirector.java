@@ -2756,6 +2756,43 @@ final class TeamPhaseDirector {
         else if (m.aimSince < 0) m.aimSince = now;
     }
 
+    /** Only the idle, stationary self-defence owner. A private shot never fulfils a plan's floor. */
+    boolean mayDefend(Encounter e, Encounter.Member m, Pillager p, long now) {
+        return managed && localRecovery() && plan == null && order(m.id) == null && understudy.order() == null
+                && !openReloading(m.id) && !rejoining(m.id) && !exposing(m.id) && !m.id.equals(extra)
+                && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id) && !longGuns.active(m.id)
+                && e.arena && !e.playerMode() && e.rival != null && e.target != null
+                && !e.withdrawing() && !e.waiting() && !e.paused() && !e.reactingToFirstContact(now) && now >= e.threatUntil
+                && !evading.contains(m.id) && !pinned(m, now) && m.peek == null
+                && p.isAlive() && !p.isNoAi() && fit(p) && m.reloadStarted < 0 && now >= m.relocateUntil
+                && !m.needsDraw && m.movement.canShoot() && !p.isSprinting() && p.getNavigation().isDone()
+                && (!m.role.needsWarningShot() || m.warned);
+    }
+
+    private boolean defend(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (!mayDefend(e, m, p, now)) return false;
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
+        if (!operable(m, g) || g.loadedRounds() <= 0) return false;
+        var sight = m.defence.select(level, e, m, p, now);
+        if (sight == null) return false;
+        m.aimSince = -1;
+        GunnerBrain.stop(m, p);
+        GunnerBrain.stance(m, p, true, m.prone);
+        var point = sight.point();
+        p.getLookControl().setLookAt(point.x, point.y, point.z, 30, 25);
+        g = TaczGunAdapter.snapshot(p).orElse(null);
+        if (!raised(m, g) || !still(m, p)) {
+            m.defence.aimSince = -1;
+            return true;
+        }
+        if (m.defence.aimSince < 0) m.defence.aimSince = now;
+        if (g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot) {
+            var result = FireControl.firePersonal(level, e, m, p, now, sight);
+            if (result == FireControl.Outcome.LAST_SHOT || result == FireControl.Outcome.END) m.defence.aimSince = -1;
+        }
+        return true;
+    }
+
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (e.arena && e.captain == null && LeaderlessAdvance.longGun(m.role) && m.reloadStarted >= 0 && p.isAlive()) {
             GunnerBrain.stop(m, p);
@@ -2837,6 +2874,7 @@ final class TeamPhaseDirector {
             return true;
         }
         var a = order(m.id);
+        if (a == null && defend(level, e, m, p, now)) return true;
         // Idle/recovery short guns may act before the unconditional stationary fallback. No support receipt.
         if (!emergency && !evading.contains(m.id) && (a == null || a.duty() == OVERWATCH)
                 && e.shortRange.tick(level, e, m, p, now, true)) return true;

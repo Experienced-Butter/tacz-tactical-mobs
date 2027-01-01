@@ -223,7 +223,7 @@ final class Perception {
         return WeaponCategory.valueOf(GunCatalog.classify(gunId).name());
     }
 
-    private static double visibility(ServerLevel level, LivingEntity enemy) {
+    static double visibility(ServerLevel level, LivingEntity enemy) {
         double visibility = enemy.isCrouching() ? 0.85 : 1;
         for (int dy = 0; dy <= 1; dy++) {
             var state = level.getBlockState(enemy.blockPosition().above(dy));
