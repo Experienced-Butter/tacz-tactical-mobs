@@ -6,6 +6,7 @@
 |---|---|---|---|---|---|---|
 | r73 `8898fb`/`8aa479` | BLUE_WIN | 3520 | 0/2 | 137/24，108/27 | 2/1 | 自然结束，无停火 |
 | r74 `6a9b43`/`fb74d7` | BLUE_WIN | 1793 | 0/5 | 70/11，102/27 | 0/0 | 自然结束，无停火 |
+| r75 `edb76a`/`728952` | BLUE_WIN | 1896 | 0/5 | 81/13，105/29 | 0/0 | 自然结束，无停火 |
 
 ## r73（`docs/astra/visible-r73-late-cover-cqb-8898fb.log`）
 
@@ -22,3 +23,12 @@
 ## 结论与边界
 
 连续两局均无满血站桩、无 tick~2200 后的全员停火；开局 scout、转移期对手压制（COUNTER_TRANSFER成为主要内容）、静止队友 COVERING_FIRE、CQB/受控sortie均真实出现并与成功弹量/名额对应；伤员区域压制不再成为火力大头（两局均0）。仍需更多不同出生/地形/编成局检验稳定性；`WALKING_FIRE`仍很少，后续可专门评估行走交替掩护的窗口；玩家入队继续搁置。
+
+## r75 追加（`docs/astra/visible-r75-regression-edb76a.log`）
+
+- 自然 **BLUE_WIN 1896，红0/蓝5，红81发/蓝105发、红13中/蓝29中**；`FIRE=186`：COUNTER_TRANSFER 59、COVERING_FIRE 59、AIMED 47、AREA_POINT 8、WALKING_FIRE 4、DIRECTIONAL 7、`wounded=true` 仅2；`WOUNDED_RETREAT=7`。
+- `CQB_PLAN=1/CQB_CONTACT=1/CQB_END=1/CQB_REJECT=2/CQB_SORTIE=1/END=1`、`TEAM_PHASE=17`、`TEAM_RECOVERY=314`、`FORWARD_HOLD=15/FORWARD_APPROACH=25/STRONGPOINT_WAIT=191`、`SUPPORT_STATION_RUN=13`。三局连续自然结束，无停火/满血站桩；COUNTER_TRANSFER与COVERING均成为主要火力来源。
+
+## 12人 Phase1 验证
+
+主线独立执行 `gradlew.bat test --offline --console=plain --rerun-tasks --tests com.example.tacztactical.core.SquadCapacityPhase1Test --tests com.example.tacztactical.core.strategy.LargeBattleRosterTest`：exit 0，BUILD SUCCESSFUL 29s；`SquadCapacityPhase1Test` 4项、`LargeBattleRosterTest` 12项，失败/错误/跳过均0。验证显式 `SquadCapacity.LARGE_BATTLE(12)` 纯策略容量、精确1–12编成、唯一队长、重复专家、multiset/seed与TacticalRoster大模板保留；如 `SQUAD12_PHASE1.md` 所述，命令/竞技场/部署/存档接线仍属后续阶段。
