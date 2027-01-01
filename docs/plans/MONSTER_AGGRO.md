@@ -26,3 +26,9 @@
 - 自卫入口在扫描前让位于受击恢复和后撤，忽略跨世界或已移除的射手；同一射手同 tick 重入瞄准时不重新选敌或重置计时。6 格外拒绝非有限接近速度。未更改正式计划、射击回执、伤害和生成逻辑；增援仍按生成点到同世界已加载成员的三维距离过滤，与自然生成概率无关。
 - 新增 MonsterRetaliationAuditTest：基线上 5 项中 3 项失败（行走记忆、受击/后撤门禁、无穷速度）；另两项检查未注册槽位的调用保护和非增援类型不查询成员。修复后 `gradlew.bat test build --offline --console=plain --rerun-tasks` 返回 0，7 个任务执行，JUnit XML 共 152 套件、929 项，失败/错误/跳过均 0。该次 JAR 920622 字节，SHA-256 `9ADB41D4BF27755667CC765FFA68ED0301BC4860A1AD99071F7E590C30EF3DD3`。
 - 上述为策略测试、字节码检查及静态审查，未启动游戏。仍需实机核查同 tick 内绕过目标事件的直接记忆写入、困难难度增援与 TaCZ 子弹散布/穿透及真实伤害；射线放行并非命中或绝不误伤的保证。
+
+## 二次复核（基线 `cd0f074`）
+
+- 实际依赖的 FinalizeSpawnEvent.setSpawnCancelled 委托 Mob.setSpawnCancelled；后者若 isAddedToLevel 为真则抛 UnsupportedOperationException。增援两入口共用的判断现在先跳过迟到、异世界、已移除或坐标非有限的回调，正常待生成实体仍按原规则处理，不追溯删除入世实体。清理仇恨也跳过已移除怪物。
+- 新增 MonsterCallbackPolicyTest，直接验证停止追击的必要条件、合法目标与其他走路任务保留、重复回调、生成生命周期、空目标和玩家/动物/战术与非战术 Pillager 的方向边界。它测试生产策略，不模拟完整事件总线。复核未发现需要改动正式交火、TaCZ 击发或伤害规则的证据。
+- 在隔离工作树再次执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`，退出码 0，7 个任务执行，153 套件、932 项，失败/错误/跳过均 0。JAR 920940 字节，SHA-256 `5FF896C54AD7B0B642F39102F5A77A5AA01C0FFF02CEDFC2D408382611BCEE39`。仍未启动游戏。

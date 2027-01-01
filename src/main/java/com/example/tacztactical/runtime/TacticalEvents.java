@@ -88,7 +88,7 @@ public final class TacticalEvents {
     /** Repair only this entity's own references before its goals run. Never resolve an attacker by UUID. */
     @SubscribeEvent public static void clearRetaliation(EntityTickEvent.Pre event) {
         if (!(event.getEntity() instanceof Mob mob) || !(mob instanceof Enemy) || !(mob.level() instanceof ServerLevel)
-                || tactical(mob)) return;
+                || mob.isRemoved() || tactical(mob)) return;
         boolean staleAttacker = tactical(mob.getLastHurtByMob());
         if (staleAttacker) mob.setLastHurtByMob(null);
         // Some mobs expose the brain's ATTACK_TARGET via getTarget(), not the vanilla Mob field.
@@ -109,13 +109,15 @@ public final class TacticalEvents {
                 ? brain.getMemory(MemoryModuleType.WALK_TARGET).orElse(null) : null;
         boolean staleWalk = walk != null && walk.getTarget() instanceof EntityTracker tracker && tactical(tracker.getEntity());
         if (staleWalk) brain.eraseMemory(MemoryModuleType.WALK_TARGET);
-        if ((staleGoal || staleMemory || staleWalk) && mob.getTarget() == null
-                && !brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET) && !brain.hasMemoryValue(MemoryModuleType.WALK_TARGET))
+        if (MonsterDefensePolicy.stopPursuit(staleGoal || staleMemory || staleWalk, mob.getTarget() != null,
+                brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET), brain.hasMemoryValue(MemoryModuleType.WALK_TARGET)))
             mob.getNavigation().stop();
     }
 
     private static boolean blockReinforcement(ServerLevel level, Mob mob, MobSpawnType type, double x, double y, double z) {
-        if (type != MobSpawnType.REINFORCEMENT || !TacticalConfig.SPEC.isLoaded()) return false;
+        if (type != MobSpawnType.REINFORCEMENT || mob == null || !TacticalConfig.SPEC.isLoaded()) return false;
+        // NeoForge throws for late setSpawnCancelled calls on a mob already added to the level.
+        if (!MonsterDefensePolicy.pendingSpawn(mob.level() == level, mob.isAddedToLevel(), mob.isRemoved(), x, y, z)) return false;
         int radius = TacticalConfig.MONSTER_SPAWN_SUPPRESSION_RADIUS.get();
         return MonsterDefensePolicy.blockSpawn(type, TacticalConfig.BLOCK_MONSTER_REINFORCEMENTS.get(),
                 mob.getClass(), tactical(mob), radius, () -> level.getEntitiesOfClass(Pillager.class,

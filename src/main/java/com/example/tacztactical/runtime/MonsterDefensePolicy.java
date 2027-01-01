@@ -39,6 +39,14 @@ final class MonsterDefensePolicy {
         return targetTactical && ordinary(source, tactical);
     }
 
+    static boolean stopPursuit(boolean clearedPursuit, boolean goal, boolean attack, boolean walk) {
+        return clearedPursuit && !goal && !attack && !walk;
+    }
+
+    static boolean pendingSpawn(boolean sameLevel, boolean added, boolean removed, double x, double y, double z) {
+        return sameLevel && !added && !removed && Double.isFinite(x) && Double.isFinite(y) && Double.isFinite(z);
+    }
+
     static boolean blockSpawn(MobSpawnType type, boolean enabled, Class<?> entity, boolean tactical, int radius,
                               Supplier<DoubleStream> memberDistancesSquared) {
         return enabled && type == MobSpawnType.REINFORCEMENT && ordinary(entity, tactical)
