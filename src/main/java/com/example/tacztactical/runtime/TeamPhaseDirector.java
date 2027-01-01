@@ -1363,8 +1363,12 @@ final class TeamPhaseDirector {
         return found;
     }
 
+    // Set only by this tick's NO_COMMANDER/NO_TEAM exit, never by a normal rejected fire plan.
+    private boolean commandGap;
+
     /** Return true only when the old allocator may offer a peek from the current station. */
     boolean update(ServerLevel level, Encounter e, TerrainMap map, long now, boolean cqb) {
+        commandGap = false;
         boolean offerPeek = updatePlan(level, e, map, now, cqb);
         var directive = e.directiveFor(now, e.captain != null);
         boolean free = offerPeek && e.arena && localRecovery() && e.target != null && e.target.equals(noFireFocus)
@@ -1393,7 +1397,9 @@ final class TeamPhaseDirector {
                 regroup && idle && refusedAt >= 0 && now - refusedAt <= 80,
                 refusedAt >= 0 && now - refusedAt < NoPlanWindow.RETRY,
                 now < e.threatUntil || e.members.values().stream().anyMatch(m -> pinned(m, now) || now < m.hurtUntil),
-                plan == null ? -1 : plan.issuedAt(), uncontested && now >= e.holdUntil && now >= e.threatUntil);
+                plan == null ? -1 : plan.issuedAt(), uncontested && now >= e.holdUntil && now >= e.threatUntil,
+                commandGap && regroup && idle && e.members.size() <= 3
+                        && e.members.values().stream().noneMatch(m -> longGuns.active(m.id)));
         // CQB can consume the member tick before execute(). Revoke our route before that handoff.
         if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
             for (var m : e.members.values()) if (longGuns.active(m.id)) {
@@ -1463,6 +1469,7 @@ final class TeamPhaseDirector {
             end(level, e, withdrawal ? "withdraw_order" : "no_command_or_observation");
             recovering = prepareAborted != now && !withdrawal && map != null && e.cover.knows(e.target, now);
             recoveryReload = recovering && (!team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM);
+            commandGap = recoveryReload;
             noFireFocus = null;
             return recovering;
         }
