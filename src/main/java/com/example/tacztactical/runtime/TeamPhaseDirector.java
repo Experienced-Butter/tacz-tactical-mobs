@@ -1542,7 +1542,11 @@ final class TeamPhaseDirector {
                     || !current(plan, now, issuer, e.captain, focus, e.target, team.keySet())
                     || invalid(level, e, team, now) != null)
                 endRejoin(level, e, rejoin, "successor_ineligible", now);
-            else updateRejoin(level, e, team, map, now);
+            else {
+                rejoin.successor = rejoin.successor.bind(plan, now, e.captain, team.keySet(),
+                        rejoin.member, rejoin.focus, pinned);
+                updateRejoin(level, e, team, map, now);
+            }
         }
         TacticalTrace.log(level, e, e.members.get(issuer), "TEAM_PHASE", "plan", now, "phase", plan.phase(),
                 "until", now + plan.leaseTicks(), "minimumFire", plan.minimumFire(), "members", team.size(), "movers", reserved.size(),
@@ -2054,12 +2058,14 @@ final class TeamPhaseDirector {
                         && now >= m.hurtUntil && m.reloadStarted < 0 && m.peek == null,
                 p.onGround() && Math.abs(p.getY() - p.getBlockY()) <= .01,
                 same, same, pinned(m, now), safe, armed);
-        var decision = OpenReloadRejoinPolicy.evaluate(c.started, now, c.travelled, gate, route);
+        var decision = next == null ? OpenReloadRejoinPolicy.evaluate(c.started, now, c.travelled, gate, route)
+                : next.decision(c.started, now, c.travelled, gate, route);
         if (c.successor != null && now > c.successor.expired()
                 && c.successor.mayWait(c.resumed, c.started, now, c.travelled, gate, route)) {
             stopRejoin(level, e, c);
             if (plan == null) c.successor = c.successor.afterEmpty(now);
-            traceSuccessor(level, e, c, plan == null ? "WAIT_NEW_PLAN" : "WAIT_NEW_COVER", now);
+            if (plan == null || (now - plan.issuedAt()) % 8 == 0)
+                traceSuccessor(level, e, c, plan == null ? "WAIT_NEW_PLAN" : "WAIT_NEW_COVER", now);
             return;
         }
         if (decision != OpenReloadRejoinPolicy.Decision.MOVING) {

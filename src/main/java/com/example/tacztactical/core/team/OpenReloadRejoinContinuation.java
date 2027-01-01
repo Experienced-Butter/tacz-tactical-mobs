@@ -8,11 +8,11 @@ import static com.example.tacztactical.core.team.TeamPhasePlan.Duty.*;
 
 /** One first HOLD only. Each intervening tick must actually have been observed without a plan. */
 public record OpenReloadRejoinContinuation(long oldPlan, long expired, UUID captain, Set<UUID> roster,
-                                            long emptyThrough) {
+                                            long emptyThrough, TeamPhasePlan bound) {
     private static final int WAIT_TICKS = 8;
 
     public OpenReloadRejoinContinuation(long oldPlan, long expired, UUID captain, Set<UUID> roster) {
-        this(oldPlan, expired, captain, roster, expired);
+        this(oldPlan, expired, captain, roster, expired, null);
     }
 
     public OpenReloadRejoinContinuation {
@@ -37,25 +37,26 @@ public record OpenReloadRejoinContinuation(long oldPlan, long expired, UUID capt
     }
 
     public boolean canInspect(long now, UUID commander, Set<UUID> linked, boolean pinned) {
-        return firstPossible(now) && !pinned && captain != null && captain.equals(commander) && roster.equals(linked);
+        return bound == null && firstPossible(now) && !pinned && captain != null && captain.equals(commander)
+                && roster.equals(linked);
     }
 
     /** Only the stationary, validated no-plan branch advances this cursor. A HOLD freezes it forever. */
     public OpenReloadRejoinContinuation afterEmpty(long now) {
-        if (!firstPossible(now)) throw new IllegalArgumentException("Missing or late no-plan tick");
-        return new OpenReloadRejoinContinuation(oldPlan, expired, captain, roster, now);
+        if (bound != null || !firstPossible(now)) throw new IllegalArgumentException("Missing or late no-plan tick");
+        return new OpenReloadRejoinContinuation(oldPlan, expired, captain, roster, now, null);
     }
 
     public boolean accepts(long issued, UUID commander, Set<UUID> linked, TeamPhasePlan.Phase phase,
                            TeamPhasePlan.Duty duty, boolean pinned) {
-        return canInspect(issued, commander, linked, pinned)
+        return firstPossible(issued) && !pinned && captain != null && captain.equals(commander) && roster.equals(linked)
                 && phase == TeamPhasePlan.Phase.HOLD_FIRE && duty == TeamPhasePlan.Duty.OVERWATCH;
     }
 
     /** The new table can justify waiting, never movement. Count only other linked guns on our focus. */
     public boolean acceptsPlan(TeamPhasePlan plan, UUID commander, Set<UUID> linked, UUID mover,
                                UUID focus, boolean pinned) {
-        if (plan == null || mover == null || focus == null || !roster.contains(mover)
+        if (plan == null || bound != null && !bound.equals(plan) || mover == null || focus == null || !roster.contains(mover)
                 || plan.assignments().size() != roster.size()) return false;
         var own = plan.assignments().get(mover.toString());
         if (own == null || !accepts(plan.issuedAt(), commander, linked, plan.phase(), own.duty(), pinned))
@@ -70,15 +71,39 @@ public record OpenReloadRejoinContinuation(long oldPlan, long expired, UUID capt
         return support >= plan.minimumFire();
     }
 
-    /** A shot on the eighth stationary tick can be observed in the next update, never later. */
+    /** Freeze the first eligible publication. The caller also checks live guns, command and plan validity. */
+    public OpenReloadRejoinContinuation bind(TeamPhasePlan plan, long now, UUID commander, Set<UUID> linked,
+                                             UUID mover, UUID focus, boolean pinned) {
+        if (bound != null || plan == null || plan.issuedAt() != now
+                || !acceptsPlan(plan, commander, linked, mover, focus, pinned))
+            throw new IllegalArgumentException("Not a fresh first HOLD");
+        return new OpenReloadRejoinContinuation(oldPlan, expired, captain, roster, emptyThrough, plan);
+    }
+
+    private boolean liveHold(long now) {
+        return bound != null && now >= bound.issuedAt() && now - bound.issuedAt() < bound.leaseTicks();
+    }
+
+    /** Only a validated HOLD can extend the initial observation window; never extend a shot's age. */
     public boolean acceptsReceipt(boolean resumed, long issued, long shot, long now) {
-        return firstPossible(issued) && shot >= issued && shot <= now
-                && (resumed || shot - expired <= WAIT_TICKS && now - expired <= WAIT_TICKS + 1);
+        if (!firstPossible(issued) || shot < issued || shot > now || now - shot > 8) return false;
+        if (bound != null) return issued == bound.issuedAt() && liveHold(now);
+        return resumed || shot - expired <= WAIT_TICKS && now - expired <= WAIT_TICKS + 1;
+    }
+
+    /** Ordinary evaluate reports NO_COVER first. Do not let that mask the original return deadline. */
+    public Decision decision(long started, long now, double travelled, Gate gate, Route route) {
+        var result = evaluate(started, now, travelled, gate, route);
+        if (result == Decision.NO_COVER && started >= 0 && now >= started && now - started >= MAX_TICKS)
+            return Decision.TIMED_OUT;
+        if (result == Decision.MOVING && bound != null && !liveHold(now)) return Decision.NO_COVER;
+        return result;
     }
 
     /** NO_COVER precedes route/budget checks in evaluate(). Waiting is NOT a movement decision. */
     public boolean mayWait(boolean resumed, long started, long now, double travelled, Gate gate, Route route) {
-        return !resumed && now > expired && !waitExpired(now) && started >= 0 && started < expired
+        return !resumed && now > expired && (bound == null ? !waitExpired(now) : liveHold(now))
+                && started >= 0 && started < expired
                 && now - started < MAX_TICKS && Double.isFinite(travelled) && travelled >= 0 && travelled < MAX_TRAVEL
                 && evaluate(started, now, travelled, gate, route) == Decision.NO_COVER
                 && gate.safePath() && route != null && route.valid() && route.remaining() > ARRIVED
