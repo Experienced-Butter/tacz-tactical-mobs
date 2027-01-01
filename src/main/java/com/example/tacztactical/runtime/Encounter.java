@@ -53,6 +53,7 @@ final class Encounter {
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
     final transient CoverCoordinator cover = new CoverCoordinator();
+    final transient StalemateBreaker breaker = new StalemateBreaker();
     transient CoverConflictDirector conflict = new CoverConflictDirector();
     transient TeamPhaseDirector phase = new TeamPhaseDirector();
     transient boolean soloCaptain;

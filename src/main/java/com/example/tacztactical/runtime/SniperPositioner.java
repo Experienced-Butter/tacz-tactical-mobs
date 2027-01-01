@@ -132,14 +132,7 @@ final class SniperPositioner {
             nextSurvey = now;
         }
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
-        // A bolt-action gun cannot reach canFire() until serviced. Never wait for readiness first.
-        if (gun != null && gun.needsBolt() && !gun.bolting() && !gun.reloading() && !m.needsDraw) {
-            cancel(m, p);
-            GunnerBrain.stop(m, p);
-            TeamPhaseDirector.lower(m, p);
-            FireControl.service(level, e, m, p, now, false);
-            return;
-        }
+        // FieldReload.tick has already serviced any bolt request. Don't double-request it.
         boolean loaded = TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0;
         boolean ready = canAim(e, m, clear, loaded, now) && gun.shootCooldownMs() <= 0
                 && (gun.canFire() || p.isSprinting());

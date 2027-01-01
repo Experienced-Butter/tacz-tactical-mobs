@@ -118,6 +118,7 @@ final class SquadManager extends SavedData {
         if (level != null && e.members.containsKey(id)) e.phase.cancelOpen(level, e,
                 id.equals(e.captain) ? (died ? "captain_down" : "captain_missing") : "roster_changed");
         var member = e.members.remove(id);
+        if (member != null && died) e.breaker.casualty();
         if (member == null) return;
         var released = occupancy.remove(id);
         if (released != null && level != null) TacticalTrace.log(level, e, member, "COVER_RELEASE",
@@ -239,6 +240,7 @@ final class SquadManager extends SavedData {
             // A human survivor keeps the side in play but never runs an empty AI formation.
             if (e.arena && e.members.isEmpty()) continue;
             if (e.arena && !arena.fighting()) {
+                e.breaker.reset(level, e, now);
                 e.phase.cancelOpen(level, e, "arena_inactive");
                 for (var m : e.members.values()) {
                     Pillager p = loaded(level, e, m.id);
@@ -323,6 +325,7 @@ final class SquadManager extends SavedData {
                 }
             } else if (active && !e.soloCaptain) e.openLine.deploy(level, e, now);
             if (!e.soloCaptain) e.openLine.expire(level, e, now);
+            if (e.arena) e.breaker.update(level, e, now);
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
                 Pillager p = loaded(level, e, member.id);
@@ -358,6 +361,7 @@ final class SquadManager extends SavedData {
                     // Even a failed draw must not leave an old path running after command loss.
                     boolean casualty = WoundedCombat.critical(p);
                     if (!casualty && member.hazards.avoid(level, e, member, p, now)) {
+                        e.breaker.interrupt(level, e, member, p, now, "hazard");
                         OpenProne.release(p);
                         member.fieldReload.cancel(level, e, member, p, now);
                         if (e.arena && !e.soloCaptain) {

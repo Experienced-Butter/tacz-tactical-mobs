@@ -39,9 +39,16 @@ final class GunnerBrain {
         if (m.weapon == null) TaczGunAdapter.snapshot(p).filter(state -> state.gunId() != null)
                 .ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
         if (m.role == Role.SNIPER && (e.withdrawing() || WoundedCombat.critical(p))) m.sniper.cancel(m, p);
-        if (m.wounded.tick(level, e, m, p, now)) return;
+        if (m.wounded.tick(level, e, m, p, now)) {
+            e.breaker.interrupt(level, e, m, p, now, "wounded");
+            return;
+        }
         maintainRunGait(level, e, m, p, now);
-        if (e.arena && !e.soloCaptain && e.conflict.execute(level, e, m, p, now)) return;
+        if (e.arena && !e.soloCaptain && e.conflict.execute(level, e, m, p, now)) {
+            e.breaker.interrupt(level, e, m, p, now, "conflict");
+            return;
+        }
+        if (e.arena && e.breaker.execute(level, e, m, p, now)) return;
         if (m.fieldReload.tick(level, e, m, p, now)) {
             if (m.role == Role.SNIPER) m.sniper.cancel(m, p);
             return;

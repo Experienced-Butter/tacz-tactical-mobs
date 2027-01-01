@@ -1366,6 +1366,14 @@ final class TeamPhaseDirector {
         if (command != null && command.active()) e.disbandSquadCommand(level, now, reason);
     }
 
+    void yieldToAdvance(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (station.owns(m.id)) station.release(level, e, now, "forced_advance");
+        longGuns.release(m, p, false);
+        if (order(m.id) != null || preparation.order() != null || recoveryMove.active() != null
+                || rejoin != null && rejoin.successor != null) end(level, e, "forced_advance");
+        evading.add(m.id);
+    }
+
     void interrupt(ServerLevel level, Encounter e, Encounter.Member m) {
         if (m.role == Role.SNIPER) return;
         evading.add(m.id);
@@ -1476,6 +1484,10 @@ final class TeamPhaseDirector {
         boolean pinned = now < e.threatUntil;
         for (var m : e.members.values()) {
             if (m.role == Role.SNIPER) continue;
+            if (e.breaker.owns(m.id)) {
+                evading.add(m.id); // Ineligible for leases; still in the completeness roster.
+                continue;
+            }
             var p = SquadManager.loaded(level, e, m.id);
             // Invalidate the old membership before calculating the minimum fire floor or rotating.
             if (p == null || !fit(p)) continue;
