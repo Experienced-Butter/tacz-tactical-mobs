@@ -32,5 +32,7 @@ class CoverSideTest {
                 "staying at the exposed face is rejected while a real hide is available");
         assertTrue(CoverSide.station(WALL, FRONT, new Point(8.5, 56, 2.5), EYE),
                 "no cover at the goal or current exposed side means ordinary movement remains allowed");
+        assertTrue(CoverSide.station(WALL, REAR, new Point(8.5, 56, 2.5), EYE),
+                "leaving a rear wall to advance across open ground is not exposed-face camping");
     }
 }

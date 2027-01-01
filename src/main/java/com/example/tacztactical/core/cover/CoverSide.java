@@ -75,8 +75,10 @@ public final class CoverSide {
     }
 
     public static boolean station(Field field, Point from, Point goal, Point eye) {
-        return eye == null || protectedAt(field, goal, eye)
-                || !protectedAt(field, from, eye) && behind(field, goal, eye).isEmpty();
+        // Reject only stopping on the exposed face of local cover. An open-field goal is a
+        // legitimate advance/route endpoint; freezing every protected departure would turn
+        // the rear wall into a permanent cage even when the team must cross open ground.
+        return eye == null || protectedAt(field, goal, eye) || behind(field, goal, eye).isEmpty();
     }
 
     /** Prefer a usable firing shoulder or low-wall shot; if all lanes fail, take the nearest dry hide.
