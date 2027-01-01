@@ -421,23 +421,30 @@ final class GunnerBrain {
         if (m.reactionGoal == null) {
             Vec3 here = p.position();
             Vec3 away = SquadTactics.away(here, contact);
-            int side = (m.slot & 1) == 0 ? 1 : -1;
-            Vec3 flank = new Vec3(away.z * side, 0, -away.x * side);
-            double lane = (m.slot % 3 - 1) * 1.2;
-            Vec3 proposal = here.add(away.scale(ContactReactionPolicy.RETREAT_BLOCKS)).add(flank.scale(lane));
-            Vec3 covered = cover(level, p, proposal, contact, flank);
+            // The opening retreat is real navigation that precedes team plans. Give it the same
+            // full-width lateral slots as the line, otherwise it clusters everyone before any
+            // later formation window can execute.
+            Vec3 lateral = new Vec3(-away.z, 0, away.x);
+            double lane = retreatLane(m.slot, Math.max(1, e.members.size()));
+            Vec3 fallback = here.add(away.scale(ContactReactionPolicy.RETREAT_BLOCKS)).add(lateral.scale(lane));
+            Vec3 covered = cover(level, p, fallback, contact, lateral);
             Vec3 goal = SquadTactics.surface(level, covered);
             if (goal == null || Math.abs(goal.y - here.y) > 3 || !SquadTactics.reachable(level, p, goal)) {
-                goal = SquadTactics.surface(level, here.add(away.scale(3)).add(flank.scale(lane)));
+                goal = SquadTactics.surface(level, here.add(away.scale(3)).add(lateral.scale(lane)));
             }
             if (goal == null) goal = here;
             m.reactionGoal = goal;
             TacticalTrace.log(level, e, m, "CONTACT_RETREAT", "goal", goal, "contact", contact,
-                    "cover", !goal.equals(SquadTactics.surface(level, proposal)),
+                    "cover", !goal.equals(SquadTactics.surface(level, fallback)),
                     "until", ContactReactionPolicy.retreatUntil(now), "range", now < e.contactReactionUntil);
         }
         if (p.position().distanceToSqr(m.reactionGoal) > 2.25) move(level, e, m, p, m.reactionGoal, true);
         else stop(m, p);
+    }
+
+    /** Centred full-line spacing for the one opening retreat bound. */
+    static double retreatLane(int slot, int members) {
+        return (slot - (members - 1) * .5) * com.example.tacztactical.core.team.OpenLinePolicy.SPACING;
     }
 
     /** Even an assault team respects a positively identified close-range threat. */
