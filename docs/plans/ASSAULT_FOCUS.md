@@ -27,3 +27,10 @@
 ## 离线验证
 
 首次 `gradlew.bat test build --offline --console=plain --rerun-tasks`：exit 0，7/7 tasks executed，150 套件、917 测试、失败/错误/跳过均 0。`build/libs/tacztactical-0.1.0-alpha.1.jar` 908801 bytes，SHA-256 `7CF6BC345E702ECD47E65595114A7A2B5D89008497CCA21EE80A40700186146A`。新增 `AssaultFocusTest` 三项；未改旧断言。
+
+## 第二轮：对抗检查首版 52e8104
+
+- **复现并修复**：保持 20 格个人锁时，若 6 格首帧贴脸敌人与 8→7 格逼近敌人同时出现，新增打断使后者又拿到 −2 排序奖励，反而以 5 胜 6。新增测试 `confirmedRushCannotOutrankAnExistingPointBlankEmergencyInEitherRosterOrder` 首跑报错于第 65 行（5 测试、1 失败、exit 1）。保持期内仅对 6 格外的新打断去掉重复奖励，保留 6 格内原有排序、普通排序与 UUID 平局规则。两种名册顺序均回归通过。
+- 新增第二个边界测试：13 格获选后，下一 tick 仅有旧样本、射线不通、超过实际射程或目标消失时均释放；内外半径不是同一概念，持续可见且仍在武器射程内的既有目标沿用原退出滞后。没有新增跨成员锁；多个自由成员仍可能各自看见同一人，并非保证每人射不同目标。
+- 复查 `TeamPhaseDirector.defend` → `PersonalThreat.select` → `FireControl.firePersonal`：无正式计划的本地分支才传角色；未变更编制、扫描预算、团队火力回执、姿态/伤员/独存队长逻辑。个人瞄准不生成 FIRE 或 TEAM_SHOT；仍须通过当前视线、友军射线、目标归属、瞄准时间、枪况、弹药与冷却检查，由 TaCZ 实射判定。非真机测试不等于实测弹耗或新局节奏。
+- 修复后一次全量执行在 testClasses 后中断（exit −1，无测试结论）；检查进程后原命令完整重跑，**exit 0，44 秒，7/7 tasks executed；JUnit XML 150 套件、919 测试，失败/错误/跳过均 0**。包含 AssaultFocus 5 项及 RunTransfer、OpenReload、OpenProne、OverwatchOpportunity、LeaderlessAdvance、WoundedPolicy 回归。最终 JAR 908836 bytes，SHA-256 `8932D4D99B6E097851FC8D5B6C28C11D93C7F0E83383E93AB37722A2DA61E288`。

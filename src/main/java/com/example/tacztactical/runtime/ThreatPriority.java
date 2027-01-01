@@ -51,6 +51,7 @@ final class ThreatPriority {
                     && c.sight.distance < baseline + 3) current = c;
         }
         Contact best = current;
+        boolean holding = current != null && now - since < HOLD;
         double score = Double.POSITIVE_INFINITY;
         for (Contact c : contacts) {
             if (!c.eligible(now, range) || c == current) continue;
@@ -69,10 +70,12 @@ final class ThreatPriority {
                 // A single frame never breaks a live hold outside the existing point-blank rule.
                 boolean rush = assault && distance <= 12 && closing && c.earlier.distance <= range
                         && distance + FAR_MARGIN <= current.sight.distance;
-                if (distance + 4 > current.sight.distance || now - since < HOLD && !rush
+                if (distance + 4 > current.sight.distance || holding && !rush
                         && !(distance <= 6 && current.sight.distance >= 12)) continue;
             }
-            double rank = distance - (closing ? 2 : 0);
+            // Closing already admitted a rush during HOLD. Do not also let its bonus
+            // displace the original point-blank emergency at <= 6 blocks.
+            double rank = distance - (closing && (!holding || distance <= 6) ? 2 : 0);
             if (rank < score || rank == score && c.id.compareTo(best.id) < 0) {
                 best = c;
                 score = rank;
