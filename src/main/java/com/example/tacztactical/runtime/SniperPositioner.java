@@ -20,13 +20,15 @@ import java.util.UUID;
 /** Per marksman; never consumes a maneuver slot, support receipt or captain's station. */
 final class SniperPositioner {
     private CheckedWalk walk;
+    private long departed, nextCoordTrace;
+    final SniperCoordinator.Volley volley = new SniperCoordinator.Volley();
     private UUID focus;
     private Vec3 survey;
     private long nextSurvey, nextTrace;
     private boolean threatened;
     private static final int RADIUS = 7;
     private static final int MAX_PATH = 11;
-    private record Option(BlockPos at, double score, int lanes, boolean shield) {}
+    private record Option(BlockPos at, double score, int lanes, boolean shield, double sector) {}
 
     static double score(boolean shield, int lanes, double range, double preferred, double nearest,
                         double height, double lateral, double travel, boolean pressure) {
@@ -58,9 +60,11 @@ final class SniperPositioner {
     }
 
     private static Option evaluate(ServerLevel level, Encounter e, Pillager p, CoverField field, BlockPos b,
-                                   Vec3 report, List<Point> threats, long now, boolean pressure) {
+                                   Vec3 report, List<Point> threats, long now, boolean pressure, SniperCoordinator team) {
         if (!CheckedWalk.safe(level, e, p, field, b, now, 10)) return null;
         var feet = Vec3.atBottomCenterOf(b);
+        // Never erase an existing lane's score just because a teammate has come close.
+        if (!b.equals(p.blockPosition()) && team.conflicts(feet, report, p.getEyeHeight())) return null;
         var eye = feet.add(0, p.getEyeHeight(), 0);
         var delta = report.subtract(eye);
         int limit = FireControl.range(Role.SNIPER, e.environment);
@@ -75,7 +79,31 @@ final class SniperPositioner {
         var offset = feet.subtract(p.position());
         double value = score(shield, lanes, delta.length(), EnvironmentTactics.preferredRange(e.profile, Role.SNIPER, e.environment),
                 nearest, -delta.y, Math.abs(offset.dot(side)), offset.length(), pressure);
-        return Double.isFinite(value) ? new Option(b, value, lanes, shield) : null;
+        if (!Double.isFinite(value)) return null;
+        double sector = team.sector(eye, report, p.getEyeHeight());
+        return new Option(b, value + sector, lanes, shield, sector);
+    }
+
+    private static SniperCoordinator surveyTeam(ServerLevel level, Encounter e, Encounter.Member self, long now) {
+        var peers = new ArrayList<SniperCoordinator.Peer>();
+        for (var peer : e.members.values()) {
+            if (peer == self || peer.role != Role.SNIPER || peer.missingSince >= 0
+                    || !(level.getEntity(peer.id) instanceof Pillager ally) || !ally.isAlive()) continue;
+            var sniper = peer.sniper;
+            var route = sniper.walk;
+            boolean reloading = peer.reloadStarted >= 0 || peer.fieldReload.moving();
+            boolean active = route != null && now <= route.expires()
+                    && route.owns(ally) && !route.arrived(ally);
+            peers.add(SniperCoordinator.Peer.observed(ally.position(), active ? Vec3.atBottomCenterOf(route.goal()) : null,
+                    sniper.departed, reloading, peer.wounded.active()));
+        }
+        return new SniperCoordinator(peers);
+    }
+
+    private void traceTurn(ServerLevel level, Encounter e, Encounter.Member m, long now, String reason) {
+        if (now < nextCoordTrace) return;
+        nextCoordTrace = now + 8;
+        TacticalTrace.log(level, e, m, "SNIPER_TURN", "reason", reason, "target", e.target);
     }
 
     private void choose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, Vec3 target,
@@ -83,7 +111,13 @@ final class SniperPositioner {
         var field = new CoverField(level, e.arena ? SquadManager.get(level).arena.terrain() : null);
         var threats = new ArrayList<>(e.cover.threats);
         threats.add(CoverCoordinator.point(target));
-        var current = evaluate(level, e, p, field, p.blockPosition(), target, threats, now, pressure);
+        var team = surveyTeam(level, e, m, now);
+        var current = evaluate(level, e, p, field, p.blockPosition(), target, threats, now, pressure, team);
+        if (team.holdPosition(clear && current != null, pressure, now)) {
+            nextSurvey = now + 8;
+            traceTurn(level, e, m, now, clear && current != null ? "cover" : "space");
+            return;
+        }
         // Even with a remembered report, don't oscillate between equivalent firing squares.
         double floor = current == null ? Double.NEGATIVE_INFINITY : current.score + (clear ? 8 : 0);
         var options = new ArrayList<Option>();
@@ -92,7 +126,7 @@ final class SniperPositioner {
             int r = x*x + z*z;
             if (r == 0 || r > RADIUS*RADIUS || r > 9 && ((x + z + now / 25) & 1) != 0) continue;
             var b = CheckedWalk.ground(level, e, p.getBlockX() + x, p.getBlockZ() + z);
-            var option = evaluate(level, e, p, field, b, target, threats, now, pressure);
+            var option = evaluate(level, e, p, field, b, target, threats, now, pressure, team);
             if (option != null && option.score > floor && (!clear || option.shield)) options.add(option);
         }
         options.sort(Comparator.comparingDouble(Option::score).reversed());
@@ -100,8 +134,10 @@ final class SniperPositioner {
             var route = CheckedWalk.find(level, e, p, field, option.at, now, 8, MAX_PATH);
             if (route == null || !route.begin(m, p)) continue;
             walk = route;
+            departed = now;
             TacticalTrace.log(level, e, m, "SNIPER_REPOSITION", "from", route.start(), "goal", option.at,
-                    "score", option.score, "lanes", option.lanes, "shield", option.shield, "report", target);
+                    "score", option.score, "lanes", option.lanes, "shield", option.shield, "report", target,
+                    "peers", team.peers().size(), "sector", option.sector);
             return;
         }
     }
@@ -110,6 +146,7 @@ final class SniperPositioner {
         if (walk != null) walk.stop(m, p);
         walk = null;
         survey = null;
+        volley.resetWait();
     }
 
     static boolean canAim(Encounter e, Encounter.Member m, boolean clear, boolean loaded, long now) {
@@ -136,6 +173,7 @@ final class SniperPositioner {
         boolean loaded = TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0;
         boolean ready = canAim(e, m, clear, loaded, now) && gun.shootCooldownMs() <= 0
                 && (gun.canFire() || p.isSprinting());
+        if (!ready || changed) volley.resetWait();
         if (walk != null) {
             var field = new CoverField(level, e.arena ? SquadManager.get(level).arena.terrain() : null);
             boolean arrived = walk.arrived(p);
@@ -149,8 +187,18 @@ final class SniperPositioner {
         if (ready) {
             GunnerBrain.stance(m, p, true, false);
             if (m.aimSince < 0) m.aimSince = now;
-            if (p.getDeltaMovement().horizontalDistanceSqr() < .003 && now >= m.nextShot)
+            if (p.getDeltaMovement().horizontalDistanceSqr() < .003 && now >= m.nextShot) {
+                boolean last = gun.loadedRounds() == 1;
+                if (!pressure && volley.defer(e, m, now, last,
+                        id -> level.getEntity(id) instanceof Pillager ally && ally.isAlive())) {
+                    traceTurn(level, e, m, now, last ? "last_round" : "follow_up");
+                    return;
+                }
+                int before = m.shots;
+                UUID victim = e.target;
                 FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
+                volley.afterAttempt(victim, now, last, before, m.shots);
+            }
             return;
         }
         TeamPhaseDirector.lower(m, p);
