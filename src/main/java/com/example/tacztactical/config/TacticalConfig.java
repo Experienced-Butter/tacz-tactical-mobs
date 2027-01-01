@@ -49,8 +49,8 @@ public final class TacticalConfig {
                 .define("enableMonsterSpawnSuppression", true);
         MONSTER_SPAWN_SUPPRESSION_RADIUS = builder.comment("Three-dimensional suppression radius in blocks around each living squad member.")
                 .defineInRange("monsterSpawnSuppressionRadius", 48, 1, 128);
-        MONSTER_SPAWN_SUPPRESSION_CHANCE = builder.comment("Chance to reject a nearby natural monster spawn attempt, once regardless of overlapping squads. Zero disables suppression.")
-                .defineInRange("monsterSpawnSuppressionChance", 0.75, 0.0, 1.0);
+        MONSTER_SPAWN_SUPPRESSION_CHANCE = builder.comment("Chance to reject a nearby natural monster spawn attempt, once regardless of overlapping squads. Default 1.0 rejects every eligible nearby attempt; reduce for partial suppression, or set 0.0 to disable suppression.")
+                .defineInRange("monsterSpawnSuppressionChance", 1.0, 0.0, 1.0);
         DOCTRINE_LINE_INFANTRY_WEIGHT = builder.comment("Relative natural patrol weights. Zero disables that doctrine.")
                 .defineInRange("doctrineLineInfantryWeight", 4.0, 0.0, 100.0);
         DOCTRINE_ASSAULT_WEIGHT = builder.defineInRange("doctrineAssaultWeight", 2.0, 0.0, 100.0);
