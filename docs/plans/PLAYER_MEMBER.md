@@ -20,6 +20,9 @@
 - `ArenaPlayerMembershipTest` 11项：命令/过期ticket fail-closed、重复入队幂等/换队需先离队、仅对方玩家为对手且名单不等于视野、伤害不覆盖已有 lock、玩家加战力但不改AI角色/指挥槽、最后人类存活但不继承指挥/不阻止合法撤退、断线/死亡不能按UUID复活/stop清理两队、普通遭遇拒绝、stamped/direct射击一致友军保护、玩家身体挡射线、真实适配器接线与清理路径。
 - 主线强制离线 `test build --rerun-tasks`：exit 0，**174套件 / 1057项，0失败/错误/跳过**；JAR 1,031,062字节，SHA-256 `E7FA1C5720489C256AB991EACF818DECF6CB2086743122B372B8C43DAB9C455F`。
 - 实机尝试：对局开始后执行 `execute as Dev run tacztactical arena join red`，因 Dev 当时 `playerGameType=1`（创造）且位置 x≈-18 在竞技场地形图覆盖外，按设计返回“请以存活的生存或冒险玩家身份进入主世界竞技场范围”。尚未实机入队成功，需生存/冒险玩家进入覆盖范围后再验。
+- 实机验证（生存后）：
+  - 7v7 局 `redId=7914f9 / blueId=2aa3ac`：`execute as Dev run tacztactical arena join red` 成功，`redPlayers=1`，自然结算 **RED_WIN 758，红方8存活（7 AI+玩家）/蓝0，redPlayerKills=5、redPlayerDeaths=0**；日志归档 `docs/astra/visible-r67-player-red-7914f9.log`。
+  - 3v3 局 `redId=4d00a2 / blueId=fdea6d`：玩家入队后 `redAlive=4`，自然结算 **RED_WIN 569，红方3 AI存活/蓝0**；玩家局中死亡离队（`redPlayerDeaths=1`），之后以外部玩家身份继续用真实子弹击杀两名蓝方 AI（`DAMAGE/DEATH attacker=PLAYER`），但队伍击杀统计不再归属（`redPlayerKills=0`），且蓝方 AI 未将外部玩家作为队伍目标还击（详见 `docs/astra/visible-r69-3v3-player-4d00a2.log` 与玩家 AI 接敌专项）。
 
 ## 实机验收脚本
 
