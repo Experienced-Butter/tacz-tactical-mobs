@@ -84,6 +84,7 @@ final class OpenLineDirector {
         surveyAt = now + 8;
         var roster = new ArrayList<Soldier>();
         for (var m : e.members.values()) {
+            if (m.role == com.example.tacztactical.core.Role.SNIPER) continue;
             var p = SquadManager.loaded(level, e, m.id);
             if (p != null && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p)))
                 roster.add(new Soldier(m.id, m.slot, xz(p.position()), p.isAlive() && !p.isNoAi() && TeamPhaseDirector.fit(p)));

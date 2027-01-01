@@ -93,7 +93,8 @@ final class FieldReload {
             surveyedHand = p.getMainHandItem();
             e.shortRange.release(m, p);
             GunnerBrain.stop(m, p);
-            if (!assigned && e.phase.spareReloadStep(e, now) && begin(level, e, m, p, now)) return true;
+            if (!assigned && (m.role == com.example.tacztactical.core.Role.SNIPER || e.phase.spareReloadStep(e, now))
+                    && begin(level, e, m, p, now)) return true;
         }
         GunnerBrain.stop(m, p);
         if (now >= retryAt) {
@@ -114,7 +115,7 @@ final class FieldReload {
     }
 
     private static Foot foot(BlockPos b) { return new Foot(b.getX(), b.getY(), b.getZ()); }
-    private static boolean safe(ServerLevel world, Encounter e, Pillager p, CoverField field, BlockPos b, long now) {
+    static boolean safe(ServerLevel world, Encounter e, Pillager p, CoverField field, BlockPos b, long now) {
         Vec3 at = Vec3.atBottomCenterOf(b);
         var box = p.getBoundingBox().move(at.subtract(p.position()));
         return world.hasChunkAt(b) && field.walkable(foot(b)) && HazardSensor.cool(world, b)

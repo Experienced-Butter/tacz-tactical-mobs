@@ -44,6 +44,12 @@ final class Encounter {
     final Vec3 anchor;
     final int initialSize;
     final Map<UUID, Member> members = new LinkedHashMap<>();
+    // Not a readiness filter. Unloaded, isolated or wounded line troops still count for completeness.
+    Set<UUID> maneuverRoster() {
+        var ids = new LinkedHashSet<UUID>();
+        for (var m : members.values()) if (m.role != Role.SNIPER) ids.add(m.id);
+        return ids;
+    }
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
     final transient CoverCoordinator cover = new CoverCoordinator();
@@ -456,6 +462,7 @@ final class Encounter {
         // Diagnostics are transient and never participate in the combat protocol or SavedData.
         long readyAim = -1, reloadStarted = -1;
         final FieldReload fieldReload = new FieldReload();
+        final SniperPositioner sniper = new SniperPositioner();
         int beforeReload;
         String reloadWeapon, lastFailure;
 

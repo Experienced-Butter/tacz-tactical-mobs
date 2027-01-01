@@ -64,7 +64,7 @@ record CaptainScreen(Vec3 here, Vec3 axis, double front, double gap, List<Vec3> 
         if (TaczGunAdapter.snapshot(p).map(g -> g.reloading() || g.loadedRounds() == 0).orElse(true)) return null;
         var allies = new ArrayList<Ally>();
         for (var other : e.members.values()) {
-            if (other == m) continue;
+            if (other == m || other.role == Role.SNIPER) continue;
             var ally = SquadManager.loaded(level, e, other.id);
             if (ally == null || !ally.isAlive()) continue;
             boolean ready = SquadTactics.health(ally) > MovementThreatPolicy.LOW_HEALTH && !other.wounded.active()

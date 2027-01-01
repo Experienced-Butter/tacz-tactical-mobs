@@ -310,7 +310,7 @@ final class CoverCoordinator {
                 occupied.add(m.peek.assignment.cover().hide()); // The primary can rotate to a different face.
                 continue;
             }
-            if (now < m.coverAfter || now < m.relocateUntil || m.needsDraw) continue;
+            if (m.role == Role.SNIPER || now < m.coverAfter || now < m.relocateUntil || m.needsDraw) continue;
             Pillager p = SquadManager.loaded(level, e, m.id);
             if (p == null || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) continue;
             var feet = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());

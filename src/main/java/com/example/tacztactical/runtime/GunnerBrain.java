@@ -38,10 +38,19 @@ final class GunnerBrain {
         // Restored members have no transient loadout yet. Sample before their first movement or aim.
         if (m.weapon == null) TaczGunAdapter.snapshot(p).filter(state -> state.gunId() != null)
                 .ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
+        if (m.role == Role.SNIPER && (e.withdrawing() || WoundedCombat.critical(p))) m.sniper.cancel(m, p);
         if (m.wounded.tick(level, e, m, p, now)) return;
         maintainRunGait(level, e, m, p, now);
         if (e.arena && !e.soloCaptain && e.conflict.execute(level, e, m, p, now)) return;
-        if (m.fieldReload.tick(level, e, m, p, now)) return;
+        if (m.fieldReload.tick(level, e, m, p, now)) {
+            if (m.role == Role.SNIPER) m.sniper.cancel(m, p);
+            return;
+        }
+        if (m.role == Role.SNIPER && !e.withdrawing()) {
+            if (e.reactingToFirstContact(now)) reactToFirstContact(level, e, m, p, now);
+            else if (e.target != null || !e.monsters.tick(level, e, m, p, now)) m.sniper.tick(level, e, m, p, now);
+            return;
+        }
         if (e.arena && !e.soloCaptain && e.phase.execute(level, e, m, p, now)) return;
         if (!e.soloCaptain && e.shortRange.tick(level, e, m, p, now, false)) return;
         if ((!e.arena || e.target == null) && e.monsters.tick(level, e, m, p, now)) return;
@@ -534,7 +543,7 @@ final class GunnerBrain {
         else stop(m, p);
     }
 
-    private static void look(Pillager p, Vec3 point) {
+    static void look(Pillager p, Vec3 point) {
         p.getLookControl().setLookAt(point.x, point.y, point.z, 30F, 25F);
     }
 

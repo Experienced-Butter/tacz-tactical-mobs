@@ -194,7 +194,7 @@ final class TeamPhaseDirector {
                 && !e.withdrawing() && !e.reactingToFirstContact(now) && now >= e.threatUntil
                 && exposure == null && rejoin == null && understudy.order() == null && evading.isEmpty()
                 && (open == null || open.active() == null)
-                && e.members.values().stream().noneMatch(a -> a.peek != null || a.reloadStarted >= 0);
+                && e.members.values().stream().noneMatch(a -> a.role != Role.SNIPER && (a.peek != null || a.reloadStarted >= 0));
         if (!stalledFocus.probe(e.target, m.id, e.shots(), free, now) || busyRecovery(m, now)) return false;
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!ready(m, p, g, now) || g.loadedRounds() == 0 || m.role.needsWarningShot() && !m.warned) return false;
@@ -784,10 +784,10 @@ final class TeamPhaseDirector {
         // planner said NO_ACTIVE_FIRE while recovery said LANE_EXISTS and nobody could move.
         boolean lane = samples.stream().anyMatch(RecoveryManeuverPolicy::hasUsableLane);
         boolean busy = samples.stream().anyMatch(s -> s.gun().reloading() || s.gun().rounds() == 0 && s.hardCover())
-                || e.members.values().stream().anyMatch(m -> m.reloadStarted >= 0 || m.peek != null);
+                || e.members.values().stream().anyMatch(m -> m.role != Role.SNIPER && (m.reloadStarted >= 0 || m.peek != null));
         var gate = new RecoveryManeuverPolicy.Gate(result.status(), e.captain, e.target, team.keySet(), plan != null,
                 preparation.order() != null || understudy.order() != null, emergency, e.withdrawing(),
-                defensive || now < e.threatUntil || !evading.isEmpty() || !team.keySet().equals(e.members.keySet())
+                defensive || now < e.threatUntil || !evading.isEmpty() || !team.keySet().equals(e.maneuverRoster())
                         || exposure != null || busy || e.cover.threats.isEmpty(), lane);
         RecoveryRoute best = null;
         int protectedStarts = 0, exposedStarts = 0, unsafeStarts = 0, checks = 0, reachable = 0;
@@ -1140,7 +1140,7 @@ final class TeamPhaseDirector {
                                 Point seen, boolean defensive, long now) {
         var lease = recoveryMove.active();
         if (!lease.current(e.captain, e.target, team.keySet(), now) || now < e.threatUntil
-                || !evading.isEmpty() || !team.keySet().equals(e.members.keySet())) {
+                || !evading.isEmpty() || !team.keySet().equals(e.maneuverRoster())) {
             endRecovery(level, e, now, "deadline_command_or_danger"); return;
         }
         var m = e.members.get(lease.mover());
@@ -1214,7 +1214,7 @@ final class TeamPhaseDirector {
         var map = manager.arena.terrain();
         lower(m, p);
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
-        if (seen == null || map == null || !lease.current(e.captain, e.target, e.members.keySet(), now)
+        if (seen == null || map == null || !lease.current(e.captain, e.target, e.maneuverRoster(), now)
                 || SquadManager.loaded(level, e, lease.issuer()) == null || busyRecovery(m, now) || e.withdrawing()
                 || !operable(m, gun) || gun.loadedRounds() <= 0 || !gun.gunId().toString().equals(recoveryRoute.weapon())
                 || now < e.threatUntil || !ownsRecovery(manager.occupancy, e.id, m.id, c.hide(), now)) {
@@ -1367,6 +1367,7 @@ final class TeamPhaseDirector {
     }
 
     void interrupt(ServerLevel level, Encounter e, Encounter.Member m) {
+        if (m.role == Role.SNIPER) return;
         evading.add(m.id);
         if (exposing(m.id)) handOff(level, e, "hazard");
         if (order(m.id) != null || preparation.order() != null || recoveryMove.active() != null
@@ -1380,7 +1381,7 @@ final class TeamPhaseDirector {
         if (d == null || d.tempo() != Tempo.PRESSURE || !d.advance() || e.rival == null || e.playerMode()) return false;
         boolean found = false;
         for (var ally : e.members.values()) {
-            if (!d.maneuverRoles().contains(ally.role)) continue;
+            if (ally.role == Role.SNIPER || !d.maneuverRoles().contains(ally.role)) continue;
             if (ally.missingSince >= 0 || ally.role != Role.ASSAULTER && ally.role != Role.SHOTGUNNER) return false;
             var p = SquadManager.loaded(level, e, ally.id);
             if (p == null || !p.isAlive() || p.isNoAi() || !ally.wounded.active() && fit(p)) return false;
@@ -1422,9 +1423,9 @@ final class TeamPhaseDirector {
         station.update(level, e, now, (free || hold) && idle && !e.awaitingDirective(now, true),
                 regroup && idle && refusedAt >= 0 && now - refusedAt <= 80,
                 refusedAt >= 0 && now - refusedAt < NoPlanWindow.RETRY,
-                now < e.threatUntil || e.members.values().stream().anyMatch(m -> pinned(m, now) || now < m.hurtUntil),
+                now < e.threatUntil || e.members.values().stream().anyMatch(m -> m.role != Role.SNIPER && (pinned(m, now) || now < m.hurtUntil)),
                 plan == null ? -1 : plan.issuedAt(), uncontested && now >= e.holdUntil && now >= e.threatUntil,
-                commandGap && regroup && idle && e.members.size() <= 3
+                commandGap && regroup && idle && e.maneuverRoster().size() <= 3
                         && e.members.values().stream().noneMatch(m -> longGuns.active(m.id)));
         // CQB can consume the member tick before execute(). Revoke our route before that handoff.
         if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
@@ -1474,6 +1475,7 @@ final class TeamPhaseDirector {
         var team = new LinkedHashMap<UUID, Pillager>();
         boolean pinned = now < e.threatUntil;
         for (var m : e.members.values()) {
+            if (m.role == Role.SNIPER) continue;
             var p = SquadManager.loaded(level, e, m.id);
             // Invalidate the old membership before calculating the minimum fire floor or rotating.
             if (p == null || !fit(p)) continue;
@@ -1937,7 +1939,7 @@ final class TeamPhaseDirector {
 
     private TeamPhasePlan prepareSuppression(ServerLevel level, Encounter e, Map<UUID, Pillager> team,
                                              TerrainMap map, CoverField field, Point seen, long now) {
-        if (plan.phase() != HOLD_FIRE || team.size() != e.members.size() || now < e.threatUntil
+        if (plan.phase() != HOLD_FIRE || !team.keySet().equals(e.maneuverRoster()) || now < e.threatUntil
                 || plan.assignments().values().stream().anyMatch(a -> a.duty() == RELOAD || a.duty() == SUPPRESS)) return plan;
         var low = lowMember(e, team, now);
         if (low == null || !openRoute(level, e, team, map, field, team.get(low), seen, now).safe()) return plan;
@@ -1971,8 +1973,8 @@ final class TeamPhaseDirector {
         var support = new HashMap<UUID, OpenReloadPolicy.Support>();
         boolean free = !emergency && !e.withdrawing() && now >= e.threatUntil && extra == null && exposure == null
                 && recoveryMove.active() == null && preparation.order() == null && understudy.order() == null
-                && team.size() == e.members.size() && !e.paused() && !e.waiting() && prepareAborted != now;
-        boolean empty = team.size() == e.members.size() && ammo(g) && g.loadedRounds() == 0;
+                && team.keySet().equals(e.maneuverRoster()) && !e.paused() && !e.waiting() && prepareAborted != now;
+        boolean empty = team.keySet().equals(e.maneuverRoster()) && ammo(g) && g.loadedRounds() == 0;
         for (var entry : team.entrySet()) {
             var other = entry.getKey();
             if (id.equals(other)) continue;
@@ -2762,7 +2764,7 @@ final class TeamPhaseDirector {
         return !emergency && recoveryMove.active() == null && rejoin == null && exposure == null
                 && (open == null || open.active() == null) && !station.deploying(now)
                 && (plan == null || plan.assignments().values().stream().noneMatch(a -> a.duty() == MOVE))
-                && e.members.values().stream().noneMatch(m -> m.fieldReload.moving() || longGuns.active(m.id));
+                && e.members.values().stream().noneMatch(m -> m.role != Role.SNIPER && (m.fieldReload.moving() || longGuns.active(m.id)));
     }
 
     static void lower(Encounter.Member m, Pillager p) {
