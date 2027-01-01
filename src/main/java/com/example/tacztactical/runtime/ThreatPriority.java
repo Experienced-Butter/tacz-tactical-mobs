@@ -11,7 +11,9 @@ final class ThreatPriority {
 
     private ThreatPriority() {}
 
-    record Sample(double distance, long tick) {
+    record Sample(double distance, long tick, boolean peripheral) {
+        Sample(double distance, long tick) { this(distance, tick, false); }
+
         boolean fresh(long now) {
             return tick >= 0 && tick <= now && now - tick <= MEMORY && Double.isFinite(distance) && distance > 0;
         }

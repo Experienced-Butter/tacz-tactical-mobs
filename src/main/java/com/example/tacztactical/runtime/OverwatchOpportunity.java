@@ -5,11 +5,13 @@ import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.team.TeamPhasePlan;
 import java.util.List;
 import java.util.UUID;
+import net.minecraft.world.phys.Vec3;
 
 import static com.example.tacztactical.core.team.TeamPhasePlan.Duty.*;
 
 /** One private watch gun per hold deadline. Never grants an assignment or a support receipt. */
 final class OverwatchOpportunity {
+    private static final int PERIPHERAL_RANGE = 12;
     private long until = -1;
     private UUID owner;
     private int rounds;
@@ -68,11 +70,24 @@ final class OverwatchOpportunity {
         return capacity > 0 && loaded > 6 && 3L * (loaded - 1) >= capacity;
     }
 
+    /** Only after visible() succeeds. Extend the old cone to the sides, never behind the head.
+     * Check horizontal facing separately so looking up/down cannot expose the rear hemisphere. */
+    static boolean peripheral(long watch, Vec3 look, Vec3 delta, double distanceSquared) {
+        return watch >= 0 && distanceSquared > 0 && distanceSquared <= PERIPHERAL_RANGE * PERIPHERAL_RANGE
+                && look.horizontalDistanceSqr() > 1.e-6 && delta.horizontalDistanceSqr() > 1.e-6
+                && look.x * delta.x + look.z * delta.z >= 0 && look.dot(delta) >= 0;
+    }
+
+    private static boolean peripheralSample(ThreatPriority.Contact c) {
+        return c.sight().peripheral() || c.earlier() != null && c.earlier().peripheral();
+    }
+
     /** A distant fallback never inherits the exit radius of a previously admitted close threat. */
     static UUID close(long now, double range, ThreatPriority.Sample focus, UUID closeHeld, long since,
                       List<ThreatPriority.Contact> contacts) {
         if (focus == null || !focus.fresh(now)) return null;
         var verified = contacts.stream().filter(c -> c.eligible(now, range)
+                && (!peripheralSample(c) || focus.distance() > PERIPHERAL_RANGE && c.sight().distance() <= PERIPHERAL_RANGE)
                 && (c.id().equals(closeHeld) || c.confirmed(now) && c.earlier().distance() <= range)).toList();
         return ThreatPriority.choose(now, range, focus, closeHeld, since, verified);
     }
@@ -84,7 +99,7 @@ final class OverwatchOpportunity {
         double nearest = Double.POSITIVE_INFINITY;
         for (var c : contacts) {
             if (c.id() == null || !c.clear() || c.sight() == null || !c.sight().fresh(now)
-                    || c.sight().tick() != now || !(c.sight().distance() <= range)) continue;
+                    || c.sight().tick() != now || !(c.sight().distance() <= range) || peripheralSample(c)) continue;
             if (c.id().equals(held)) return held;
             if (!c.confirmed(now) || c.earlier().distance() > range) continue;
             double d = c.sight().distance();

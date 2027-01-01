@@ -11,7 +11,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Private visual samples. The only live entity reference is in the current call's Sight. */
 final class PersonalThreat {
-    record Sight(LivingEntity target, Vec3 point, long tick, double visibility, double speed) {}
+    record Sight(LivingEntity target, Vec3 point, long tick, double visibility, double speed, boolean peripheral) {}
     private final Map<UUID, ThreatPriority.Sample> history = new HashMap<>();
     private int cursor;
     private UUID held;
@@ -72,7 +72,7 @@ final class PersonalThreat {
         var roster = CombatTarget.candidates(level, e);
         var contacts = new ArrayList<ThreatPriority.Contact>();
         var samples = new ArrayList<Sight>();
-        int checked = 0, visible = 0, inView = 0, detectable = 0, confirmed = 0;
+        int checked = 0, visible = 0, inView = 0, peripheral = 0, detectable = 0, confirmed = 0;
         if (scan) history.values().removeIf(s -> !s.fresh(now));
         // Four rotating roster slots per scan, plus the existing aim every tick, even between scans.
         for (int i = 0; i < roster.size(); i++) {
@@ -82,21 +82,26 @@ final class PersonalThreat {
             checked++;
             if (!Perception.visible(level, e, p, enemy, fullRange ? range : Math.min(range, ThreatPriority.EXIT))) continue;
             visible++;
-            if (!Perception.inView(p.getViewVector(1F), enemy.getEyePosition().subtract(p.getEyePosition()))) continue;
-            inView++;
+            Vec3 look = p.getViewVector(1F);
+            Vec3 delta = enemy.getEyePosition().subtract(p.getEyePosition());
+            boolean side = !Perception.inView(look, delta);
+            if (side) {
+                if (!OverwatchOpportunity.peripheral(watch, look, delta, p.distanceToSqr(enemy))) continue;
+                peripheral++;
+            } else inView++;
             double visibility = Perception.visibility(level, enemy);
             if (!(p.distanceToSqr(enemy) <= envelope * envelope * visibility)) continue;
             detectable++;
             Vec3 point = FireControl.visiblePoint(level, e, p, enemy.getBoundingBox(), range, null);
             if (point == null) continue;
             double speed = id.equals(held) ? lastCenter.distanceTo(enemy.getBoundingBox().getCenter()) : 0;
-            var sample = new ThreatPriority.Sample(p.distanceTo(enemy), now);
+            var sample = new ThreatPriority.Sample(p.distanceTo(enemy), now, side);
             var earlier = history.get(id);
             if (scan) history.put(id, sample);
             var contact = new ThreatPriority.Contact(id, sample, earlier, true);
             contacts.add(contact);
             if (contact.confirmed(now)) confirmed++;
-            samples.add(new Sight(enemy, point, now, visibility, speed));
+            samples.add(new Sight(enemy, point, now, visibility, speed, side));
         }
         if (scan && !roster.isEmpty()) cursor = (cursor + 4) % roster.size();
         UUID next = null;
@@ -114,7 +119,7 @@ final class PersonalThreat {
                 nextScanTrace = now + 16;
                 TacticalTrace.log(level, e, m, "TEAM_WATCH_NO_PICK", "plan", watch, "fullRange", fullRange,
                         "range", range, "checked", checked, "visible", visible, "inView", inView,
-                        "detectable", detectable, "clear", contacts.size(), "confirmed", confirmed);
+                        "detectable", detectable, "clear", contacts.size(), "confirmed", confirmed, "peripheral", peripheral);
             }
             if (held != null) TacticalTrace.log(level, e, m, "PERSONAL_RELEASE", "previous", TacticalTrace.code(held));
             held = null;
@@ -126,7 +131,7 @@ final class PersonalThreat {
             if (!next.equals(held)) {
                 TacticalTrace.log(level, e, m, "PERSONAL_RETARGET", "previous", TacticalTrace.code(held == null ? e.target : held),
                         "next", TacticalTrace.code(next), "targetDist", p.distanceTo(sight.target), "range", range,
-                        "watchPlan", watch, "closeWatch", watch >= 0 && closeWatch);
+                        "watchPlan", watch, "closeWatch", watch >= 0 && closeWatch, "peripheral", sight.peripheral());
                 since = now;
                 aimSince = -1;
             }

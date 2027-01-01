@@ -2815,6 +2815,11 @@ final class TeamPhaseDirector {
         GunnerBrain.stance(m, p, true, m.prone);
         var point = sight.point();
         p.getLookControl().setLookAt(point.x, point.y, point.z, 30, 25);
+        // A side contact only requests a turn. Start the normal aim delay on a new in-cone sight.
+        if (sight.peripheral()) {
+            m.defence.aimSince = -1;
+            return true;
+        }
         g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!raised(m, g) || !still(m, p)) {
             m.defence.aimSince = -1;
