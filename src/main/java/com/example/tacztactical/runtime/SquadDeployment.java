@@ -1,6 +1,7 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCapacity;
 import com.example.tacztactical.core.SquadPlanner;
 import com.example.tacztactical.core.PlayerPace;
 import com.example.tacztactical.core.doctrine.DoctrinePlanner;
@@ -48,15 +49,29 @@ final class SquadDeployment {
         return List.copyOf(roles);
     }
 
+    static boolean fits(boolean arena, int members, int positions) {
+        SquadCapacity capacity = arena ? SquadCapacity.LARGE_BATTLE : SquadCapacity.LEGACY;
+        return members >= 1 && members <= capacity.maximum() && positions == members;
+    }
+
+    // Bind prepared entities in slot order before publishing the encounter to join callbacks.
+    static Encounter assemble(UUID id, Vec3 anchor, TacticalDoctrine doctrine, boolean arena,
+                              List<Role> roles, List<UUID> ids) {
+        if (!fits(arena, roles.size(), ids.size())) throw new IllegalArgumentException("Invalid deployment roster");
+        Encounter squad = new Encounter(id, anchor, roles.size(), id, doctrine, arena);
+        for (int i = 0; i < roles.size(); i++) squad.add(ids.get(i), roles.get(i));
+        if (squad.members.size() != roles.size()) throw new IllegalArgumentException("Duplicate member UUID");
+        return squad;
+    }
+
     static Result deploy(ServerLevel level, SquadManager manager, List<Role> roles, List<Vec3> positions,
                          TacticalDoctrine doctrine, Vec3 center, ChatFormatting side) {
         boolean arena = side != null;
-        if (roles.isEmpty() || roles.size() > SquadPlanner.MAX_SQUAD_SIZE || positions.size() != roles.size()) {
+        if (!fits(arena, roles.size(), positions.size())) {
             return Result.failed("附近没有足够的安全地表，请换一个位置。");
         }
         if (!arena && roles.size() + manager.count() > SquadManager.limit()) return Result.failed("超过普通枪手上限。");
         UUID id = UUID.randomUUID();
-        Encounter e = new Encounter(id, positions.getFirst(), roles.size(), id, doctrine, arena);
         List<Pillager> prepared = new ArrayList<>();
         for (int i = 0; i < roles.size(); i++) {
             Role role = roles.get(i);
@@ -72,7 +87,7 @@ final class SquadDeployment {
             mob.setYHeadRot(yaw);
             if (!level.noCollision(mob) || !level.isUnobstructed(mob)) return Result.failed("编队位置被占用，请重试。");
             prepare(mob);
-            mob.getPersistentData().putUUID(SquadManager.MARKER, e.id);
+            mob.getPersistentData().putUUID(SquadManager.MARKER, id);
             if (arena) mob.getPersistentData().putBoolean(TacticalEvents.ARENA, true);
             mob.setCustomName(Component.translatable("entity.tacztactical.role." + role.name().toLowerCase(Locale.ROOT))
                     .withStyle(arena ? side : role == Role.CAPTAIN ? ChatFormatting.GOLD : ChatFormatting.GRAY));
@@ -87,8 +102,9 @@ final class SquadDeployment {
                 return Result.failed("无法装备 TaCZ 枪型 " + gun + "，请检查枪包与前置版本。");
             }
             prepared.add(mob);
-            e.add(mob.getUUID(), role);
         }
+        Encounter e = assemble(id, positions.getFirst(), doctrine, arena, roles,
+                prepared.stream().map(Pillager::getUUID).toList());
         manager.squads.put(e.id, e);
         boolean committed = false;
         try {

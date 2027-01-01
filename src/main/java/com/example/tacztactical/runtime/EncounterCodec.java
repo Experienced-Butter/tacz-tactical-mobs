@@ -2,7 +2,7 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.Role;
-import com.example.tacztactical.core.SquadPlanner;
+import com.example.tacztactical.core.SquadCapacity;
 import com.example.tacztactical.core.WeaponKnowledge;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import net.minecraft.core.BlockPos;
@@ -75,12 +75,14 @@ final class EncounterCodec {
         Vec3 anchor = position(tag, "anchor");
         if (anchor == null || !tag.hasUUID("id") || tag.getBoolean("settled")) return null;
         ListTag members = tag.getList("members", Tag.TAG_COMPOUND);
-        if (members.isEmpty() || members.size() > SquadPlanner.MAX_SQUAD_SIZE) return null;
-        int size = Math.clamp(tag.getInt("size"), members.size(), SquadPlanner.MAX_SQUAD_SIZE);
+        boolean arena = tag.getBoolean("arena"); // Absent on old saves: keep the ordinary squad cap.
+        int maximum = (arena ? SquadCapacity.LARGE_BATTLE : SquadCapacity.LEGACY).maximum();
+        if (members.isEmpty() || members.size() > maximum) return null;
+        int size = Math.clamp(tag.getInt("size"), members.size(), maximum);
         UUID id = tag.getUUID("id");
         UUID faction = tag.hasUUID("faction") ? tag.getUUID("faction") : id;
         var doctrine = TacticalDoctrine.byId(tag.getString("doctrine")).orElse(TacticalDoctrine.defaultDoctrine());
-        Encounter e = new Encounter(id, anchor, size, faction, doctrine, tag.getBoolean("arena"));
+        Encounter e = new Encounter(id, anchor, size, faction, doctrine, arena);
         e.confirmedHits = Math.max(0, tag.getInt("confirmedHits"));
         e.lostShots = Math.max(0, tag.getInt("lostShots"));
         e.lostReloads = Math.max(0, tag.getInt("lostReloads"));
