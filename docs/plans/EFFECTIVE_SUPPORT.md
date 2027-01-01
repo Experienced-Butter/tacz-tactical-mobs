@@ -17,3 +17,9 @@
 隔离工作树执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`，exit 0，7 个任务执行，JUnit XML 合计 139 套件、856 项，失败/错误/跳过均为 0。产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`。新增 `EffectiveSupportTest` 6 项覆盖持续阻挡、换位恢复、一帧冷却、实射时效与身份、换锁/名册、装填、正式权属、制动、无报告不探测。
 
 证据等级为纯策略和注入物理观测的调用边界测试，非 Minecraft 世界、真实 TaCZ 武器或视觉验收。未启动游戏；还需对照固定墙与开阔地、真实掩体探头及长装填，验证真实节奏和位置变化。Gradle 9 兼容性及旧 API 提示不影响本次构建。
+
+## 主线接续审查
+
+原代理被平台 `INVALID_REQUEST` 中断后，主线只读审查了提交 `c320be9`。初版把 `UNKNOWN`（陈旧报告或未加载射线）和 `LANE` 一样刷新 `Track.since`；虽然陈旧报告会先被 `fresh` 检查排除，但若 `e.lastSeen` 仍保留旧坐标，`UNKNOWN` 每 tick 都可能无限续期，违背“持续不可交付才释放”。现改为只有当前真实清晰射线 `LANE` 或同手/同焦点的真实成功实弹刷新；`UNKNOWN` 仅享首次进入的 80 tick 有限宽限，连续不刷新的 `UNKNOWN` 到期转 `EXPIRED`，之后重新有真实 `LANE` 才能重启宽限。新增 `unknownOrUnloadedEvidenceCannotRenewSupportForever` 连续逐 tick 边界测试（初稿两次跳过 tick / 差一边界导致测试失败，已修正测试节奏与到期断言，未改任何旧断言）。
+
+主线接续后强制命令 `gradlew.bat test build --offline --console=plain --rerun-tasks`：exit 0，BUILD SUCCESSFUL，7 个任务执行，1m14s；JUnit XML 139 套件、857 测试，失败/错误/跳过均 0；JAR 873464 字节，SHA-256 `2E909BE575571C3677A12C7FEE9B71615F86C794F899894C83EE78A12BD92754`。仍为纯策略/注入调用边界测试，未世界内实机验证。

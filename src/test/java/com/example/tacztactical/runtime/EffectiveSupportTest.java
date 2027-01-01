@@ -67,6 +67,16 @@ class EffectiveSupportTest {
         assertEquals(GRACE, at(4 * grace, BLOCKED));
     }
 
+    @Test void unknownOrUnloadedEvidenceCannotRenewSupportForever() {
+        assertEquals(GRACE, at(0, UNKNOWN));
+        for (int t = 1; t < grace; t++) assertEquals(GRACE, at(t, UNKNOWN));
+        assertEquals(EXPIRED, at(grace, UNKNOWN));
+        assertEquals(SupportWindow.Verdict.LANE, at(grace + 1, SupportWindow.State.LANE));
+        assertEquals(GRACE, at(grace + 2, UNKNOWN));
+        for (int t = grace + 3; t < 2 * grace + 1; t++) assertEquals(GRACE, at(t, UNKNOWN));
+        assertEquals(EXPIRED, at(2 * grace + 1, UNKNOWN));
+    }
+
     @Test void emptyReloadCanBridgeBrieflyButNeitherBootstrapNorRefresh() {
         assertEquals(NONE, at(0, EMPTY_RELOAD));
         assertEquals(SupportWindow.Verdict.LANE, at(1, SupportWindow.State.LANE));

@@ -73,7 +73,9 @@ final class SupportWindow {
                 if (sample.state() == State.EMPTY_RELOAD) continue; // cannot bootstrap with an empty gun
                 tracks.put(id, track = new Track(sample, now));
             }
-            if (sample.state() == State.LANE || sample.state() == State.UNKNOWN) track.since = now;
+            // Only a current, physically clear lane renews support. UNKNOWN (stale report or an
+            // unloaded ray sample) gets the initial bounded grace, but must not renew it forever.
+            if (sample.state() == State.LANE) track.since = now;
             retained |= now - track.since < GRACE;
             lane |= sample.state() == State.LANE;
             shot |= track.shot >= 0 && now - track.shot < GRACE;
