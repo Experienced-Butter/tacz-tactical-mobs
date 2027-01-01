@@ -178,6 +178,7 @@ final class TeamPhaseDirector {
         return search;
     }
     boolean canPeek(UUID id) { return localRecovery() && !evading.contains(id) && !exposing(id); }
+    boolean currentPlan(Encounter e) { return plan != null && issuer.equals(e.captain) && focus.equals(e.target); }
     private Assignment order(UUID id) { return plan == null ? null : plan.assignments().get(id.toString()); }
     boolean aimed(UUID id) { var a = order(id); return !openReloading(id) && !rejoining(id) && a != null
             && (a.duty() == AIMED_FIRE || exposing(id)); }

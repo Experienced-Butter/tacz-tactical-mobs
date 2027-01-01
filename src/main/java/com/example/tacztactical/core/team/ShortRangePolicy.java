@@ -10,6 +10,15 @@ public final class ShortRangePolicy {
 
     public enum Mode { TEAM, ADVANCE, ENGAGE }
 
+    /** Today's owner is independent of ammunition and yesterday's navigation mode. */
+    public enum Authority { DEFER, SUPPORTED, LOCAL }
+
+    public static Authority authority(Role role, boolean fit, boolean captainPresent, boolean formalPlan,
+                                      boolean supported) {
+        if (!shortGun(role) || !fit || captainPresent && formalPlan) return Authority.DEFER;
+        return captainPresent && supported ? Authority.SUPPORTED : Authority.LOCAL;
+    }
+
     public static boolean shortGun(Role role) {
         return role != null && role.defaultWeapon() == WeaponCategory.CLOSE;
     }
@@ -47,7 +56,7 @@ public final class ShortRangePolicy {
         return inBand || rounds > (capacity + 2L) / 3;
     }
 
-    /** A field reload belongs only to a gunner already fighting without a supporting team. */
+    /** Compatibility predicate for an already resolved mode, not a handoff or a reload grant. */
     public static boolean independentFieldReload(Mode mode, boolean validGun, boolean empty) {
         return mode != Mode.TEAM && validGun && empty;
     }

@@ -50,38 +50,50 @@ final class ShortRangeCombat {
         return e.clue == null ? null : new Contact(e.clue, false);
     }
 
+    // An accepted physical reload may outlive a contact. Never infer a START from stopping.
+    static boolean reloadStep(Encounter.Member m, ShortRangePolicy.Authority owner, boolean arena,
+                              boolean freshEmptyGun, Runnable stop, java.util.function.BooleanSupplier request) {
+        if (!arena || owner != ShortRangePolicy.Authority.LOCAL || m.reloadStarted < 0 && !freshEmptyGun) return false;
+        stop.run();
+        return m.reloadStarted >= 0 || request.getAsBoolean();
+    }
+
     boolean tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean managed) {
         if (!ShortRangePolicy.shortGun(m.role)) return false;
-        // Keep the independent state through TaCZ's real reload timer. Generic arena reload
-        // permission would reject a plain with no hard cover; this soldier has no covering team.
-        if (m.reloadStarted >= 0 && m.shortMode != Mode.TEAM) {
-            GunnerBrain.stop(m, p);
-            return true;
-        }
-        var report = contact(e, m, now);
-        if (report == null || !p.isAlive() || p.isNoAi() || !TeamPhaseDirector.fit(p) || e.withdrawing()
+        if (!p.isAlive() || p.isNoAi() || e.withdrawing()
                 || e.paused() || e.waiting() || e.reactingToFirstContact(now) || now < m.relocateUntil
-                || e.phase.openReloading(m.id) || e.phase.rejoining(m.id) || m.reloadStarted >= 0
+                || e.phase.openReloading(m.id) || e.phase.rejoining(m.id)
                 || e.command != null && (e.command.type() == OrderType.WITHDRAW_REAR
                 || e.command.type() == OrderType.WITHDRAW_TEAM)) return release(m, p);
+        var captain = e.captain == null ? null : SquadManager.loaded(level, e, e.captain);
+        boolean present = captain != null && captain.isAlive() && e.members.containsKey(e.captain)
+                && e.members.get(e.captain).role == com.example.tacztactical.core.Role.CAPTAIN;
+        var owner = ShortRangePolicy.authority(m.role, TeamPhaseDirector.fit(p), present,
+                e.phase.currentPlan(e), present && support(level, e, now));
+        if (owner == ShortRangePolicy.Authority.DEFER
+                || owner == ShortRangePolicy.Authority.SUPPORTED && m.shortMode != Mode.TEAM) return release(m, p);
+        var report = contact(e, m, now);
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        if (g == null || g.capacity() < 1 || g.magazine() < 0 || g.magazine() > g.capacity()
-                || g.reloading() || m.needsDraw) return release(m, p);
-        if (ShortRangePolicy.independentFieldReload(m.shortMode, true, g.loadedRounds() == 0)) {
-            GunnerBrain.stop(m, p);
-            FireControl.startIndependentFieldReload(level, e, m, p, now);
-            return true;
+        boolean valid = g != null && g.capacity() > 0 && g.magazine() >= 0 && g.magazine() <= g.capacity()
+                && !g.reloading() && !m.needsDraw;
+        if (m.reloadStarted >= 0 || report == null || !valid || g.loadedRounds() <= 0) {
+            boolean empty = report != null && valid && g.loadedRounds() == 0
+                    && Perception.classify(g.gunId().toString()) == com.example.tacztactical.core.WeaponCategory.CLOSE;
+            if (reloadStep(m, owner, e.arena, empty, () -> GunnerBrain.stop(m, p), () -> {
+                FireControl.observeLoadout(level, e, m, g);
+                return FireControl.startIndependentFieldReload(level, e, m, p, now);
+            })) return true;
+            return release(m, p);
         }
-        if (g.loadedRounds() <= 0) return release(m, p);
         FireControl.observeLoadout(level, e, m, g);
         int range = FireControl.range(m.role, e.environment);
         var band = EngagementBand.estimate(m.role, Perception.classify(m.weapon), m.handling(), g.capacity(), range);
         double distance = p.getEyePosition().distanceTo(report.point());
         if (!Double.isFinite(distance) || distance <= .2) return release(m, p);
         boolean near = distance <= band.outer();
-        boolean hasSupport = e.captain != null && support(level, e, now);
+        boolean hasSupport = owner == ShortRangePolicy.Authority.SUPPORTED;
         boolean clear = !hasSupport && near && report.visual() && FireControl.lane(level, e, p, report.point());
-        var mode = ShortRangePolicy.decide(m.role, e.captain == null, hasSupport, report != null,
+        var mode = ShortRangePolicy.decide(m.role, !present, hasSupport, true,
                 g.loadedRounds() > 0, distance, band, clear);
         if (mode == Mode.TEAM) {
             release(m, p);
@@ -96,7 +108,7 @@ final class ShortRangeCombat {
                 m.burst = 0;
                 m.shortMode = mode;
                 m.shortStep = p.position();
-                TacticalTrace.log(level, e, m, "SHORT_RANGE_INDEPENDENT", "mode", mode, "captainLost", e.captain == null,
+                TacticalTrace.log(level, e, m, "SHORT_RANGE_INDEPENDENT", "mode", mode, "captainLost", !present,
                         "distance", distance, "outer", band.outer(), "pos", p.position());
             }
             if (mode == Mode.ADVANCE) {
