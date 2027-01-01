@@ -235,6 +235,9 @@ final class GunnerBrain {
             return;
         }
         var eye = CoverFront.eye(e, m, now);
+        // The search clock belongs to the original sweep leg, not a temporary follow station.
+        var sweep = goal;
+        goal = CaptainScreen.adjust(level, e, m, p, goal, rival.anchor, eye, now);
         if (!m.terrain.front.permitSearch(level, e, m, p, now, goal, eye)) {
             m.nextMove = now + 10;
             if (!m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
@@ -242,7 +245,7 @@ final class GunnerBrain {
         }
         if (now == m.searchSince) TacticalTrace.log(level, e, m, "SEARCH_ADVANCE", "leg", m.searchLeg, "goal", goal);
         m.nextMove = now + 10;
-        boolean sent = m.terrain.search(level, e, m, p, goal, eye != null);
+        boolean sent = m.terrain.search(level, e, m, p, goal, eye != null || !goal.equals(sweep));
         if ((!sent || m.terrain.stalledStation(goal)) && !m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
     }
 
@@ -338,6 +341,7 @@ final class GunnerBrain {
             Vec3 step = supportStep(e, m, here, sighted, linked, now, preferred);
             var map = step == null ? null : SquadManager.get(level).arena.terrain();
             Vec3 goal = map == null ? null : searchGoal(map, p.blockPosition(), step);
+            goal = commandGoal(level, e, m, p, goal, contact, now);
             if (goal != null && here.distanceToSqr(goal) <= 25 && goal.distanceTo(e.lastSeen) < here.distanceTo(e.lastSeen) - 1
                     && m.terrain.move(level, e, m, p, goal, MovementState.WALK)) {
                 m.nextMove = e.nextOrder;
@@ -357,6 +361,7 @@ final class GunnerBrain {
                 Vec3 waypoint = distance > 9 ? contact.add(flank.scale(1 + m.slot % 3))
                         : sweepPoint(e.anchor, contact, m.slot, beat);
                 Vec3 goal = map == null ? null : searchGoal(map, p.blockPosition(), waypoint);
+                goal = commandGoal(level, e, m, p, goal, contact, now);
                 if (goal == null || !m.terrain.move(level, e, m, p, goal, tacticalMovement(m, distance > 13))) {
                     stop(m, p);
                 } else if (TacticalTrace.enabled()) {
@@ -367,7 +372,7 @@ final class GunnerBrain {
             }
             Vec3 goal = contact.add(flank.scale(1 + m.slot % 4));
             if (here.distanceToSqr(goal) < 4) goal = contact.add(flank.scale(-4));
-            move(level, e, m, p, goal, distance > 24);
+            move(level, e, m, p, commandGoal(level, e, m, p, goal, contact, now), distance > 24);
             return;
         }
         switch (m.role) {
@@ -388,9 +393,9 @@ final class GunnerBrain {
                 } else if (distance > preferred + (open ? 8 : 4)) {
                     Vec3 goal = contact.add(away.scale(preferred));
                     if (order == OrderType.FLANK) goal = goal.add(flank.scale(5));
-                    move(level, e, m, p, goal, distance > 40);
+                    move(level, e, m, p, commandGoal(level, e, m, p, goal, contact, now), distance > 40);
                 } else if (open && m.role == Role.CAPTAIN && e.profile.aggression() < .75 && here.distanceToSqr(e.anchor) > 7 * 7) {
-                    move(level, e, m, p, e.anchor, false);
+                    move(level, e, m, p, commandGoal(level, e, m, p, e.anchor, contact, now), false);
                 } else if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
                 else shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);
             }
@@ -480,6 +485,15 @@ final class GunnerBrain {
     private static boolean armedForWalkingSuppression(Encounter e, Encounter.Member m, Pillager p, long now) {
         return e.target != null && e.lastSeen != null && e.seenAt >= 0 && e.seenAt <= now && now - e.seenAt <= 80
                 && SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH;
+    }
+
+    private static Vec3 commandGoal(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                    Vec3 goal, Vec3 contact, long now) {
+        if (m.role != Role.CAPTAIN || goal == null) return goal;
+        var eye = CoverFront.eye(e, m, now);
+        if (eye == null && m.sight != null && now >= m.sightAt && now - m.sightAt <= 10)
+            eye = CoverCoordinator.point(m.sight);
+        return CaptainScreen.adjust(level, e, m, p, goal, contact, eye, now);
     }
 
     static void move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {

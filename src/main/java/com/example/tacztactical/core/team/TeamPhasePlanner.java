@@ -136,10 +136,21 @@ public final class TeamPhasePlanner {
                 : ROTATION;
         if (budgeted) priority = Comparator.comparing((Member m) -> !m.routes().containsKey(route)
                 || !m.routes().get(route).reliefWindow()).thenComparing(ROTATION);
+        // Keep the commander available for real sector support before considering a follow-up leg.
+        if (route == Route.FORWARD) priority = Comparator.comparing((Member m) -> m.role() == Role.CAPTAIN)
+                .thenComparing(priority);
         for (Member m : s.members().stream().sorted(priority).toList()) {
             if (occupied.size() >= quota) break;
             Destination d = m.routes().get(route);
             if (orders.containsKey(m.id()) || !eligible(m, route, d) || occupied.contains(d.feet())) continue;
+            if (route == Route.FORWARD && m.role() == Role.CAPTAIN) {
+                var front = s.members().stream().filter(a -> a != m && a.gun().live()
+                        && a.health() > MovementThreatPolicy.LOW_HEALTH && a.contact().sector().equals(m.contact().sector()))
+                        .mapToDouble(a -> a.contact().distance()).min();
+                // A supported last resort is preferable to locking an entire distant sector in place.
+                if (front.isPresent() && d.remainingDistance() < front.getAsDouble() + 1
+                        && (!occupied.isEmpty() || front.getAsDouble() <= m.gun().band().outer())) continue;
+            }
             boolean firing = station(m).activeFire();
             if (active - (firing ? 1 : 0) < floor) continue;
             String sector = m.contact().sector();

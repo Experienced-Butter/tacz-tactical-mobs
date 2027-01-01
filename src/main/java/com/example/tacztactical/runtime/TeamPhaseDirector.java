@@ -568,9 +568,12 @@ final class TeamPhaseDirector {
             return Map.of();
         var costs = CoverField.dryCosts(map, foot(p), true);
         for (int i = 0; i < costs.length; i++) if (costs[i] > 6) costs[i] = -1;
+        var screen = m.role != Role.CAPTAIN ? null : CaptainScreen.capture(level, e, m, p,
+                new Vec3(eye.x(), eye.y(), eye.z()), true, now);
         int attempts = 0;
         Candidate fallback = null;
         Destination fallbackLeg = null;
+        int bestRank = -1;
         for (var c : field.candidates(e.cover.threats, costs, segments, Set.of())) {
             double remaining = CoverCoordinator.range(c.hide(), eye);
             if (remaining >= here - .5 || remaining < gun.band().ideal() || FocusPolicy.immediateThreat(remaining)
@@ -579,13 +582,15 @@ final class TeamPhaseDirector {
             if (++attempts > 4) break;
             var path = leg(level, e, p, field, c, eye, now);
             if (path == null) continue;
-            if (gun.rounds() >= 6 && reliefWindow(level, e, m, p, field, c.hide(), eye, now)) {
-                choices.put(m.id, c);
-                return Map.of(Route.FORWARD, new Destination(c.hide(), remaining, path.eta(), true, true));
-            }
-            if (fallback == null) {
+            boolean window = gun.rounds() >= 6 && reliefWindow(level, e, m, p, field, c.hide(), eye, now);
+            int rank = screen == null ? 2 : screen.rank(CoverField.center(c.hide()), path.path());
+            // Prefer a screened route, then a working firing window, then the full doctrine gap.
+            int priority = (rank > 0 ? 4 : 0) + (window ? 2 : 0) + (rank == 2 ? 1 : 0);
+            if (priority > bestRank) {
+                bestRank = priority;
                 fallback = c;
-                fallbackLeg = new Destination(c.hide(), remaining, path.eta(), true);
+                fallbackLeg = new Destination(c.hide(), remaining, path.eta(), true, window);
+                if (window && rank == 2) break;
             }
         }
         if (fallback == null) return Map.of();
@@ -741,6 +746,14 @@ final class TeamPhaseDirector {
         double score = purpose == Purpose.SEEK_COVER ? -leg.length()
                 : (window ? 100 : 0) + (remaining <= FireControl.range(m.role, e.environment) ? 15 : 0)
                 + (relay ? 8 : 0) + sample.contact().distance() - remaining - cost * 4 - leg.eta() * .03;
+        // No active fire: preserve every legal way out. Do not cancel a live route when the screen shifts.
+        if (m.role == Role.CAPTAIN && purpose != Purpose.SEEK_COVER) {
+            var screen = CaptainScreen.capture(level, e, m, p, new Vec3(seen.x(), seen.y(), seen.z()), true, now);
+            if (screen != null) {
+                int rank = screen.rank(CoverField.center(c.hide()), leg.path());
+                score -= rank == 0 ? 125 : rank == 1 ? 5 : 0;
+            }
+        }
         return new RecoveryRoute(sample, origin, c, dest, cost, score, m.weapon, purpose, pos, alternate, defaultCost, fallback, directDeparture);
     }
 
