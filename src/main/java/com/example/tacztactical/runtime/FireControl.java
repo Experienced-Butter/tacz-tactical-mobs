@@ -107,6 +107,22 @@ final class FireControl {
         return true;
     }
 
+    /**
+     * An already independent close gunner has no teammate left to provide a covering reload.
+     * This starts the same physical TaCZ reload in place; it grants no cover, rounds or team lease.
+     */
+    static boolean startIndependentFieldReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (!e.arena || m.reloadStarted >= 0) return false;
+        var state = TaczGunAdapter.snapshot(p).orElse(null);
+        if (state == null || state.capacity() < 1 || state.magazine() < 0 || state.magazine() > state.capacity()
+                || state.loadedRounds() != 0 || state.reloading() || state.bolting() || state.needsBolt()
+                || state.drawCooldownMs() > 0 || !TaczGunAdapter.unlocked(p) || !startReload(level, e, m, p, now, state))
+            return false;
+        TacticalTrace.log(level, e, m, "INDEPENDENT_FIELD_RELOAD", "weapon", m.weapon, "rounds", 0,
+                "capacity", state.capacity(), "pos", p.position());
+        return true;
+    }
+
     private static void bolt(ServerLevel level, Encounter e, Encounter.Member m, Pillager p) {
         if (TaczGunAdapter.bolt(p)) TacticalTrace.log(level, e, m, "BOLT", "weapon", m.weapon);
     }

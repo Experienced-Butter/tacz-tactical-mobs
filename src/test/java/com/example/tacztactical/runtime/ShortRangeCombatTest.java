@@ -114,4 +114,12 @@ class ShortRangeCombatTest {
         assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 19, Double.NaN, 42));
         assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 19, 20, 0));
     }
+
+    @Test void independentEmptyGunnerMayReloadInPlaceButCommandedGunnerDoesNotBypassCover() {
+        assertFalse(independentFieldReload(TEAM, true, true));
+        assertFalse(independentFieldReload(ADVANCE, false, true));
+        assertFalse(independentFieldReload(ENGAGE, true, false));
+        assertTrue(independentFieldReload(ADVANCE, true, true));
+        assertTrue(independentFieldReload(ENGAGE, true, true));
+    }
 }

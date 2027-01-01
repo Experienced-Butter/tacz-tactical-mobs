@@ -52,6 +52,12 @@ final class ShortRangeCombat {
 
     boolean tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean managed) {
         if (!ShortRangePolicy.shortGun(m.role)) return false;
+        // Keep the independent state through TaCZ's real reload timer. Generic arena reload
+        // permission would reject a plain with no hard cover; this soldier has no covering team.
+        if (m.reloadStarted >= 0 && m.shortMode != Mode.TEAM) {
+            GunnerBrain.stop(m, p);
+            return true;
+        }
         var report = contact(e, m, now);
         if (report == null || !p.isAlive() || p.isNoAi() || !TeamPhaseDirector.fit(p) || e.withdrawing()
                 || e.paused() || e.waiting() || e.reactingToFirstContact(now) || now < m.relocateUntil
@@ -60,7 +66,13 @@ final class ShortRangeCombat {
                 || e.command.type() == OrderType.WITHDRAW_TEAM)) return release(m, p);
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (g == null || g.capacity() < 1 || g.magazine() < 0 || g.magazine() > g.capacity()
-                || g.loadedRounds() <= 0 || g.reloading() || m.needsDraw) return release(m, p);
+                || g.reloading() || m.needsDraw) return release(m, p);
+        if (ShortRangePolicy.independentFieldReload(m.shortMode, true, g.loadedRounds() == 0)) {
+            GunnerBrain.stop(m, p);
+            FireControl.startIndependentFieldReload(level, e, m, p, now);
+            return true;
+        }
+        if (g.loadedRounds() <= 0) return release(m, p);
         FireControl.observeLoadout(level, e, m, g);
         int range = FireControl.range(m.role, e.environment);
         var band = EngagementBand.estimate(m.role, Perception.classify(m.weapon), m.handling(), g.capacity(), range);

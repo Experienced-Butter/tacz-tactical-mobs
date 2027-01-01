@@ -45,4 +45,9 @@ public final class ShortRangePolicy {
                 || !(distance > .2 && distance <= ceiling && Double.isFinite(distance))) return false;
         return inBand || rounds > (capacity + 2L) / 3;
     }
+
+    /** A field reload belongs only to a gunner already fighting without a supporting team. */
+    public static boolean independentFieldReload(Mode mode, boolean validGun, boolean empty) {
+        return mode != Mode.TEAM && validGun && empty;
+    }
 }
