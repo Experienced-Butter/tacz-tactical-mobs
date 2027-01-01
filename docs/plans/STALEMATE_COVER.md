@@ -22,3 +22,11 @@ r52/r53干净超平坦实机都出现：红突击前出/倒下后，后方满弹
 隔离工作树测试报告：`SupportStationTest` 8项（r53无healthy screen/无需失能角色；首轮有living screen开火前超距；r52死/退突击可用肩部替代；报告过期/真实射击/受伤重置；墙/未加载/无路径/有限预算；r51两退路对近敌报告拒绝；职责/健康/枪种/命令 veto；station不释放替代移动/CQB退出）。代理运行报告158套件/964项，0失败/错误/跳过，JAR950152字节；主线需重新独立强制构建确认。旧测试未改。
 
 尚未实机；关键是真实接线中常见 `OVERWATCH/STATIONARY` 正式值班是否让 `station.run` 的 `order(m.id)==null` 永不成立，以及 `Contact` 的 `free/refused` 条件/指挥范围/路径在r52/r53几何是否真能触发 `SUPPORT_STATION_RUN` 并真实延续到开火。若实机仍无租约，需优先修真实接线/值班冲突而不是宣称已解决；不能把静态8项测试当实机通过。
+
+## 主线独立验证与r54/r55实机
+
+主线 `a031d29` 强制离线构建exit 0，159套件/971项全绿，JAR952710字节，SHA256 `B9CA2BF16B45CE2D0937649299EF003F6A1A8FFB7B04B71F4A6503387D505238`。
+
+- r54 `docs/astra/visible-r54-ads-station-87ac94.log`：`SUPPORT_STATION_RUN=4, SUPPORT_STATION_END=4`。蓝 `9e0d5e` 的MACHINE_GUNNER `adee17` 与RIFLEMAN `d46c4a` 在`FOLLOW_SCREEN`模式由z108/99前出到预期射位z93/88，真实到达/交接后交回正常射控。r54 RED_WIN483自然结束，无停滞。
+- r55 `docs/astra/visible-r55-ads-station-503210.log`：`SUPPORT_STATION_RUN=4, END=4`；蓝 `2d2159` 的RIFLEMAN `c0a826` 与MG `ca83af` 多次从z100–102前出到z88–90/z78预期射位，随后到达/交接，BLUE_WIN601自然结束。两局支援枪进入真实RUN/到达/交接链，不是只写日志建议；但没有一局持续静默80tick，所以 `STALEMATE` 模式的实机触发仍未被这两短局检验，`FOLLOW_SCREEN`首轮掩护正链已验证。
+- 两局也同时启用了新ADS/精度修复；支援枪到达后的真实射击与ADS日志对应，未出现假FIRE或支援回执。仍需长局/更多地图验证长期静默触发、正式OVERWATCH与预期射位租约的竞争，以及是否所有后方都能及时跟进；不能把两局快速结束当全面平衡结论。

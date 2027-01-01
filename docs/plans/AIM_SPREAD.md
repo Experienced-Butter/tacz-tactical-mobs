@@ -25,3 +25,11 @@
 新增 `AimSpreadTest` 7项：稳定短点射紧但非零；早瞄/移动/受伤/后坐力仍降精度且cap2.25；operator请求标志不等于原生ADS；警告弹不借area live；区域弹有界且非AIMED；两路短枪超距拒绝含伤员压制；源码边界核对FIRE日志使用实际采样。旧测试未改。
 
 未实机；无法离线确认TaCZ原生枪械脚本对各枪的AIM inaccuracy倍率、AI实际ADS进度与每发弹道分布。必须真实r54核对 AIMED_FIRE 日志 adsReady 是否成立、AIM_ADS_WAIT频率、真实命中/视觉散布与压制职责是否保留；若AI无法达到progress=1，需回退识别TaCZ NPC可用AIM状态而不能假装有瞄准射击。
+
+## 主线独立验证与r54/r55实机
+
+主线 `a031d29` 强制离线 `test build --rerun-tasks`：exit 0，159套件/971项，0失败/错误/跳过；JAR952710字节，SHA256 `B9CA2BF16B45CE2D0937649299EF003F6A1A8FFB7B04B71F4A6503387D505238`。
+
+- r54干净超平坦自然局（`docs/astra/visible-r54-ads-station-87ac94.log`）：RED_WIN483，红7/蓝1，蓝撤退；成功实弹60 = AIMED_FIRE28 + DIRECTIONAL_FIRE17 + SUPPRESSIVE15。**28/28瞄准弹均 `aiming=true, adsProgress=1.00, adsReady=true, aimSpread=true`**；实际AI瞄准盘 `aimErrorDegrees` 0.28–1.77°，日志逐发记录采样角。`AIM_READY=4`、`AIM_ADS_WAIT=0`，没有因ADS门槛停火。方向弹例：Glock在26.83格、spread2.60、`aimSource=AREA_POINT`；旧的52–56格短枪3.5°方向弹不再出现。压制区域半宽2.60–4.00°，不再旧3.5→8.5°无界增长。
+- r55（`docs/astra/visible-r55-ads-station-503210.log`）：BLUE_WIN601，红2/蓝5，红撤退；成功实弹35 = AIMED_FIRE16 + DIRECTIONAL_FIRE13 + SUPPRESSIVE6；**16/16瞄准弹adsReady=true**，实际误差0.17–1.12°，`AIM_READY=9`、`AIM_ADS_WAIT=0`。两局都自然短局结束，无停滞。
+- 两局证明真实TaCZ NPC AIM progress/classifier可达且ADS门槛有效；但采样随机命中率、原生每枪散布倍率与更多武器的视觉手感仍需更多实机。SUPPRESSIVE/DIRECTIONAL仍是有意区域弹，不应描述成精准瞄准。
