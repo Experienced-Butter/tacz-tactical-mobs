@@ -351,6 +351,7 @@ final class Encounter {
         final HazardSensor hazards = new HazardSensor();
         final transient TerrainWalker terrain = new TerrainWalker();
         final transient PersonalThreat defence = new PersonalThreat();
+        final transient WoundedCombat wounded = new WoundedCombat();
         transient PeekController peek;
         transient UUID incoming;
         transient int coverCursor;

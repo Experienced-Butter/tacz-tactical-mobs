@@ -37,6 +37,7 @@ final class GunnerBrain {
     static void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int index) {
         // Restored members have no transient loadout yet. Sample before their first movement or aim.
         if (m.weapon == null) TaczGunAdapter.snapshot(p).ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
+        if (m.wounded.tick(level, e, m, p, now)) return;
         maintainRunGait(level, e, m, p, now);
         if (e.arena && e.conflict.execute(level, e, m, p, now)) return;
         if (e.arena && e.phase.execute(level, e, m, p, now)) return;
@@ -581,7 +582,7 @@ final class GunnerBrain {
     }
 
     /** Called each AI tick before the route follower; ordinary WALK has no windup. */
-    private static void maintainRunGait(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+    static void maintainRunGait(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (m.movement != MovementState.RUN) {
             if (m.runGaitActive || m.runTurning || p.isSprinting()) {
                 if (p.isSprinting()) p.setSprinting(false);

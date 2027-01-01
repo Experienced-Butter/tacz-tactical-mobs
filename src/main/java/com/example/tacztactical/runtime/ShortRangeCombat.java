@@ -294,7 +294,7 @@ final class ShortRangeCombat {
         GunnerBrain.stop(m, p);
     }
 
-    private boolean release(Encounter.Member m, Pillager p) {
+    boolean release(Encounter.Member m, Pillager p) {
         var leg = legs.remove(m);
         return handoff(m, leg != null && leg.owned(m, p), () -> GunnerBrain.stop(m, p));
     }

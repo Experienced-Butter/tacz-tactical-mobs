@@ -336,7 +336,9 @@ final class SquadManager extends SavedData {
                         GunnerBrain.halt(member, p);
                         member.nextGuard = 0;
                     }
-                    if (member.hazards.avoid(level, e, member, p, now)) {
+                    // Even a failed draw must not leave an old path running after command loss.
+                    boolean casualty = WoundedCombat.critical(p);
+                    if (!casualty && member.hazards.avoid(level, e, member, p, now)) {
                         OpenProne.release(p);
                         if (e.arena) {
                             e.conflict.interrupt(level, e, member, now);
@@ -348,7 +350,7 @@ final class SquadManager extends SavedData {
                         index++;
                         continue;
                     }
-                    if (member.needsDraw && !e.conflict.evacuating(member.id) && !e.phase.exposing(member.id)) {
+                    if (!casualty && member.needsDraw && !e.conflict.evacuating(member.id) && !e.phase.exposing(member.id)) {
                         OpenProne.release(p);
                         if (member.peek != null) member.peek.cancel(level, e, member, p, now, "draw", false);
                         if (now < member.nextDraw) {

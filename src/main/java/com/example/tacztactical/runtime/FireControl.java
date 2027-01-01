@@ -127,6 +127,35 @@ final class FireControl {
         if (TaczGunAdapter.bolt(p)) TacticalTrace.log(level, e, m, "BOLT", "weapon", m.weapon);
     }
 
+    /** Only an empty field reload or a real bolt cycle. No tactical/cover grant or ammo mutation. */
+    static void serviceWounded(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                               TaczGunAdapter.State g) {
+        if (!m.wounded.active() || !WoundedCombat.critical(p) || m.needsDraw || m.reloadStarted >= 0
+                || g.reloading() || g.bolting() || g.drawCooldownMs() != 0 || !TaczGunAdapter.unlocked(p)
+                || !m.movement.canShoot() || !p.getNavigation().isDone() || !TeamPhaseDirector.ammo(g)) return;
+        if (g.needsBolt()) bolt(level, e, m, p);
+        else if (g.loadedRounds() == 0) startReload(level, e, m, p, now, g);
+    }
+
+    static boolean readyWounded(Encounter.Member m, TaczGunAdapter.State gun, boolean sprint, long now) {
+        return !sprint && m.movement.canShoot() && m.reloadStarted < 0 && m.aimSince >= 0 && now >= m.nextShot
+                && TeamPhaseDirector.operable(m, gun) && gun.aiming() && gun.canFire() && gun.shootCooldownMs() == 0
+                && gun.loadedRounds() > 0 && gun.gunId().toString().equals(m.weapon);
+    }
+
+    static void fireWoundedRole(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (!m.wounded.active() || !WoundedCombat.critical(p) || m.sightAt != now) return;
+        fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)),
+                m.role == Role.MACHINE_GUNNER ? OrderType.SUPPRESS : OrderType.HOLD, false);
+    }
+
+    static void fireWoundedSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                        long now, Vec3 point) {
+        if (!m.wounded.rear() || !OpenProne.active(p) || !WoundedCombat.critical(p)
+                || now - m.aimSince < delay(e, m, TacticAdvisor.advise(m.local.primary(now)), true)) return;
+        fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, point, false);
+    }
+
     /** Observe completion even when the brain is running or the machine gun is in its long cooldown. */
     static void pollReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (m.reloadStarted >= 0 && (now - m.reloadStarted) % 4 == 0) {
@@ -352,7 +381,7 @@ final class FireControl {
         LivingEntity target = personal == null ? CombatTarget.resolve(level, e) : personal.target();
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
-        if (personal != null || bodyPoint(e, m)) {
+        if (personal != null || m.wounded.active() || bodyPoint(e, m)) {
             if (sightAt != now || !target.getBoundingBox().contains(sight)
                     || p.getEyePosition().distanceTo(sight) > range(m.role, e.environment)
                     || !lane(level, e, p, sight)) return Outcome.WAIT;
@@ -381,7 +410,7 @@ final class FireControl {
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
         // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
-        if ((personal != null || peek || e.phase.aimed(m.id) || ShortRangePolicy.shortGun(m.role) || e.environment.kind() != EnvironmentKind.OPEN)
+        if ((m.wounded.active() || personal != null || peek || e.phase.aimed(m.id) || ShortRangePolicy.shortGun(m.role) || e.environment.kind() != EnvironmentKind.OPEN)
                 && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
             return Outcome.WAIT;
         }
@@ -392,8 +421,10 @@ final class FireControl {
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, maximum, e.environment));
         switch (result) {
             case SUCCESS -> {
-                if (personal == null && !ShortRangePolicy.shortGun(m.role))
-                    e.shortRange.fired(e, m, target.getUUID(), p.getMainHandItem(), now);
+                if (personal == null && !ShortRangePolicy.shortGun(m.role)) {
+                    if (!m.wounded.active())
+                        e.shortRange.fired(e, m, target.getUUID(), p.getMainHandItem(), now);
+                }
                 m.shots++;
                 m.burst++;
                 m.lastFailure = null;
@@ -404,7 +435,7 @@ final class FireControl {
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                         "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
                         "intent", suppress ? "SUPPRESSIVE" : "AIMED_FIRE", "personal", personal != null,
-                        "victimAim", TacticalTrace.code(target.getUUID()),
+                        "victimAim", TacticalTrace.code(target.getUUID()), "wounded", m.wounded.active(),
                         "aimPoint", point, "upper", e.phase.aimed(m.id) && point.y > target.getBoundingBox().getCenter().y,
                         "walking", walking, "commandLinked", commandLinked, "commandDistance", commandDistance, "pos", p.position());
                 if (outcome == Outcome.LAST_SHOT) {
@@ -460,7 +491,8 @@ final class FireControl {
 
     private static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                            long now, OrderType order, Vec3 aimPoint, boolean walking, boolean directional) {
-        if (e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
+        boolean wounded = m.wounded.rear() && OpenProne.active(p);
+        if (!wounded && e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
         if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
         m.nextShot = now + 2;
@@ -474,7 +506,7 @@ final class FireControl {
         float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + yawError);
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())) + pitchError, -90, 90);
         Vec3 end = start.add(Vec3.directionFromRotation(pitch, yaw).scale(Math.max(6, delta.length())));
-        if (ShortRangePolicy.shortGun(m.role)) {
+        if (wounded || ShortRangePolicy.shortGun(m.role)) {
             if (!clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray))) return Outcome.WAIT;
         } else if (e.arena && e.phase.exposing(m.id)) {
             if (!laneFrom(level, e, p, start, end)) return Outcome.WAIT;
@@ -491,7 +523,7 @@ final class FireControl {
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment));
         if (result == TaczGunAdapter.Shot.SUCCESS) {
             // Long-gun area fire can hit a wall. Only a clear, current focus lane is evidence for local handoff.
-            if (!directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
+            if (!wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
                     && e.lastSeen != null && ShortRangePolicy.fresh(now, e.seenAt, 20)
                     && aimPoint.distanceToSqr(e.lastSeen.add(0, 1, 0)) <= 1
                     && clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray)))
@@ -501,7 +533,7 @@ final class FireControl {
             m.lastFailure = null;
             TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                     "suppress", true, "intent", directional ? "DIRECTIONAL_FIRE" : "SUPPRESSIVE",
-                    "visibleTarget", false, "spreadDegrees", spread,
+                    "visibleTarget", false, "spreadDegrees", spread, "wounded", wounded,
                     "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
                     "walking", walking, "aimPoint", aimPoint, "pos", p.position());
             if (outcome == Outcome.LAST_SHOT) {

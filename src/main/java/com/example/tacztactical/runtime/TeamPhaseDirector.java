@@ -254,10 +254,17 @@ final class TeamPhaseDirector {
                 && PeekController.protectedAt(field, p.position(), CoverTactics.Stance.STANDING, threats);
     }
     static boolean fit(Pillager p) { return SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH; }
+
+    void detachWounded(ServerLevel level, Encounter e, Encounter.Member m, Pillager p) {
+        longGuns.release(m, p, false);
+        if (exposing(m.id)) handOff(level, e, "wounded");
+        if (order(m.id) != null || openReloading(m.id) || rejoining(m.id)) end(level, e, "wounded");
+        // Do not clear openFeeds: observation of TaCZ's physical reload outlives its tactical lease.
+    }
     static boolean pinned(Encounter.Member m, long now) {
         return now < m.peekHoldUntil || m.nearMissStress >= MovementThreatPolicy.NEAR_MISS_RUN_THRESHOLD;
     }
-    private static boolean ammo(TaczGunAdapter.State g) {
+    static boolean ammo(TaczGunAdapter.State g) {
         return g != null && g.capacity() > 0 && g.magazine() >= 0 && g.magazine() <= g.capacity()
                 && g.loadedRounds() >= 0 && g.loadedRounds() <= (long) g.capacity() + 1;
     }
@@ -1367,7 +1374,8 @@ final class TeamPhaseDirector {
         boolean pinned = now < e.threatUntil;
         for (var m : e.members.values()) {
             var p = SquadManager.loaded(level, e, m.id);
-            if (p == null) continue;
+            // Invalidate the old membership before calculating the minimum fire floor or rotating.
+            if (p == null || !fit(p)) continue;
             if (m.hazards.avoid(level, e, m, p, now)) {
                 if (exposing(m.id)) handOff(level, e, "hazard");
                 evading.add(m.id);
