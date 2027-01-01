@@ -92,6 +92,7 @@ final class TeamPhaseDirector {
     private long prepareAborted = -1;
     private final HoldReview review = new HoldReview();
     private UUID issuer, focus, noFireFocus;
+    private final OverwatchOpportunity opportunity = new OverwatchOpportunity();
     private boolean managed, emergency, recovering, recoveryReload;
     private long retryAt, reloadClaim = -1;
     private final Set<UUID> evading = new HashSet<>();
@@ -2756,9 +2757,21 @@ final class TeamPhaseDirector {
         else if (m.aimSince < 0) m.aimSince = now;
     }
 
-    /** Only the idle, stationary self-defence owner. A private shot never fulfils a plan's floor. */
+    private boolean spareWatch(Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (!opportunity.available(plan, m.id, m.role, now) || emergency || !currentPlan(e) || m.id.equals(issuer)
+                || extra != null || exposure != null || rejoin != null || open != null && open.active() != null
+                || preparation.order() != null || recoveryMove.active() != null || prepareAborted == now || recoveryEnded == now
+                || m.prone || !still(m, p) || now < m.hurtUntil || m.local == null) return false;
+        // Use only a fresh reported point for the range test, never a hidden enemy's coordinates.
+        var seen = e.cover.observed(e.target, now, FRESH);
+        return seen != null && p.getEyePosition().distanceTo(new Vec3(seen.x(), seen.y(), seen.z()))
+                > FireControl.range(m.role, e.environment);
+    }
+
+    /** Idle self-defence or a single spare watch rifle. Neither can fulfil a plan's floor. */
     boolean mayDefend(Encounter e, Encounter.Member m, Pillager p, long now) {
-        return managed && localRecovery() && plan == null && order(m.id) == null && understudy.order() == null
+        return managed && (localRecovery() && plan == null && order(m.id) == null || spareWatch(e, m, p, now))
+                && understudy.order() == null
                 && !openReloading(m.id) && !rejoining(m.id) && !exposing(m.id) && !m.id.equals(extra)
                 && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id) && !longGuns.active(m.id)
                 && e.arena && !e.playerMode() && e.rival != null && e.target != null
@@ -2773,8 +2786,14 @@ final class TeamPhaseDirector {
         if (!mayDefend(e, m, p, now)) return false;
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!operable(m, g) || g.loadedRounds() <= 0) return false;
-        var sight = m.defence.select(level, e, m, p, now);
+        if (plan != null && (!OverwatchOpportunity.spare(g.loadedRounds(), g.capacity())
+                || !g.gunId().toString().equals(weapons.get(m.id)) || !ready(m, p, g, now)
+                || direct(level, e, m, p) || !covered(level, e, null, now))) return false;
+        var sight = m.defence.select(level, e, m, p, now, plan == null ? -1 : plan.issuedAt());
         if (sight == null) return false;
+        if (plan != null && opportunity.claim(plan, m.id)) TacticalTrace.log(level, e, m, "TEAM_WATCH_CONTACT",
+                "plan", plan.issuedAt(), "until", plan.issuedAt() + plan.leaseTicks(), "focus", TacticalTrace.code(focus),
+                "alternate", TacticalTrace.code(sight.target().getUUID()), "rounds", g.loadedRounds());
         m.aimSince = -1;
         GunnerBrain.stop(m, p);
         GunnerBrain.stance(m, p, true, m.prone);
@@ -2788,6 +2807,7 @@ final class TeamPhaseDirector {
         if (m.defence.aimSince < 0) m.defence.aimSince = now;
         if (g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot) {
             var result = FireControl.firePersonal(level, e, m, p, now, sight);
+            if (plan != null && fired(result)) opportunity.fired(result == FireControl.Outcome.LAST_SHOT);
             if (result == FireControl.Outcome.LAST_SHOT || result == FireControl.Outcome.END) m.defence.aimSince = -1;
         }
         return true;
@@ -2875,6 +2895,7 @@ final class TeamPhaseDirector {
         }
         var a = order(m.id);
         if (a == null && defend(level, e, m, p, now)) return true;
+        if (a != null && a.duty() == OVERWATCH && m.role == Role.RIFLEMAN && defend(level, e, m, p, now)) return true;
         // Idle/recovery short guns may act before the unconditional stationary fallback. No support receipt.
         if (!emergency && !evading.contains(m.id) && (a == null || a.duty() == OVERWATCH)
                 && e.shortRange.tick(level, e, m, p, now, true)) return true;

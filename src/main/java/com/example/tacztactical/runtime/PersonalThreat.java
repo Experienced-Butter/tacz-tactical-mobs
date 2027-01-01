@@ -17,6 +17,7 @@ final class PersonalThreat {
     private UUID held;
     private Vec3 lastCenter;
     private long since, lastTick = -1;
+    private long watchPlan = -1;
     long aimSince = -1;
 
     boolean owns(Sight sight, long now) {
@@ -35,7 +36,13 @@ final class PersonalThreat {
                 p.getEyePosition().distanceTo(new Vec3(report.x(), report.y(), report.z())), e.cover.visualTick(e.target));
     }
 
-    Sight select(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+    Sight select(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, long watch) {
+        if (watchPlan != watch) {
+            watchPlan = watch;
+            history.clear();
+            held = null;
+            aimSince = -1;
+        }
         if (lastTick < 0 || now - lastTick != 1) held = null;
         boolean scan = Math.floorMod(now + m.slot, 4) == 0;
         if (!scan && held == null) return null;
@@ -50,7 +57,7 @@ final class PersonalThreat {
             var enemy = roster.get((cursor + i) % roster.size());
             UUID id = enemy.getUUID();
             if (id.equals(e.target) || !id.equals(held) && (!scan || i >= 4)) continue;
-            if (!Perception.visible(level, e, p, enemy, Math.min(range, ThreatPriority.EXIT))
+            if (!Perception.visible(level, e, p, enemy, watch >= 0 ? range : Math.min(range, ThreatPriority.EXIT))
                     || !Perception.inView(p.getViewVector(1F), enemy.getEyePosition().subtract(p.getEyePosition()))) continue;
             double visibility = Perception.visibility(level, enemy);
             if (!(p.distanceToSqr(enemy) <= envelope * envelope * visibility)) continue;
@@ -64,8 +71,8 @@ final class PersonalThreat {
             samples.add(new Sight(enemy, point, now, visibility, speed));
         }
         if (scan && !roster.isEmpty()) cursor = (cursor + 4) % roster.size();
-        UUID next = contacts.isEmpty() ? null : ThreatPriority.choose(now, range, original(level, e, p, now, range),
-                held, since, contacts);
+        UUID next = contacts.isEmpty() ? null : watch >= 0 ? OverwatchOpportunity.choose(now, range, held, contacts)
+                : ThreatPriority.choose(now, range, original(level, e, p, now, range), held, since, contacts);
         if (next == null) {
             if (held != null) TacticalTrace.log(level, e, m, "PERSONAL_RELEASE", "previous", TacticalTrace.code(held));
             held = null;
@@ -76,7 +83,8 @@ final class PersonalThreat {
             if (!next.equals(sight.target.getUUID())) continue;
             if (!next.equals(held)) {
                 TacticalTrace.log(level, e, m, "PERSONAL_RETARGET", "previous", TacticalTrace.code(held == null ? e.target : held),
-                        "next", TacticalTrace.code(next), "targetDist", p.distanceTo(sight.target), "range", range);
+                        "next", TacticalTrace.code(next), "targetDist", p.distanceTo(sight.target), "range", range,
+                        "watchPlan", watch);
                 since = now;
                 aimSince = -1;
             }
