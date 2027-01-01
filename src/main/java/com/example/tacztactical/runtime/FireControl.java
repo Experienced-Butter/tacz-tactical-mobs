@@ -505,13 +505,21 @@ final class FireControl {
      */
     static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                    long now, OrderType order, Vec3 aimPoint, boolean walking) {
-        return fireSuppression(level, e, m, p, now, order, aimPoint, walking, false);
+        return fireSuppression(level, e, m, p, now, order, aimPoint, walking, false, null);
     }
 
     static Outcome fireDirectional(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                    long now, Vec3 point, boolean walking) {
         if (!ShortRangePolicy.shortGun(m.role)) return Outcome.WAIT;
-        return fireSuppression(level, e, m, p, now, OrderType.HOLD, point, walking, true);
+        return fireSuppression(level, e, m, p, now, OrderType.HOLD, point, walking, true, null);
+    }
+
+    static Outcome fireCovering(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                CoveringFire.Offer cover) {
+        if (cover == null || cover.tick() != now || !m.id.equals(cover.shooter()) || !cover.report().fresh(e.target, now)
+                || !CoveringFire.envelope(m.role, range(m.role, e.environment),
+                p.getEyePosition().distanceTo(cover.report().point()))) return Outcome.WAIT;
+        return fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, cover.report().point(), false, false, cover);
     }
 
     static boolean clearDirection(Vec3 report, Vec3 sampled, java.util.function.Predicate<Vec3> lane) {
@@ -519,7 +527,8 @@ final class FireControl {
     }
 
     private static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                                           long now, OrderType order, Vec3 aimPoint, boolean walking, boolean directional) {
+                                           long now, OrderType order, Vec3 aimPoint, boolean walking, boolean directional,
+                                           CoveringFire.Offer cover) {
         boolean wounded = m.wounded.rear() && OpenProne.active(p);
         if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
@@ -543,7 +552,7 @@ final class FireControl {
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment));
         if (result == TaczGunAdapter.Shot.SUCCESS) {
             // Recheck after TaCZ callbacks; only a clear, current focus lane counts for local handoff.
-            if (!wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
+            if (cover == null && !wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
                     && e.lastSeen != null && ShortRangePolicy.fresh(now, e.seenAt, 20)
                     && aimPoint.distanceToSqr(e.lastSeen.add(0, 1, 0)) <= 1
                     && clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray)))
@@ -553,7 +562,7 @@ final class FireControl {
             m.lastFailure = null;
             TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                     "suppress", !directional, "intent", directional ? "DIRECTIONAL_FIRE" : "SUPPRESSIVE",
-                    "visibleTarget", "UNCHECKED", "aimSource", "AREA_POINT", "wounded", wounded,
+                    "visibleTarget", "UNCHECKED", "aimSource", cover == null ? "AREA_POINT" : "COVERING_FIRE", "wounded", wounded,
                     "aiming", ads.aiming(), "adsProgress", ads.progress(), "adsReady", ads.ready(), "aimSpread", ads.aimSpread(),
                     "spreadDegrees", aim.spreadDegrees(), "aimErrorDegrees", aim.magnitudeDegrees(),
                     "aimYawDegrees", aim.yawDegrees(), "aimPitchDegrees", aim.pitchDegrees(),
