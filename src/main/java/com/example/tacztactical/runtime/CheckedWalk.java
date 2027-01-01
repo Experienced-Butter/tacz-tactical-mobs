@@ -41,16 +41,22 @@ record CheckedWalk(BlockPos goal, Path path, Vec3 start, long expires) {
     boolean valid(ServerLevel level, Encounter e, Pillager p, CoverField field, long now, double min, double limit) {
         if (now >= expires || path.isDone() || !path.canReach() || path.getEndNode() == null
                 || !goal.equals(path.getEndNode().asBlockPos()) || !HazardSensor.cool(level, p.blockPosition())) return false;
-        var prev = p.blockPosition();
+        return validSteps(p.blockPosition(), goal, path.getNextNodeIndex(), path.getNodeCount(), path::getNodePos,
+                b -> safe(level, e, p, field, b, now, min), limit);
+    }
+
+    static boolean validSteps(BlockPos prev, BlockPos goal, int first, int count,
+                              java.util.function.IntFunction<BlockPos> node,
+                              java.util.function.Predicate<BlockPos> safe, double limit) {
         double length = 0;
-        for (int i = path.getNextNodeIndex(); i < path.getNodeCount(); i++) {
-            var next = path.getNodePos(i);
+        for (int i = first; i < count; i++) {
+            var next = node.apply(i);
             if (next.equals(prev)) continue;
             int dx = next.getX() - prev.getX(), dz = next.getZ() - prev.getZ();
             if (Math.abs(dx) > 1 || Math.abs(dz) > 1 || Math.abs(next.getY() - prev.getY()) > 1
-                    || !safe(level, e, p, field, next, now, min)) return false;
-            if (dx != 0 && dz != 0 && (!safe(level, e, p, field, prev.offset(dx, 0, 0), now, min)
-                    || !safe(level, e, p, field, prev.offset(0, 0, dz), now, min))) return false;
+                    || !safe.test(next)) return false;
+            if (dx != 0 && dz != 0 && (!safe.test(prev.offset(dx, 0, 0))
+                    || !safe.test(prev.offset(0, 0, dz)))) return false;
             length += Math.sqrt(prev.distSqr(next));
             if (length > limit) return false;
             prev = next;
@@ -65,8 +71,10 @@ record CheckedWalk(BlockPos goal, Path path, Vec3 start, long expires) {
     }
 
     boolean owns(Pillager p) { return p.getNavigation().getPath() == path; }
+    static final double ARRIVAL_RADIUS = .6;
     boolean arrived(Pillager p) {
-        return p.onGround() && p.blockPosition().equals(goal) && p.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) <= .36;
+        return p.onGround() && p.blockPosition().equals(goal)
+                && p.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) <= ARRIVAL_RADIUS * ARRIVAL_RADIUS;
     }
     void stop(Encounter.Member m, Pillager p) { if (owns(p)) GunnerBrain.stop(m, p); }
 }

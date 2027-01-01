@@ -19,6 +19,13 @@ import net.minecraft.world.phys.Vec3;
 final class StalemateBreaker {
     static final int QUIET = 200, RETRY = 40, DISTANCE = 5;
     private static final int MAX_PATH = 9;
+    // One circuit of the four long guns in the 5v1 trace, plus a bounded retry margin.
+    static final int FRONT_TICKS = 6 * QUIET;
+    private record Front(Vec3 report, double radius, long until) {}
+    private final Map<UUID, Front> fronts = new HashMap<>();
+    private UUID lastWalker, firstChoice;
+    private String lastDenial;
+    private long logAgain;
     private record Sample(Vec3 anchor, float health, int shots) {}
     private final Map<UUID, Sample> samples = new HashMap<>();
     private long previous = -1, retryAt, offeredAt = -1, drivenAt = -1;
@@ -37,7 +44,9 @@ final class StalemateBreaker {
     void sample(UUID id, Vec3 at, float health, int shots) {
         var before = samples.get(id);
         boolean moved = before != null && at.subtract(before.anchor).horizontalDistanceSqr() >= .0625;
-        if (before != null && (moved || health < before.health || shots > before.shots)) reacted = true;
+        boolean combat = before != null && (health < before.health || shots > before.shots);
+        if (combat) fronts.remove(id);
+        if (moved || combat) reacted = true;
         samples.put(id, new Sample(before == null || moved ? at : before.anchor, health, shots));
     }
 
@@ -46,6 +55,7 @@ final class StalemateBreaker {
         if (!active || now != previous + 1 || reacted) {
             idle = attempts = 0;
             retryAt = 0;
+            lastDenial = null;
         }
         previous = now;
         boolean quiet = active && !reacted;
@@ -90,6 +100,10 @@ final class StalemateBreaker {
 
     /** Rank real block centers in a forward cone, not path length or the number of navigation calls. */
     static List<Goal> goals(Vec3 from, Vec3 target) {
+        return goals(from, target, DISTANCE + .5);
+    }
+
+    private static List<Goal> goals(Vec3 from, Vec3 target, double limit) {
         if (target == null) return List.of();
         var delta = target.subtract(from).multiply(1, 0, 1);
         if (delta.lengthSqr() < 1) return List.of();
@@ -101,7 +115,7 @@ final class StalemateBreaker {
             int x = origin.getX() + dx, z = origin.getZ() + dz;
             var step = new Vec3(x + .5 - from.x, 0, z + .5 - from.z);
             double distance = step.length(), forward = step.dot(axis);
-            if (distance > DISTANCE + .5 || forward < .8 * distance || forward > delta.length()
+            if (distance > limit || forward < .8 * distance || forward > delta.length()
                     || delta.subtract(step).lengthSqr() < 4) continue;
             goals.add(new Goal(x, z, distance, forward));
         }
@@ -110,9 +124,63 @@ final class StalemateBreaker {
         return goals;
     }
 
+    // Vanilla stops inside the destination cell, not at its exact center. Give CheckedWalk
+    // its arrival radius, then fall back to the farthest safe center if terrain is tight.
+    static List<Goal> landings(Vec3 from, Vec3 target) {
+        var choices = new ArrayList<>(goals(from, target, DISTANCE + 1.5));
+        double full = DISTANCE + CheckedWalk.ARRIVAL_RADIUS;
+        choices.sort(Comparator.comparingInt((Goal g) -> g.distance >= full ? 0 : 1)
+                .thenComparingDouble(g -> g.distance >= full ? g.distance - full + 2 * (g.distance - g.forward) : -g.distance)
+                .thenComparing(Comparator.comparingDouble(Goal::forward).reversed()));
+        return choices;
+    }
+
+    // Only a measured, forward arrival can constrain *optional* cover correction. This is
+    // neither an order nor a reservation: no navigation, fire authorization or clock reset.
+    String arrived(UUID id, Vec3 from, Vec3 at, Vec3 target, long now) {
+        double radius = at.subtract(target).horizontalDistance();
+        if (from.subtract(target).horizontalDistance() - radius < .25) return "no_forward_gain";
+        fronts.put(id, new Front(target, radius, now + FRONT_TICKS));
+        return at.subtract(from).horizontalDistance() >= DISTANCE ? "arrived" : "short_safe_endpoint";
+    }
+
+    // Reload and danger can bypass cover recovery entirely. Observe them even on ticks
+    // with no refuge candidates so that an old front cannot revive afterwards.
+    void expireFront(Encounter e, Encounter.Member m, Vec3 eye, long now) {
+        var front = fronts.get(m.id);
+        if (front == null) return;
+        if (now >= front.until || !fighting(e) || m.wounded.active() || m.reloadStarted >= 0
+                || m.fieldReload.moving() || m.needsDraw || now < e.threatUntil
+                || (eye != null && eye.subtract(front.report).horizontalDistanceSqr() > 64)) {
+            fronts.remove(m.id);
+        }
+    }
+
+    boolean permitsRefuge(Encounter e, Encounter.Member m, Vec3 eye, Vec3 goal, long now) {
+        expireFront(e, m, eye, now);
+        var front = fronts.get(m.id);
+        // A fixed radius, never the previous refuge: repeated small returns cannot ratchet back.
+        return front == null || goal.subtract(front.report).horizontalDistance() <= front.radius + .2;
+    }
+
+    // SquadManager visits insertion order. Start after the last walker on the first offer;
+    // wrap to normal order if none follow, and never restrict a retry after a route failure.
+    static UUID nextChoice(Encounter e, UUID last, int attempt, java.util.function.Predicate<Encounter.Member> ready) {
+        if (attempt != 1 || last == null) return null;
+        boolean after = false;
+        for (var member : e.members.values()) {
+            if (after && ready.test(member)) return member.id;
+            if (member.id.equals(last)) after = true;
+        }
+        return null;
+    }
+
     void reset(ServerLevel level, Encounter e, long now) {
         if (owner != null) finish(level, e, now, "inactive");
         samples.clear();
+        fronts.clear();
+        lastWalker = firstChoice = null;
+        lastDenial = null;
         idle = attempts = 0;
         previous = offeredAt = -1;
         retryAt = 0;
@@ -129,22 +197,36 @@ final class StalemateBreaker {
             offeredAt = -1;
         }
         samples.keySet().retainAll(e.members.keySet());
+        fronts.keySet().retainAll(e.members.keySet());
+        var point = direction(e, now);
         boolean alive = false;
         for (var member : e.members.values()) {
             var actor = SquadManager.loaded(level, e, member.id);
-            if (actor == null || !actor.isAlive()) { samples.remove(member.id); continue; }
+            if (actor == null || !actor.isAlive()) { samples.remove(member.id); fronts.remove(member.id); continue; }
             alive = true;
             sample(member.id, actor.position(), actor.getHealth(), member.shots);
+            expireFront(e, member, point, now);
         }
-        var point = direction(e, now);
         if (!due(now, alive && (point != null || e.target != null && e.engagedSince >= 0))) return;
         report = point;
         if (report == null) { rejected(level, e, "no_direction"); return; }
         offeredAt = now;
         hadCandidate = false;
+        firstChoice = nextChoice(e, lastWalker, attempts, m -> {
+            var p = SquadManager.loaded(level, e, m.id);
+            return p != null && p.onGround() && ready(e, m, p) && HazardSensor.cool(level, p.blockPosition());
+        });
+    }
+
+    boolean logDenial(String reason, long now) {
+        if (reason.equals(lastDenial) && now < logAgain) return false;
+        lastDenial = reason;
+        logAgain = now + 2 * QUIET;
+        return true;
     }
 
     private void rejected(ServerLevel level, Encounter e, String reason) {
+        if (!logDenial(reason, previous)) return;
         TacticalTrace.log(level, e, null, "STALEMATE_BREAKER", "team", e.id, "idleTicks", idle,
                 "attempt", attempts, "target", report, "reason", reason, "retryAt", retryAt);
     }
@@ -153,13 +235,22 @@ final class StalemateBreaker {
     // falls through (in particular to FieldReload); later members can take the same tick's offer.
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!owns(m.id) && (offeredAt != now || owner != null || reacted)) return false;
+        if (!owns(m.id) && firstChoice != null && !firstChoice.equals(m.id)) return false;
+        firstChoice = null; // If this member cannot take it, later members may try in this same tick.
         if (!fighting(e) || !ready(e, m, p)) {
             interrupt(level, e, m, p, now, "unfit_or_locked");
             return false;
         }
         var field = new CoverField(level, SquadManager.get(level).arena.terrain());
         if (owns(m.id)) {
-            if (walk.arrived(p)) { finish(level, e, now, "arrived"); return true; }
+            if (walk.arrived(p)) {
+                if (!CheckedWalk.safe(level, e, p, field, walk.goal(), now, 2)) {
+                    finish(level, e, now, "unsafe_arrival");
+                    return false;
+                }
+                finish(level, e, now, arrived(m.id, walk.start(), p.position(), report, now));
+                return true;
+            }
             if (!walk.owns(p) || !walk.valid(level, e, p, field, now, 2, MAX_PATH)
                     || !reserve(level, e, m, walk, now)) {
                 finish(level, e, now, "interrupted_or_unsafe");
@@ -170,7 +261,7 @@ final class StalemateBreaker {
         }
         if (!p.onGround() || !HazardSensor.cool(level, p.blockPosition())) return false;
         hadCandidate = true;
-        for (var g : goals(p.position(), report)) {
+        for (var g : landings(p.position(), report)) {
             var goal = CheckedWalk.ground(level, e, g.x, g.z);
             if (goal == null) continue;
             var route = CheckedWalk.find(level, e, p, field, goal, now, 2, MAX_PATH);
@@ -190,6 +281,8 @@ final class StalemateBreaker {
             m.aimSince = -1;
             m.burst = 0;
             owner = m.id;
+            lastWalker = owner;
+            lastDenial = null;
             walk = route;
             drivenAt = now;
             offeredAt = -1;
@@ -207,6 +300,7 @@ final class StalemateBreaker {
     }
 
     void interrupt(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, String reason) {
+        fronts.remove(m.id);
         if (owns(m.id)) finish(level, e, now, reason);
     }
 

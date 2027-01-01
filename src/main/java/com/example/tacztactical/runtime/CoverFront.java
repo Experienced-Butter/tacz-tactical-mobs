@@ -112,7 +112,9 @@ final class CoverFront {
             if (now < retry) return false;
             var report = new Vec3(eye.x(), eye.y(), eye.z());
             var goal = CoverSide.refuge(field, hides, eye,
-                    f -> !CoverField.center(f).equals(rejected) && available(level, e, m, p, map, field, f, now), f -> {
+                    f -> !CoverField.center(f).equals(rejected)
+                            && e.breaker.permitsRefuge(e, m, report, CoverField.center(f), now)
+                            && available(level, e, m, p, map, field, f, now), f -> {
                         var muzzle = CoverField.center(f).add(0, p.getEyeHeight(), 0);
                         return muzzle.distanceTo(report) <= FireControl.range(m.role, e.environment)
                                 && Perception.loadedBetween(level, muzzle, report) && FireControl.laneFrom(level, e, p, muzzle, report);
