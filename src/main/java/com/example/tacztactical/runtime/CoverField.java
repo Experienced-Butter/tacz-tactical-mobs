@@ -148,6 +148,17 @@ final class CoverField implements Field {
         return new Foot(map.originX() + i % map.width(), map.heightAt(i), map.originZ() + i / map.width());
     }
 
+    List<HillBound.Step> slopeSteps(Foot start) {
+        if (map == null || !walkable(start)) return List.of();
+        var costs = dryCosts(map, start, true);
+        var steps = new ArrayList<HillBound.Step>();
+        for (int i = 0; i < costs.length; i++) {
+            if (costs[i] > 0 && costs[i] <= HillBound.MAX_TRAVEL && map.heightAt(i) != start.y())
+                steps.add(new HillBound.Step(cellFoot(i), costs[i]));
+        }
+        return steps;
+    }
+
     List<Candidate> candidates(List<Point> threats, double[] nearest, int[] segments, Set<String> reserved,
                                Predicate<Foot> preferred) {
         return candidates(threats, nearest, segments, reserved, preferred, null);

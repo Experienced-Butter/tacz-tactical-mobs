@@ -6,6 +6,7 @@ import com.example.tacztactical.core.OrderType;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.WeaponCategory;
+import com.example.tacztactical.core.cover.CoverSide;
 import com.example.tacztactical.core.cover.CoverTactics.Foot;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 import com.example.tacztactical.core.team.TeamPhasePlan.Duty;
@@ -221,14 +222,14 @@ final class SupportStation {
         return null;
     }
 
-    private record Lease(UUID member, String weapon, Leg leg, Foot dest, Path path, Vec3 pivot) {}
+    private record Lease(UUID member, String weapon, Leg leg, Foot dest, Path path, Vec3 pivot, boolean slope) {}
     private final Contact contact = new Contact();
     private final Gap gap = new Gap();
     private final java.util.Map<UUID, Long> probes = new java.util.HashMap<>();
     private Lease lease;
     private long enabledAt = -1, retryAt, settleUntil;
     private long phase = -1;
-    private boolean legacy, regroup, normal, lateRange;
+    private boolean legacy, regroup, normal, lateRange, freshRecovery;
     private Vec3 departurePoint;
     private boolean mayCover;
     private String failure;
@@ -261,6 +262,7 @@ final class SupportStation {
         Vec3 last = gap.observe(now, e.captain, e.target, visual,
                 observed == null ? -1 : e.cover.visualTick(e.target), e.shots(), incoming);
         regroup = recovery && plan < 0 && last != null && e.rival != null && !e.playerMode() && !e.withdrawing();
+        freshRecovery = regroup && visual != null && !incoming && transitSafe && now >= settleUntil;
         departurePoint = visual != null ? visual : regroup ? last : null;
         phase = plan;
         legacy = plan < 0 && refused;
@@ -277,7 +279,7 @@ final class SupportStation {
             if (reason != null) release(level, e, now, reason);
             else {
                 var next = lease.leg.observe(e.target, visual);
-                if (next != lease.leg) lease = new Lease(lease.member, lease.weapon, next, lease.dest, lease.path, lease.pivot);
+                if (next != lease.leg) lease = new Lease(lease.member, lease.weapon, next, lease.dest, lease.path, lease.pivot, lease.slope);
             }
         }
         enabledAt = lease != null || normal || regroup || lateRange ? now : -1;
@@ -417,6 +419,11 @@ final class SupportStation {
         if (continuing ? lease.leg.screened : lead >= 10) limits = screened(limits, lead);
         var survey = new Survey(level, e, p, map, new CoverField(level, map), captain, limits, report, now);
         var eye = p.getEyePosition();
+        if (continuing && lease.slope && (!CoverSide.screenedStep(survey.field, lease.dest, CoverFront.point(report))
+                || !limits.permits(CoverField.center(lease.dest)))) {
+            failure = "lost_slope";
+            return false;
+        }
         boolean outside = eye.distanceTo(report) > range;
         boolean useful = !outside && survey.lane(eye) && CoverFront.station(survey.field, feet, feet, report);
         Vec3 pivot = !continuing && normal && lead >= 10 ? pivot(level, e, survey, now) : null;
@@ -446,10 +453,27 @@ final class SupportStation {
             probes.put(m.id, now + 16); // A blocked slot must not monopolise every four-tick survey.
             OpenProne.release(p);
             eye = p.getEyePosition();
+            int[] remaining = {MAX_PATHS};
+            Function<Vec3, Path> checked = goal -> remaining[0]-- > 0 ? survey.path(goal) : null;
             var route = late ? LateRangeRecovery.find(survey.field, feet, eye, report, range, limits,
                     survey::ground, survey::lane, survey::path)
                     : find(mode, feet, eye, report, range, limits, survey::ground, survey::shoulder,
-                            survey::lane, survey::path, pivot);
+                            survey::lane, checked, pivot);
+            // Same single lease and physical screen as the ordinary route. Never promote the
+            // captain or a remembered contact, and never budget another MAX_PATHS attempts.
+            boolean slope = route == null && bound && !late && freshRecovery && remaining[0] > 0
+                    && !m.id.equals(e.captain) && (mode == Mode.RECONTACT || mode == Mode.RELAY)
+                    && limits.lead() > 0 && report.subtract(feet).horizontalDistance() <= range + HillBound.MAX_TRAVEL;
+            if (slope) {
+                double speed = p.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED)
+                        * (mode == Mode.RELAY ? MovementState.WALK : MovementState.RUN).speedMultiplier();
+                route = HillBound.station(survey.field, survey.field.slopeSteps(foot(p.blockPosition())),
+                        feet, eye, report, range, limits, pivot, survey::ground, survey::lane, goal -> {
+                            if (mode == Mode.RELAY && goal.subtract(feet).dot(survey.limits.front()) < 3) return null;
+                            var path = checked.apply(goal);
+                            return HillBound.timely(path, feet, speed, TIMEOUT) ? path : null;
+                        });
+            }
             if (route == null) return false;
             var dest = foot(BlockPos.containing(route.goal));
             if (!CoverCoordinator.reserve(level, e, m, CoverOccupancy.STATION, dest, now)) return false;
@@ -461,10 +485,10 @@ final class SupportStation {
                 return false;
             }
             var leg = new Leg(mode, now, phase, e.captain, e.target, report, e.command, e.shots(), lead >= 10);
-            lease = new Lease(m.id, g.gunId().toString(), leg, dest, nav.getPath(), pivot);
+            lease = new Lease(m.id, g.gunId().toString(), leg, dest, nav.getPath(), pivot, slope);
             TacticalTrace.log(level, e, m, "SUPPORT_STATION_RUN", "mode", mode, "pos", feet, "goal", route.goal,
                     "focus", TacticalTrace.code(e.target), "range", range, "distance", eye.distanceTo(report),
-                    "plan", phase, "gait", gait, "lead", lead, "protected", survey.shoulder(route.goal), "pivot", pivot);
+                    "plan", phase, "gait", gait, "lead", lead, "protected", survey.shoulder(route.goal), "pivot", pivot, "slope", slope);
         } else {
             var goal = CoverField.center(lease.dest);
             failure = "weapon";
@@ -494,7 +518,7 @@ final class SupportStation {
         return true;
     }
 
-    private static boolean hasPartner(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+    static boolean hasPartner(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         return e.members.values().stream().anyMatch(a -> {
             if (a == m || a.wounded.active() || a.missingSince >= 0 || a.reloadStarted >= 0 || a.needsDraw
                     || a.hurtUntil > now || TeamPhaseDirector.pinned(a, now) || a.terrain.stepping()) return false;

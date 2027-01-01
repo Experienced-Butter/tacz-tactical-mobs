@@ -33,6 +33,11 @@ public final class CoverSide {
         return hit;
     }
 
+    /** A recovery scout can stop short of a crest, not on top of it or beside an exposed face. */
+    public static boolean screenedStep(Field field, Foot feet, Point eye) {
+        return eye != null && shield(field, feet.at(0), eye, 3) != null && field.walkable(feet);
+    }
+
     /** A real shoulder has a walkable one-step lateral tuck with a wall in front of that tuck. */
     public static boolean protectedAt(Field field, Point feet, Point eye) {
         return protectedAt(field, feet, eye, RADIUS);

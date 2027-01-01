@@ -145,9 +145,26 @@ final class ForwardHold {
                     && available.test(f);
         }, lane, radius);
         if (foot == null) return null;
+        return claim(target, here, CoverField.center(foot), now);
+    }
+
+    Vec3 beginSlope(Field field, java.util.List<HillBound.Step> steps, UUID target, Vec3 here, ShortRangeCombat.Contact report, long now,
+                    double outer, double speed, Predicate<Foot> available, boolean scout) {
+        if (assigned(now) || target == null || report == null || !report.primary() || !report.visual()
+                || !report.current(now) || now - report.seenAt() > 12) return null;
+        var goal = HillBound.find(field, steps, here, report.point(), available,
+                g -> g.subtract(report.point()).horizontalDistance() > outer
+                        && ShortRangeCombat.safe(here, report, g, speed, now) ? g : null);
+        if (goal == null) return null;
+        clear();
+        opening = scout;
+        return claim(target, here, goal, now);
+    }
+
+    private Vec3 claim(UUID target, Vec3 here, Vec3 goal, long now) {
         focus = target;
         advancing = true;
-        station = CoverField.center(foot);
+        station = goal;
         nextSurvey = now; // sample real danger before the first possible arrival
         leaseUntil = now + 8;
         approachUntil = now + 80 + 14L * (long) Math.ceil(here.distanceTo(station));

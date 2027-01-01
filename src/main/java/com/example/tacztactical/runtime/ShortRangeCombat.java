@@ -581,6 +581,30 @@ final class ShortRangeCombat {
         java.util.function.Predicate<Foot> lane = f -> ForwardHold.lane(level, e, p, f, report.point(), range);
         var goal = opening ? post.beginOpening(field, e.target, p.position(), report, now, band.outer(), speed, free, lane)
                 : post.begin(field, e.target, p.position(), report, now, band.outer(), speed, free, lane);
+        // The flat search cannot see a tuck on another contour. Only spend an already granted
+        // short-gun slot, and never displace a different scout or create a firing assignment.
+        if (goal == null && e.arena && e.rival != null && !e.playerMode() && e.phase.localRecovery()
+                && !e.withdrawing() && !e.paused() && !e.waiting() && !post.assigned(now)
+                && report.visual() && report.primary() && now - report.seenAt() <= 12 && e.captain != null
+                && SupportStation.hasPartner(level, e, m, p, now)
+                && posts.entrySet().stream().noneMatch(a -> a.getKey() != m && a.getValue().assigned(now)
+                        && !a.getValue().parked())) {
+            var gun = TaczGunAdapter.snapshot(p).orElse(null);
+            var captain = SquadManager.loaded(level, e, e.captain);
+            if (captain != null && captain.isAlive() && !captain.isNoAi() && TeamPhaseDirector.fit(captain)
+                    && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p))
+                    && gun != null && gun.gunId() != null && gun.gunId().toString().equals(m.weapon)
+                    && TeamPhaseDirector.ready(m, p, gun, now)
+                    && HillBound.allowed(e.phase.localRecovery(), report.current(now), TeamPhaseDirector.fit(p),
+                    gun.reloading() || m.reloadStarted >= 0 || m.needsDraw || m.peek != null || m.wounded.active(),
+                    gun.loadedRounds(), m.hurtUntil > now || TeamPhaseDirector.pinned(m, now)
+                    || ForwardHold.crossing(level, e, p, report.point()) && !ForwardHold.accompanied(level, e, m, p, report.point()))) {
+                var start = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
+                goal = post.beginSlope(field, field.slopeSteps(start), e.target, p.position(), report, now,
+                        band.outer(), speed, f -> free.test(f) && SquadCoordinationPolicy.inCommandRange(true,
+                        captain.position().distanceToSqr(CoverField.center(f))), opening);
+            }
+        }
         if (goal == null) {
             TacticalTrace.log(level, e, m, "STRONGPOINT_WAIT", "pos", p.position(), "report", report.point());
             return false;
