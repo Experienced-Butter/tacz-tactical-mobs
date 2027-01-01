@@ -18,7 +18,14 @@ final class MonsterDefense {
 
     private record Sight(Mob mob, Vec3 point, double distanceSq) {}
 
+    // PATROL has no formal opponent. Do not create or borrow PvP intelligence for a monster.
+    static TacticAdvisor.Advice aimAdvice(Encounter.Member m, long now) {
+        return m.local == null ? TacticAdvisor.CAUTIOUS_MID : TacticAdvisor.advise(m.local.primary(now));
+    }
+
     boolean tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        // GunnerBrain samples a missing loadout before dispatch. No sample means no trigger.
+        if (m.weapon == null) return release(m, p);
         if (p.level() != level || p.isRemoved()) return false;
         if (now < retryAt || shooter != null && sampleAt >= now - 1 && !m.id.equals(shooter)) return false;
         if (m.id.equals(shooter) && sampleAt == now) return true; // A repeated callback cannot restart the aim delay.
@@ -37,10 +44,11 @@ final class MonsterDefense {
         Sight seen = nearest(level, e, m, p, tracking ? victim : null);
         if (seen == null) return release(m, p);
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
-        if (gun == null || !MonsterDefensePolicy.available(active, busy, m.wounded.active(), p.isSprinting(),
+        if (gun == null || gun.gunId() == null) return release(m, p);
+        if (!MonsterDefensePolicy.available(active, busy, m.wounded.active(), p.isSprinting(),
                 gun.reloading() || gun.bolting() || gun.needsBolt() || gun.drawCooldownMs() > 0,
                 gun.loadedRounds(), gun.canFire(), gun.shootCooldownMs())) {
-            if (gun != null && !e.arena && (gun.needsBolt() || gun.loadedRounds() == 0))
+            if (!e.arena && (gun.needsBolt() || gun.loadedRounds() == 0))
                 FireControl.service(level, e, m, p, now, false);
             return release(m, p);
         }
@@ -58,7 +66,7 @@ final class MonsterDefense {
             raisedAt = now;
         }
         sampleAt = now;
-        int delay = FireControl.delay(e, m, MonsterDefensePolicy.advice(m.local, now), false);
+        int delay = FireControl.delay(e, m, aimAdvice(m, now), false);
         if (now - raisedAt < delay) return true;
 
         // Single checked shot, not a team burst. TaCZ owns the projectile, ammo, cycling and actual damage.

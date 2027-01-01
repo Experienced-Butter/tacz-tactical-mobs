@@ -32,3 +32,7 @@
 - 实际依赖的 FinalizeSpawnEvent.setSpawnCancelled 委托 Mob.setSpawnCancelled；后者若 isAddedToLevel 为真则抛 UnsupportedOperationException。增援两入口共用的判断现在先跳过迟到、异世界、已移除或坐标非有限的回调，正常待生成实体仍按原规则处理，不追溯删除入世实体。清理仇恨也跳过已移除怪物。
 - 新增 MonsterCallbackPolicyTest，直接验证停止追击的必要条件、合法目标与其他走路任务保留、重复回调、生成生命周期、空目标和玩家/动物/战术与非战术 Pillager 的方向边界。它测试生产策略，不模拟完整事件总线。复核未发现需要改动正式交火、TaCZ 击发或伤害规则的证据。
 - 在隔离工作树再次执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`，退出码 0，7 个任务执行，153 套件、932 项，失败/错误/跳过均 0。JAR 920940 字节，SHA-256 `5FF896C54AD7B0B642F39102F5A77A5AA01C0FFF02CEDFC2D408382611BCEE39`。仍未启动游戏。
+
+## 主线专服 PATROL 崩溃回归
+
+主线反馈基线 `840a1f1` 普通巡逻遭遇僵尸、骷髅和蜘蛛后，MonsterDefense.tick 在计算瞄准延迟时对空的 m.local 调用 primary。该字段是正式对手的武器情报，巡逻和脱战时为空是合法状态，与本人是否持枪无关。现在缺情报采用 CAUTIOUS_MID，仍经过正常 FireControl.delay、射线复核及 TaCZ；不建立虚假对手。未采到本人装备、快照缺失或枪 ID 无效则放弃本次自卫，无 FIRE 或 TEAM_SHOT。MonsterPatrolRegressionTest 直接调用无情报的瞄准策略与未装备的 tick，修复后需主线专服复测。

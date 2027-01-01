@@ -36,7 +36,8 @@ final class GunnerBrain {
 
     static void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int index) {
         // Restored members have no transient loadout yet. Sample before their first movement or aim.
-        if (m.weapon == null) TaczGunAdapter.snapshot(p).ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
+        if (m.weapon == null) TaczGunAdapter.snapshot(p).filter(state -> state.gunId() != null)
+                .ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
         if (m.wounded.tick(level, e, m, p, now)) return;
         maintainRunGait(level, e, m, p, now);
         if (e.arena && e.conflict.execute(level, e, m, p, now)) return;
