@@ -55,7 +55,7 @@ public final class OpenProne {
     }
 
     private static boolean free(Encounter e, Encounter.Member m, Pillager p) {
-        boolean assigned = m.peek != null || m.terrain.stepping()
+        boolean assigned = m.peek != null || m.terrain.stepping() || e.shortRange.forwardAssigned(m, p.level().getGameTime())
                 || e.arena && (e.phase.sortie(m.id) != null || e.conflict.evacuating(m.id));
         Intent intent = m.needsDraw && !e.waiting() && !e.paused() ? Intent.OTHER
                 : m.aiming ? Intent.AIM : Intent.STANDBY;

@@ -15,8 +15,10 @@ import java.util.function.Predicate;
 final class ForwardHold {
     static final int ACQUIRE_RADIUS = 12;
     private UUID focus;
-    private Vec3 station;
-    private long started, arrived = -1, nextSurvey, crossedAt = -1;
+    private Vec3 station, occupied;
+    private Risk sampled;
+    private long approachUntil, arrived = -1, nextSurvey, crossedAt = -1;
+    private long leaseUntil, brakeUntil, invalidSince = -1, blockedSince = -1;
 
     record Risk(boolean crossed, boolean open, boolean hurt, boolean low, boolean support, boolean buddy) {
         // A gun with a lane in the rear is not a replacement at this wall. Give it time
@@ -86,110 +88,160 @@ final class ForwardHold {
         return delta.x * axis.x + delta.z * axis.z <= .45 * axis.horizontalDistance();
     }
 
+    boolean assigned(long now) {
+        return station != null && now <= leaseUntil || now < brakeUntil;
+    }
+
     boolean claims(Vec3 goal, long now) {
-        return station != null && now <= nextSurvey && station.distanceToSqr(goal) < 1;
+        return station != null && assigned(now) && (station.distanceToSqr(goal) < 1
+                || occupied != null && BlockPos.containing(occupied).equals(BlockPos.containing(goal)));
     }
 
     // Publish only the occupied, protected footprint; never advertise an approach as fire support.
-    Vec3 pivot(long now, UUID target, CoverField field, Vec3 feet, Vec3 point) {
-        return station != null && arrived >= 0 && now >= arrived && now <= nextSurvey && focus.equals(target)
-                && atPost(field, feet, station, point) ? station : null;
+    Vec3 pivot(long now, UUID target, com.example.tacztactical.core.cover.CoverTactics.Field field,
+               Vec3 feet, Vec3 point) {
+        return occupied != null && invalidSince < 0 && now >= arrived && now <= nextSurvey && focus.equals(target)
+                && BlockPos.containing(occupied).equals(BlockPos.containing(feet))
+                && atPost(field, feet, station, point) ? feet : null;
     }
 
     void clear() {
-        station = null;
-        arrived = crossedAt = -1;
+        station = occupied = null;
+        arrived = crossedAt = invalidSince = blockedSince = -1;
     }
 
     void failed(long now) {
         clear();
-        nextSurvey = now + 8;
+        brakeUntil = nextSurvey = now + 8;
     }
 
-    /** Null leaves the normal approach untouched. While deployed, recheck actual protection every tick. */
+    // A rejected navigation sample is not proof that the wall disappeared. Stop before retrying.
+    void route(long now, boolean accepted) {
+        if (accepted) blockedSince = -1;
+        else if (blockedSince < 0) blockedSince = now;
+        else if (now - blockedSince >= 12) failed(now);
+    }
+
+    /** Null while assigned means brake, not permission to fall through to ADVANCE. */
     Vec3 choose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                 ShortRangeCombat.Contact report, double outer, double areaRange, Predicate<Vec3> support,
                 Predicate<Vec3> free) {
         var here = p.position();
-        if (!e.arena || e.target == null || now < e.threatUntil || !forward(e.anchor, here, report, now, outer)) {
+        if (!e.arena || e.target == null || report == null || !report.current(now)) {
             clear();
             return null;
         }
-        if (!e.target.equals(focus)) {
-            // A new visible rival on the same side does not erase physical possession.
-            // The geometry, occupancy and approach path below are checked against the new ray.
-            crossedAt = -1;
-            focus = e.target;
-            if (station != null) nextSurvey = now;
-        }
-        if (station == null && now < nextSurvey) return null;
+        if (station == null && (now < nextSurvey || now < e.threatUntil || !forward(e.anchor, here, report, now, outer)))
+            return null;
         var map = SquadManager.get(level).arena.terrain();
         var point = report.point();
         var field = CoverFront.field(level, e);
         if (map == null || !HazardSensor.cool(level, p.blockPosition())) {
-            clear();
+            if (station != null) failed(now);
             return null;
         }
-        if (station != null) {
-            double reach = here.distanceTo(station);
-            long budget = 80 + 14L * (long) Math.ceil(reach);
-            if (!CoverFront.protectedAt(field, station, point) || reach > ACQUIRE_RADIUS + 1
-                    || arrived < 0 && now - started > budget) {
-                failed(now);
-                return null;
-            }
-            if (arrived >= 0 && !atPost(field, here, station, point)) {
-                arrived = -1;
-                started = now;
-            }
-            if (arrived < 0 && atPost(field, here, station, point)) {
-                arrived = now;
-                TacticalTrace.log(level, e, m, "FORWARD_HOLD", "pos", here, "goal", station,
-                        "report", point, "age", now - report.seenAt(), "distance", p.getEyePosition().distanceTo(point),
-                        "lane", FireControl.lane(level, e, p, point));
-            }
-            if (now < nextSurvey) return station;
-        }
-        nextSurvey = now + 4;
         Predicate<Foot> available = f -> free.test(CoverField.center(f))
                 && CoverFront.available(level, e, m, p, map, field, f, now);
-        if (station == null) {
-            var foot = CoverSide.foothold(field, CoverFront.point(here), CoverFront.point(point), available, f -> {
-                var muzzle = CoverField.center(f).add(0, p.getEyeHeight(), 0);
-                return muzzle.distanceTo(point) <= areaRange && Perception.loadedBetween(level, muzzle, point)
-                        && FireControl.laneFrom(level, e, p, muzzle, point);
-            }, ACQUIRE_RADIUS);
+        boolean selecting = station == null;
+        long previousArrival = arrived;
+        var goal = update(field, e.target, here, report, now, e.threatUntil, m.slot, available, f -> {
+            var muzzle = CoverField.center(f).add(0, p.getEyeHeight(), 0);
+            return muzzle.distanceTo(point) <= areaRange && Perception.loadedBetween(level, muzzle, point)
+                    && FireControl.laneFrom(level, e, p, muzzle, point);
+        }, base -> {
+            if (crossing(level, e, p, point)) crossedAt = now;
+            var next = ShortRangeCombat.waypoint(base, point, outer, m.slot);
+            boolean open = next.subtract(base).horizontalDistanceSqr() >= 4 && !CoverFront.protectedAt(field, next, point);
+            return new Risk(ShortRangePolicy.fresh(now, crossedAt, 20), open, now < m.hurtUntil,
+                    SquadTactics.health(p) <= .5, support.test(base), accompanied(level, e, m, p, point));
+        });
+        if (selecting && goal != null) TacticalTrace.log(level, e, m, "FORWARD_APPROACH", "pos", here,
+                "goal", goal, "report", point, "age", now - report.seenAt(), "risk", sampled);
+        if (previousArrival < 0 && arrived >= 0) TacticalTrace.log(level, e, m, "FORWARD_HOLD", "pos", here,
+                "goal", station, "pivot", occupied, "report", point, "age", now - report.seenAt(),
+                "distance", p.getEyePosition().distanceTo(point), "lane", FireControl.lane(level, e, p, point));
+        if (!selecting && station == null) TacticalTrace.log(level, e, m,
+                nextSurvey > brakeUntil ? "ADVANCE_RESUME" : "FORWARD_BRAKE", "pos", here,
+                "settled", previousArrival < 0 ? 0 : now - previousArrival, "risk", sampled, "brakeUntil", brakeUntil);
+        return goal;
+    }
+
+    /** Same transition for local and ordered movement. Only the initial survey needs a danger trigger. */
+    Vec3 update(com.example.tacztactical.core.cover.CoverTactics.Field field, UUID target, Vec3 here,
+                ShortRangeCombat.Contact report, long now, long threatUntil, int slot, Predicate<Foot> available,
+                Predicate<Foot> lane, java.util.function.Function<Vec3, Risk> risk) {
+        if (target == null || report == null || !report.current(now)) return null;
+        if (station != null && now > leaseUntil) clear();
+        var point = report.point();
+        boolean selecting = station == null;
+        if (selecting && (now < nextSurvey || now < threatUntil)) return null;
+        if (!target.equals(focus)) {
+            focus = target;
+            crossedAt = -1;
+            nextSurvey = now;
+        }
+        boolean survey = now >= nextSurvey;
+        if (survey) nextSurvey = now + 4;
+        if (selecting) {
+            var foot = CoverSide.foothold(field, CoverFront.point(here), CoverFront.point(point), available, lane, ACQUIRE_RADIUS);
             if (foot == null) return null;
             station = CoverField.center(foot);
-            started = now;
-        } else {
-            var b = BlockPos.containing(station);
-            if (!available.test(new Foot(b.getX(), b.getY(), b.getZ()))) {
-                failed(now);
-                return null;
-            }
+            sampled = risk.apply(station);
+            if (!sampled.consolidate(0, slot)) { clear(); return null; }
+            approachUntil = now + 80 + 14L * (long) Math.ceil(here.distanceTo(station));
         }
-        if (crossing(level, e, p, point)) crossedAt = now;
-        var next = ShortRangeCombat.waypoint(station, point, outer, m.slot);
-        boolean open = next.subtract(station).horizontalDistanceSqr() >= 4 && !CoverFront.protectedAt(field, next, point);
-        var risk = new Risk(ShortRangePolicy.fresh(now, crossedAt, 20), open, now < m.hurtUntil,
-                SquadTactics.health(p) <= .5, support.test(station), accompanied(level, e, m, p, point));
-        long settled = arrived < 0 ? 0 : now - arrived;
-        if (!risk.consolidate(settled, m.slot)) {
-            if (now > started) {
-                TacticalTrace.log(level, e, m, "ADVANCE_RESUME", "pos", here, "goal", station,
-                        "settled", settled, "risk", risk);
-                nextSurvey = now + 20;
-            }
-            clear();
-        } else if (now == started) {
-            TacticalTrace.log(level, e, m, "FORWARD_APPROACH", "pos", here, "goal", station,
-                    "report", point, "age", now - report.seenAt(), "risk", risk);
+        leaseUntil = now + 8;
+        if (here.distanceTo(station) > ACQUIRE_RADIUS + 1 || arrived < 0 && now > approachUntil) {
+            failed(now);
+            return null;
+        }
+        // Never move or publish through a bad ray. A momentary obstruction may recover in place.
+        if (!CoverSide.protectedAt(field, CoverFront.point(station), CoverFront.point(point))
+                || (survey || invalidSince >= 0) && !available.test(foot(station))) {
+            if (invalidSince < 0) invalidSince = now;
+            else if (now - invalidSince >= 8) failed(now);
+            return null;
+        }
+        invalidSince = -1;
+        boolean parked = atPost(field, here, station, point) && available.test(foot(here));
+        if (parked) {
+            if (arrived < 0) arrived = now;
+            occupied = here;
+            blockedSince = -1;
+        } else if (arrived >= 0) {
+            occupied = null;
+            arrived = -1;
+            approachUntil = now + 80;
+        }
+        if (survey && !selecting) sampled = risk.apply(parked ? here : station);
+        if (parked && !retain(sampled, now - arrived, slot)) {
+            failed(now);
+            nextSurvey = now + 20; // finite brake, then hand back before another survey
+            return null;
         }
         return station;
     }
 
-    static boolean atPost(CoverField field, Vec3 here, Vec3 goal, Vec3 point) {
-        return BlockPos.containing(here).equals(BlockPos.containing(goal)) && CoverFront.protectedAt(field, here, point);
+    boolean parked() { return occupied != null && invalidSince < 0; }
+
+    static boolean retain(Risk risk, long settled, int slot) {
+        int minimum = risk.support() ? 20 : 64 + Math.floorMod(slot, 4) * 4;
+        return settled < minimum || settled < 120 && risk.consolidate(settled, slot);
+    }
+
+    private static Foot foot(Vec3 pos) {
+        var b = BlockPos.containing(pos);
+        return new Foot(b.getX(), b.getY(), b.getZ());
+    }
+
+    static boolean atPost(com.example.tacztactical.core.cover.CoverTactics.Field field, Vec3 here, Vec3 goal, Vec3 point) {
+        if (point == null || Math.abs(here.y - goal.y) > .25 || here.distanceToSqr(goal) > 1.25 * 1.25
+                || !bounded(here, goal, point)) return false;
+        var a = foot(here);
+        var b = foot(goal);
+        return a.y() == b.y() && Math.abs(a.x() - b.x()) + Math.abs(a.z() - b.z()) <= 1
+                && field.walkable(a) && field.walkable(b)
+                && CoverSide.protectedAt(field, CoverFront.point(goal), CoverFront.point(point))
+                && CoverSide.protectedAt(field, CoverFront.point(here), CoverFront.point(point));
     }
 }

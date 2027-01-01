@@ -3284,6 +3284,10 @@ final class TeamPhaseDirector {
             return true;
         }
         var a = order(m.id);
+        // Continue an existing short-gun station, never start an unassigned push on a fire order.
+        // MOVE still checks its real support floor in move(); emergencies and reloads retain priority.
+        if (!emergency && !evading.contains(m.id) && (a == null || a.duty() == SUPPRESS || a.duty() == OVERWATCH)
+                && e.shortRange.forwardAssigned(m, now) && e.shortRange.forwardHold(level, e, m, p, now, true)) return true;
         if (!checkedDefence && a == null && defend(level, e, m, p, now)) return true;
         if (a != null && a.duty() == OVERWATCH && (m.role == Role.RIFLEMAN || m.role == Role.MACHINE_GUNNER)
                 && defend(level, e, m, p, now)) return true;

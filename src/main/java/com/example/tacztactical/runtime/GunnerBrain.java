@@ -318,7 +318,7 @@ final class GunnerBrain {
             else stop(m, p);
             return;
         }
-        if (e.arena && e.target != null && now >= e.holdUntil && now >= e.threatUntil
+        if (e.arena && e.target != null && now >= e.holdUntil
                 && e.shortRange.forwardHold(level, e, m, p, now, true)) return;
         boolean open = e.environment.kind() == EnvironmentKind.OPEN;
         var directive = e.directiveFor(now, linked);

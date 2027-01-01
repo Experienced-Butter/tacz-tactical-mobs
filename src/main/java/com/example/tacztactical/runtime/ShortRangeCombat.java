@@ -83,14 +83,25 @@ final class ShortRangeCombat {
     private final Map<Encounter.Member, Leg> legs = new WeakHashMap<>();
     private final Map<Encounter.Member, ForwardHold> posts = new WeakHashMap<>();
 
+    boolean forwardAssigned(Encounter.Member m, long now) {
+        var post = posts.get(m);
+        return post != null && post.assigned(now);
+    }
+
+    static boolean forwardReady(Contact report, long now, int rounds, boolean reloading, boolean wounded) {
+        return report != null && report.current(now) && rounds > 0 && !reloading && !wounded;
+    }
+
     Vec3 pivot(Encounter e, Encounter.Member m, Pillager actor, CoverField field, Vec3 point, long now) {
         var post = posts.get(m);
-        if (post == null || m.peek != null || m.wounded.active() || m.reloadStarted >= 0 || m.needsDraw) return null;
+        if (post == null || m.peek != null || m.needsDraw || !actor.isAlive() || actor.isNoAi()
+                || !ShortRangePolicy.shortGun(m.role) || !TeamPhaseDirector.fit(actor)) return null;
         var position = post.pivot(now, e.target, field, actor.position(), point);
         if (position == null) return null;
         var gun = TaczGunAdapter.snapshot(actor).orElse(null);
-        return gun != null && !gun.reloading() && gun.loadedRounds() > 0 && gun.gunId() != null
-                && gun.gunId().toString().equals(m.weapon) ? position : null;
+        return gun != null && gun.gunId() != null && gun.gunId().toString().equals(m.weapon)
+                && forwardReady(contact(e, m, now), now, gun.loadedRounds(), gun.reloading() || m.reloadStarted >= 0,
+                m.wounded.active()) ? position : null;
     }
 
     private record Leg(Vec3 goal, Path vanilla) {
@@ -165,6 +176,8 @@ final class ShortRangeCombat {
             posts.remove(m);
             return release(m, p);
         }
+        // A changing support verdict or a completed terrain leg must not discard the last WALK step.
+        if (forwardAssigned(m, now) && forwardHold(level, e, m, p, now, managed)) return true;
         var captain = e.captain == null ? null : SquadManager.loaded(level, e, e.captain);
         boolean present = captain != null && captain.isAlive() && e.members.containsKey(e.captain)
                 && e.members.get(e.captain).role == com.example.tacztactical.core.Role.CAPTAIN;
@@ -185,7 +198,7 @@ final class ShortRangeCombat {
         if (m.peek != null || leg != null && !leg.owned(m, p)) return release(m, p);
         var primary = contact(e, m, now);
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        boolean valid = g != null && !g.reloading() && !m.needsDraw
+        boolean valid = g != null && g.gunId() != null && !g.reloading() && !m.needsDraw
                 && validCloseGun(g.gunId().toString(), g.capacity(), g.magazine());
         if (m.reloadStarted >= 0 || !valid || g.loadedRounds() <= 0) {
             posts.remove(m);
@@ -227,7 +240,7 @@ final class ShortRangeCombat {
         if (e.arena && !near && report.current(now) && approach == Approach.RUN
                 && (mode == Mode.ADVANCE || unassigned && mode == Mode.TEAM)) {
             if (holdForward(level, e, m, p, now, report, band, g, distance, managed)) return true;
-        } else posts.remove(m);
+        } else if (near || !report.current(now)) posts.remove(m);
         if (mode == Mode.TEAM) {
             release(m, p);
             // Leave personal close shots, peeks and ordinary movement to their existing owners.
@@ -281,14 +294,23 @@ final class ShortRangeCombat {
 
     /** Team FLANK/MOVE may still drive a short gun, but never through an occupied forward cover. */
     boolean forwardHold(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean managed) {
-        if (!e.arena || !ShortRangePolicy.shortGun(m.role) || m.wounded.active() || m.reloadStarted >= 0
-                || m.needsDraw || m.peek != null) return false;
+        if (!e.arena || !ShortRangePolicy.shortGun(m.role)) return false;
+        if (m.wounded.active() || m.reloadStarted >= 0 || m.needsDraw || m.peek != null
+                || !TeamPhaseDirector.fit(p) || e.withdrawing() || e.paused() || e.waiting()
+                || now < m.relocateUntil || e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) {
+            posts.remove(m);
+            return false;
+        }
         var primary = contact(e, m, now);
         if (primary == null || !primary.current(now)) return false;
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        if (g == null || !validCloseGun(g.gunId() == null ? "" : g.gunId().toString(), g.capacity(), g.magazine())) return false;
+        if (g == null || g.gunId() == null || !validCloseGun(g.gunId().toString(), g.capacity(), g.magazine())) {
+            posts.remove(m);
+            return false;
+        }
         int range = FireControl.range(m.role, e.environment);
         var band = EngagementBand.estimate(m.role, Perception.classify(m.weapon), m.handling(), g.capacity(), range);
+        if (forwardAssigned(m, now)) primary = localContact(level, e, p, primary, band, now);
         return holdForward(level, e, m, p, now, primary, band, g,
                 p.getEyePosition().distanceTo(primary.point()), managed);
     }
@@ -296,9 +318,9 @@ final class ShortRangeCombat {
     private boolean holdForward(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                                 Contact report, EngagementBand band, TaczGunAdapter.State g, double distance,
                                 boolean managed) {
-        if (!e.arena || report == null || !report.current(now) || distance <= band.outer()
-                || m.wounded.active() || m.reloadStarted >= 0 || m.needsDraw || m.peek != null
-                || g == null || g.reloading() || g.loadedRounds() <= 0 || g.gunId() == null
+        if (!e.arena || !Double.isFinite(distance) || distance <= band.outer() || m.needsDraw || m.peek != null
+                || g == null || g.gunId() == null || !g.gunId().toString().equals(m.weapon)
+                || !forwardReady(report, now, g.loadedRounds(), g.reloading() || m.reloadStarted >= 0, m.wounded.active())
                 || !validCloseGun(g.gunId().toString(), g.capacity(), g.magazine())) {
             posts.remove(m);
             return false;
@@ -310,16 +332,24 @@ final class ShortRangeCombat {
                 pivot -> supportedAtPivot(level, e, m, pivot, report.point(), now),
                 point -> posts.entrySet().stream().noneMatch(entry -> entry.getKey() != m
                         && entry.getValue().claims(point, now)));
-        if (goal == null) return false;
-        boolean parked = ForwardHold.atPost(CoverFront.field(level, e), p.position(), goal, report.point());
-        if (parked) stop(m, p);
-        else if (!walkToPost(level, e, m, p, now, goal, report, Math.max(p.getDeltaMovement().horizontalDistance(), 0.2))) {
-            post.failed(now);
+        if (goal == null && !post.assigned(now)) return false;
+        OpenProne.release(p);
+        m.nextMove = now;
+        if (goal == null) {
             stop(m, p);
-            m.nextMove = now;
             return true;
         }
-        m.nextMove = now;
+        boolean parked = post.parked();
+        if (parked) stop(m, p);
+        else {
+            boolean moved = walkToPost(level, e, m, p, now, goal, report, Math.max(p.getDeltaMovement().horizontalDistance(), .2));
+            post.route(now, moved);
+            if (!moved) {
+                stop(m, p);
+                return true;
+            }
+        }
+        distance = p.getEyePosition().distanceTo(report.point());
         if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
         if (parked && report.primary() && distance <= range && FireControl.clearShot(level, e, m, p, now)) {
             raise(m, p, m.sight, now);
