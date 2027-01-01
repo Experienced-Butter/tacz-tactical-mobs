@@ -23,3 +23,14 @@
 主线接续修复了两点：`TeamPhaseDirector.ammo`原private导致`serviceWounded`编译失败，改为包内静态复用同一合法性判断；旧`AssaultOverrunTest`锁定源码原句`if (personal == null && !ShortRangePolicy.shortGun(m.role))`，将wounded例外放到内部条件，原断言未改且行为仍确保伤员不写支援回执。
 
 未启动游戏；纯策略与合成快照测试不等于Minecraft/TaCZ世界内完整时序。需下一局实机核对：重伤者在真实地图上能生成RUN后翼路径、到站后由OpenProne真实降低身位、手枪/霰弹等也出现真实压制FIRE并耗弹/冷却；空匣真实换弹无免费弹；无指挥时路径确实停止原地死战；队长死亡/恢复原子切换；重伤者不从minimumFire/有效支援中消失错误；不读隐藏/过期目标、不穿友军、不伪造FIRE/压制/回执。降级/不可达/追不上后翼的实机比例也需日志量化。
+
+## 首次实机边界（r47）
+
+主线集成 `c8094b7` 后首局，同一 Redstone Ready 超平坦世界：`docs/astra/visible-r47-wounded-897c92.log`，RED_WIN1335红4蓝0；红325发23中、蓝125发17中；红换弹6次、蓝1次；FIRE450、TEAM_SHOT110、OPEN_PRONE91。全局`WOUNDED_RETREAT=6`、`WOUNDED_REAR=4`、`WOUNDED_NO_ROUTE=3`、`WOUNDED_LAST_STAND=3`，真实`FIRE wounded=true result=SUCCESS`共204发（并非选择/尝试计数）：
+
+- 红MG41ffb2：92869`WOUNDED_RETREAT`，positions24.48,87.72→92912到35.45,82.73进入`WOUNDED_REAR`；92935–93489以M249真实`SUPPRESSIVE wounded=true`共92发；93151空匣真实`RELOAD_START`，93303`RELOAD_DONE rounds=75`，之后继续压制，93493阵亡。验证真实RUN后撤/后翼压制/真实弹耗/真实换弹。
+- 红步枪5ec6bd：后撤到(-29.45,95.31)后`WOUNDED_REAR`，93443–93509真实M4A1压制17发；93510 issuer变空转`WOUNDED_LAST_STAND`（有效指挥消失，停止后撤）；之后无新射击（该成员随后阵亡/无可射窗口，不能算死战持续输出正例）。
+- 红步枪49e20f：后撤到(17.38,77.74)后REAR，93573–93924真实压制65发；蓝霰弹c1fb55：后撤到(15.44,92.30)后REAR，93688–93885真实M1014压制12发。说明不是只有MG/步枪，霰弹也可在重伤后翼真实压制。
+- 无指挥死战：红步枪a4684c在93721 `WOUNDED_LAST_STAND issuer=-`后，93735–93922真实AIMED_FIRE18发（按步枪特性）；红MG12b0c4也在93521 LAST_STAND但本局未见其wounded FIRE，可能受真实伤重/空匣/遮挡/死亡限制，不能声称所有LAST_STAND都开火。
+- 未通过/待验：红突击b7bc7b、蓝突击f17656、蓝霰弹24da79进入`WOUNDED_NO_ROUTE`后本局没有`wounded=true`实弹即阵亡；手枪/ASSAULTER的重伤压制尚无实机正例，只有纯策略/共享压制路径覆盖。NO_ROUTE可能是真实路径不安全/占点/时间窗短/随后阵亡，需更多局量化，不能把这些列作成功。另`OPEN_PRONE`只是真实卧姿事件，不能单凭数量证明对应每次压制；压制FIRE的`wounded=true/suppress=true`才是成功实弹证据。
+- 本局红胜不能全归重伤机制；它证明规则在真实世界能跑通关键正链，但红队胜率、不同武器/降级比例、多人同时重伤吞吐与性能仍需多局复核。
