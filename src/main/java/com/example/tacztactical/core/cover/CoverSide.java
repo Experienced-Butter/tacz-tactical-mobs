@@ -51,6 +51,40 @@ public final class CoverSide {
         return hit != null && hit.x() == x && hit.z() == z && field.walkable(tuck);
     }
 
+    /** A nearby wall still AHEAD of the mover. Never fetch a refuge from a wall already passed.
+     * Prefer an abdominal shield with a clear standing shot, then a firing shoulder, then a tuck.
+     * Runtime supplies dry travel, occupancy and actual weapon/lane checks, not just voxel visibility. */
+    public static Foot foothold(Field field, Point feet, Point eye, Predicate<Foot> available, Predicate<Foot> lane) {
+        if (eye == null) return null;
+        double dx = eye.x() - feet.x(), dz = eye.z() - feet.z(), length = Math.hypot(dx, dz);
+        if (!(length > RADIUS)) return null;
+        int cx = (int) Math.floor(feet.x()), cz = (int) Math.floor(feet.z()), y = (int) Math.floor(feet.y());
+        Foot best = null;
+        double score = Double.POSITIVE_INFINITY;
+        for (int x = cx - RADIUS; x <= cx + RADIUS; x++) for (int z = cz - RADIUS; z <= cz + RADIUS; z++) {
+            double rx = x + .5 - feet.x(), rz = z + .5 - feet.z();
+            if (rx * rx + rz * rz > RADIUS * RADIUS || rx * dx + rz * dz < .35 * length
+                    || Math.abs(rx * dz - rz * dx) > 3 * length || !field.hard(x, y, z)) continue;
+            for (var face : FACES) {
+                if (rx * face[0] + rz * face[1] < .5 || dx * face[0] + dz * face[1] < .5 * length) continue;
+                var tuck = new Foot(x - face[0], y, z - face[1]);
+                if (!masks(field, tuck, x, z, eye)) continue;
+                for (int side = -1; side <= 1; side++) {
+                    var goal = new Foot(tuck.x() + side * face[1], y, tuck.z() - side * face[0]);
+                    double gx = goal.x() + .5 - feet.x(), gz = goal.z() + .5 - feet.z();
+                    double distance = Math.hypot(gx, gz);
+                    if (distance > RADIUS || gx * dx + gz * dz < -length || !field.walkable(goal)
+                            || !protectedAt(field, goal.at(0), eye) || !available.test(goal)) continue;
+                    boolean clear = lane.test(goal);
+                    if (side != 0 && !clear) continue;
+                    double cost = distance + (clear ? side == 0 ? 0 : 7 : 14);
+                    if (cost < score) { best = goal; score = cost; }
+                }
+            }
+        }
+        return best;
+    }
+
     /** Non-empty only on the exposed side. Every witness is a real, dry hide behind the SAME wall. */
     public static List<Foot> behind(Field field, Point feet, Point eye) {
         if (eye == null || protectedAt(field, feet, eye)) return List.of();

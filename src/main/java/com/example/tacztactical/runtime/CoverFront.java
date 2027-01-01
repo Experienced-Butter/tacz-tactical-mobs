@@ -74,7 +74,7 @@ final class CoverFront {
         return false;
     }
 
-    private static boolean available(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+    static boolean available(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                      TerrainMap map, CoverField field, Foot f, long now) {
         int x = p.getBlockX() - map.originX(), z = p.getBlockZ() - map.originZ();
         return map.ground(x, z) && field.walkable(f) && map.dryConnected(map.index(x, z), field.index(f))

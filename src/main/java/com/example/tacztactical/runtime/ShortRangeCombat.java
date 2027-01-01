@@ -81,6 +81,7 @@ final class ShortRangeCombat {
 
     // Runtime only. A replaced terrain order or vanilla path belongs to the new controller.
     private final Map<Encounter.Member, Leg> legs = new WeakHashMap<>();
+    private final Map<Encounter.Member, ForwardHold> posts = new WeakHashMap<>();
 
     private record Leg(Vec3 goal, Path vanilla) {
         boolean owned(Encounter.Member m, Pillager p) {
@@ -172,6 +173,7 @@ final class ShortRangeCombat {
         boolean valid = g != null && !g.reloading() && !m.needsDraw
                 && validCloseGun(g.gunId().toString(), g.capacity(), g.magazine());
         if (m.reloadStarted >= 0 || !valid || g.loadedRounds() <= 0) {
+            posts.remove(m);
             boolean empty = primary != null && valid && g.loadedRounds() == 0;
             if (reloadStep(m, owner, e.arena, empty, () -> stop(m, p), () -> {
                 FireControl.observeLoadout(level, e, m, g);
@@ -220,6 +222,36 @@ final class ShortRangeCombat {
                 TacticalTrace.log(level, e, m, "SHORT_RANGE_INDEPENDENT", "mode", mode, "captainLost", !present,
                         "distance", distance, "outer", band.outer(), "pos", p.position());
             }
+            // This is an alternative to LOCAL RUN only. Formal orders, close defence, reload,
+            // current peeks and replacement routes all retain their earlier ownership checks.
+            if (e.arena && mode == Mode.ADVANCE && approach == Approach.RUN) {
+                var post = posts.computeIfAbsent(m, ignored -> new ForwardHold());
+                var goal = post.choose(level, e, m, p, now, report, band.outer(), Math.max(range, areaRange),
+                        () -> report.primary() && e.lastSeen != null && observe(level, e, now, report.point()).values()
+                                .stream().anyMatch(sample -> sample.state() == SupportWindow.State.LANE),
+                        point -> posts.entrySet().stream().noneMatch(entry -> entry.getKey() != m
+                                && entry.getValue().claims(point, now)));
+                if (goal != null) {
+                    boolean parked = ForwardHold.atPost(CoverFront.field(level, e), p.position(), goal, report.point());
+                    if (parked) stop(m, p);
+                    else if (!walkToPost(level, e, m, p, now, goal, report, speed)) {
+                        post.failed(now);
+                        stop(m, p);
+                        m.nextMove = now;
+                        return true;
+                    }
+                    m.nextMove = now;
+                    if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
+                    if (parked && report.primary() && distance <= range && FireControl.clearShot(level, e, m, p, now)) {
+                        raise(m, p, m.sight, now);
+                        FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
+                        return true;
+                    }
+                    // Keep the original reserve, cooldown, lane and physical trigger below, including on WALK.
+                    raise(m, p, report.point(), now);
+                    return directional(level, e, m, p, now, g, report, distance, areaRange, false, mode, managed);
+                }
+            } else posts.remove(m);
             if (mode == Mode.ADVANCE && approach == Approach.RUN
                     && (leg == null || safe(p.position(), report, leg.goal(), speed, now)
                     && safePath(p, report, speed, now))) {
@@ -252,6 +284,25 @@ final class ShortRangeCombat {
                 return true;
             }
         }
+        return directional(level, e, m, p, now, g, report, distance, areaRange, near, mode, managed);
+    }
+
+    private boolean walkToPost(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                               Vec3 goal, Contact report, double speed) {
+        if (!m.terrain.owns(goal)) stop(m, p);
+        if (!m.terrain.toStation(level, e, m, p, goal, MovementState.WALK) || !m.terrain.owns(goal)
+                || m.terrain.stalledStation(goal) || !safePath(p, report, speed, now)) return false;
+        Path path = p.getNavigation().getPath();
+        if (path != null) for (int i = path.getNextNodeIndex(); i < path.getNodeCount(); ++i) {
+            if (!ForwardHold.bounded(path.getEntityPosAtNode(p, i), goal, report.point())) return false;
+        }
+        legs.put(m, new Leg(goal, null));
+        return true;
+    }
+
+    private static boolean directional(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                       TaczGunAdapter.State g, Contact report, double distance, double areaRange,
+                                       boolean near, Mode mode, boolean managed) {
         boolean ready = now >= m.nextShot && now >= m.nextDirectional && TeamPhaseDirector.operable(m, g)
                 && g.canFire() && g.shootCooldownMs() <= 0 && m.movement.canShoot() && !p.isSprinting();
         if (ShortRangePolicy.directional(report.visual(), ready, g.loadedRounds(), g.capacity(), distance,
@@ -296,6 +347,7 @@ final class ShortRangeCombat {
     }
 
     boolean release(Encounter.Member m, Pillager p) {
+        posts.remove(m);
         var leg = legs.remove(m);
         return handoff(m, leg != null && leg.owned(m, p), () -> GunnerBrain.stop(m, p));
     }
