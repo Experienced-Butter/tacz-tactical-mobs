@@ -27,8 +27,13 @@ final class LeaderlessAdvance {
     }
     private final Map<UUID, Leg> legs = new HashMap<>();
 
-    private static boolean longGun(Role role) {
+    static boolean longGun(Role role) {
         return role == Role.RIFLEMAN || role == Role.MACHINE_GUNNER || role == Role.SNIPER;
+    }
+
+    /** With no commander, a dry fit long gun self-services in place instead of waiting for coverers. */
+    static boolean emptyReload(Role role, WeaponCategory weapon, int loadedRounds) {
+        return longGun(role) && weapon != null && weapon != WeaponCategory.CLOSE && loadedRounds == 0;
     }
 
     static boolean wave(Role role, long now, int slot) {

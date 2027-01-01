@@ -39,3 +39,11 @@
 同JAR同条件第二局红`b6e084`蓝`a7683b`，用户在线观察并报告“红队失去统一指挥后长枪哑火、推进短枪贴脸仍不开火”。trace：[visible-r21-multi-regression-b6e084.log](../astra/visible-r21-multi-regression-b6e084.log)。本局**再次自然结束** `BLUE_WIN ticks=1091 redAlive=0 blueAlive=5`；FIRE356条成功，DAMAGE70、DEATH9。蓝还有独立就地换弹`INDEPENDENT_FIELD_RELOAD`真实发起（MP5 `578140` tick529793空匣），但战局529852结束前未见其RELOAD_DONE，不算成功复出；另一条`RELOAD_DONE ddb595 rounds31`不属于该独立请求，不能混算。`LEADER_GUN_ADVANCE/ENGAGE=0`本局未触发。
 
 逐人核对用户观察：红CAPTAIN `f89c6d`直到529822才阵亡，当时`alive=1`；并非队长死后仍有两名长枪。红MG`e58d31`最后一发529467（75成功实弹）、红RIFLEMAN`0a1e91`最后529484（16成功），二人在队长仍活着时已静默；红队长最后529580。红短枪各有阶段实弹（ASSAULTER11d8a1共20最后一发529315；SHOTGUNNER6860d1共5最后529710），之后先后阵亡529733/529713。蓝ASSAULTER`ddb595`在近距529851仍真实AIMED成功并在529852击杀红MG，不能据截图说所有蓝短枪全程peaceful；但用户指出的协同限制泄漏仍成立：当前`LeaderlessAdvance`仅覆盖特定竞技场空闲本地恢复窗口的长枪，不覆盖仍由团队状态/资源/射控门约束而提前停火的所有成员。短枪对动态敌人的报告/位置刷新与贴脸不射的具体截图时点还需实机帧-日志对齐诊断，现有trace不能支持“完全没监测位置”或“全程和平共处”的强断言，也不能据此宣布无问题。目标保持active，继续按用户根因全面审计各停止射击分支。
+
+## 逐人根因后的主线增量：无指挥长枪也独立就地真实换弹
+
+主线进一步读取r20/r21红长枪最后readiness/命令缺口：
+- r20 MG `1a59cb`在527101已真实阵亡，RIFLE `b9aa32`已把30发打空并在527239阵亡；红CAPTAIN527704阵亡后仍存的RIFLE `9f6131`为`rounds=0/30, fit=true, canFire=false, EMPTY`，有18条`TEAM_RELOAD_DENY NO_HARD_COVER empty=true recovery=true`，直到527792阵亡未能装填。它缺的是无指挥后的独立真实换弹，不是新射击授权。
+- r21 MG `e58d31`真实打满75发到`rounds=0/75, fit=true`，有8条`NO_HARD_COVER`；RIFLE `0a1e91`最后为`rounds14/30, fit=false, reasons=HEALTH`，是真实伤重不应当被强制开火。不能把这些全算同一根因。
+
+主线新增：`LeaderlessAdvance.emptyReload`只接受RIFLEMAN/MACHINE_GUNNER/SNIPER、真实非CLOSE枪、已装弹0；`TeamPhaseDirector.execute`只对arena、无captain、存活fit的长枪空匣调用既有`FireControl.startIndependentFieldReload`，装填中停步由现有`pollReload`观察真实`RELOAD_START/DONE/INTERRUPTED`。伤重`fit=false`、短枪、普通召唤/非arena不误触；没有免费补弹、假cover或团队回执。新增1项正负测试。主线强制`test build --offline --rerun-tasks`：**exit0，131套件/812项，0失败/错误/跳过**；JAR **843,023字节**，SHA-256 `6D98593D58F8BA9DE32808C4DD72B5E43A1E7BC457124E9358F70031F27E7596`。**此增量尚未真机验证**；r21 MG当时有名义队长且未到最后无captain阶段，不能假定本补丁会立即覆盖它，仍需下一可见局观察。

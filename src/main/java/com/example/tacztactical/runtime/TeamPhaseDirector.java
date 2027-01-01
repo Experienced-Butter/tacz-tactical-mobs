@@ -2756,6 +2756,10 @@ final class TeamPhaseDirector {
     }
 
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (e.arena && e.captain == null && LeaderlessAdvance.longGun(m.role) && m.reloadStarted >= 0 && p.isAlive()) {
+            GunnerBrain.stop(m, p);
+            return true;
+        }
         // Only an idle, disbanded arena member can own this walk. Release before handing back
         // to an order, a hazard response, normal search, or the existing stationary shoot path.
         if (longGuns.active(m.id) || e.captain == null && LeaderlessAdvance.wave(m.role, now, m.slot)) {
@@ -2767,6 +2771,12 @@ final class TeamPhaseDirector {
             if (free && e.captain == null && !evading.contains(m.id) && !busyRecovery(m, now)) {
                 var seen = e.cover.observed(e.target, now, FRESH);
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
+                if (g != null && p.isAlive() && !p.isNoAi() && fit(p)
+                        && LeaderlessAdvance.emptyReload(m.role, Perception.classify(g.gunId().toString()), g.loadedRounds())) {
+                    GunnerBrain.stop(m, p);
+                    FireControl.startIndependentFieldReload(level, e, m, p, now);
+                    return true;
+                }
                 if (seen != null && e.lastSeen != null && g != null && LeaderlessAdvance.eligible(m.role,
                         Perception.classify(g.gunId().toString()), e.captain, p.isAlive() && !p.isNoAi() && fit(p),
                         ready(m, p, g, now), g.loadedRounds(),

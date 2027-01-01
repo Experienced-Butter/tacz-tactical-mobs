@@ -89,4 +89,15 @@ class LeaderlessAdvanceTest {
             assertEquals(1, count);
         }
     }
+
+    @Test void leaderlessDryLongGunsSelfReloadButShortOrCloseGunsUseTheirOwnRule() {
+        for (Role role : Role.values()) {
+            boolean expected = role == RIFLEMAN || role == MACHINE_GUNNER || role == SNIPER;
+            assertEquals(expected, emptyReload(role, role.defaultWeapon(), 0), role.name());
+        }
+        assertFalse(emptyReload(RIFLEMAN, RIFLEMAN.defaultWeapon(), 1));
+        assertFalse(emptyReload(RIFLEMAN, null, 0));
+        assertFalse(emptyReload(RIFLEMAN, WeaponCategory.CLOSE, 0));
+        assertFalse(emptyReload(ASSAULTER, ASSAULTER.defaultWeapon(), 0));
+    }
 }
