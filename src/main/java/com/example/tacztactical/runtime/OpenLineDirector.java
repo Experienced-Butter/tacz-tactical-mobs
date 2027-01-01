@@ -154,21 +154,28 @@ final class OpenLineDirector {
         if (!OpenLinePolicy.authorized(commanded(e, now), goals.size() >= 2, xz(e.lastSeen), e.seenAt, now)) return false;
         if (until < 0) until = now + 64;
         if (now >= until) { retryAt = now + 100; until = -1; return false; }
-        boolean moving = false;
+        boolean moving = false, executable = false;
         for (var entry : goals.entrySet()) {
             UUID id = entry.getKey();
             var p = SquadManager.loaded(level, e, id);
             var m = e.members.get(id);
-            if (p == null || m == null || !free(m, p, now) || !armed(p)
+            if (p == null || m == null || !p.isAlive() || p.isNoAi() || !armed(p)
                     || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p))) continue;
+            // A transient hurt/relocate cooldown must not discard the whole bounded window.
+            // Ineligible members simply wait; walk() still enforces free(m,p,now) every tick.
+            if (!free(m, p, now)) {
+                if (!settled.contains(id)) executable = true;
+                continue;
+            }
             double distance = p.position().distanceTo(Vec3.atBottomCenterOf(entry.getValue()));
             if (OpenLinePolicy.settled(settled.contains(id), distance)) settled.add(id);
             else {
                 settled.remove(id);
+                executable = true;
                 if (distance <= 16) moving = true;
             }
         }
-        if (!moving) { until = -1; retryAt = now + 16; return false; }
+        if (!moving && !executable) { until = -1; retryAt = now + 16; return false; }
         enabledAt = now;
         return true;
     }
