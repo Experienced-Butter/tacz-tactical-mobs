@@ -162,6 +162,30 @@ final class PeekController {
         if (!arrived(pos, peek.feet())) return FiringPoint.NOT_ARRIVED;
         if (enemies.isEmpty()) return FiringPoint.NO_THREAT;
         if (!CoverCoordinator.inRange(role, pos, enemies.getFirst(), env)) return FiringPoint.OUT_OF_RANGE;
+        return checkRays(field, pos, peek, enemies);
+    }
+
+    /** Supported, single-step sortie only. Stop at the first legal shoulder instead of walking
+     * across an already open line to a grid centre. This is NOT arrival for navigation or cover. */
+    static FiringPoint shoulder(Field field, Vec3 pos, Foot hide, Peek peek, List<Point> enemies, double range) {
+        if (!TeamExposureDirector.singleStep(hide, peek)) return FiringPoint.NOT_ARRIVED;
+        if (!arrived(pos, peek.feet())) {
+            Vec3 out = CoverField.center(peek.feet());
+            Vec3 axis = out.subtract(CoverField.center(hide));
+            Vec3 remaining = out.subtract(pos);
+            double along = remaining.dot(axis);
+            if (!(along >= 0 && along <= .60 && Math.abs(remaining.y) <= .2
+                    && remaining.subtract(axis.scale(along)).horizontalDistanceSqr() <= .04))
+                return FiringPoint.NOT_ARRIVED;
+        }
+        if (enemies.isEmpty()) return FiringPoint.NO_THREAT;
+        Point primary = enemies.getFirst();
+        if (!(pos.add(0, peek.stance().eyeHeight, 0).distanceTo(new Vec3(primary.x(), primary.y(), primary.z())) <= range))
+            return FiringPoint.OUT_OF_RANGE;
+        return checkRays(field, pos, peek, enemies);
+    }
+
+    private static FiringPoint checkRays(Field field, Vec3 pos, Peek peek, List<Point> enemies) {
         var eye = new Point(pos.x, pos.y + peek.stance().eyeHeight, pos.z);
         var torso = new Point(pos.x, pos.y + peek.stance().torsoHeight, pos.z);
         int exposure = 0;

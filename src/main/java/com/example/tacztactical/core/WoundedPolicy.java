@@ -30,7 +30,7 @@ public final class WoundedPolicy {
         if (!stationary || !ready || !(distance > .2 && distance <= 96)) return false;
         return switch (mode) {
             case REAR_SUPPRESS, STRANDED -> low && (visible || freshReport);
-            case LAST_STAND -> visible && distance <= range;
+            case LAST_STAND -> low ? visible || freshReport : visible && distance <= range;
             default -> false;
         };
     }

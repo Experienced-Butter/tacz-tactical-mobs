@@ -186,6 +186,35 @@ final class TeamExposureDirector {
         return PeekController.protectionCheck(field, end.add(delta.scale(middle / longitudinal)), STANDING, threats);
     }
 
+    // Only supported area fire may bridge the last few blocks. Never extend aimed, short-gun
+    // or ordinary cover/advance ranges, or manufacture a new sighting at this distance.
+    static double areaRange(com.example.tacztactical.core.Role role, int direct) {
+        return switch (role) {
+            case CAPTAIN, RIFLEMAN, MACHINE_GUNNER -> Math.min(64, direct + 12);
+            default -> direct;
+        };
+    }
+
+    /** An open approach is legal only where the actor can already stop and fire on the primary.
+     * Check both samples, rejecting unknown rays, other threats, and blocked friendly lanes. */
+    static boolean shoulderApproach(Field field, Vec3 start, Foot hide, Peek peek, List<Point> threats,
+                                    double range, java.util.function.Predicate<Vec3> clear) {
+        if (!singleStep(hide, peek) || !field.walkable(hide) || !field.walkable(peek.feet()) || !PeekController.arrived(start, hide)
+                || !PeekController.protectedAt(field, start, STANDING, threats)) return false;
+        Vec3 out = CoverField.center(peek.feet());
+        Vec3 delta = start.subtract(out);
+        double longitudinal = Math.max(Math.abs(delta.x), Math.abs(delta.z));
+        for (double distance : new double[]{.5, (.5 + PeekController.ARRIVAL_RADIUS) / 2}) {
+            Vec3 sample = out.add(delta.scale(distance / longitudinal));
+            var check = PeekController.protectionCheck(field, sample, STANDING, threats);
+            if (check == PeekController.Protection.COVERED) continue;
+            if (check != PeekController.Protection.HEAD_CLEAR
+                    || PeekController.shoulder(field, sample, hide, peek, threats, range) != PeekController.FiringPoint.PASS
+                    || !clear.test(sample)) return false;
+        }
+        return true;
+    }
+
     // An already failed initial check. Only reread cheap predicates, never the protection geometry.
     private static String initialReasons(Encounter e, Encounter.Member m, Pillager p, Foot hide, Observation own, long now) {
         var why = new StringJoiner("|").setEmptyValue("NOT_PROTECTED");
@@ -208,6 +237,7 @@ final class TeamExposureDirector {
         var own = source == null ? null : source.sample();
         var hide = new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ());
         if (own == null || !own.fresh(e.target, now, 12) || TeamPhaseDirector.pinned(m, now)
+                || now < m.hurtUntil || !TeamPhaseDirector.fit(p) || m.wounded.active()
                 || m.peek != null || m.needsDraw || m.reloadStarted >= 0 || now < m.coverAfter || m.prone
                 || p.isSprinting() || !PeekController.settled(p.getNavigation().isDone(), p.getDeltaMovement())
                 || !PeekController.arrived(p.position(), hide) || !PeekController.protectedAt(field, p.position(), STANDING, e.cover.threats)) {
@@ -245,9 +275,13 @@ final class TeamExposureDirector {
             if (!singleStep(hide, peek)) { failed.add("NOT_SINGLE_STEP"); continue; }
             var candidate = new TeamExposureDirector(m.id, draft, new Candidate(key, hide), peek, source, now);
             if (!candidate.windowOpen(level, e, field, p, m, now, failed)) continue;
-            var approach = approachCheck(field, p.position(), peek.feet(), e.cover.threats);
-            if (approach != PeekController.Protection.COVERED) {
-                failed.add("APPROACH_" + peek.side() + "_" + approach);
+            double range = areaRange(m.role, FireControl.range(m.role, e.environment));
+            if (!shoulderApproach(field, p.position(), hide, peek,
+                    e.cover.threats, range, sample -> {
+                        Vec3 eye = sample.add(0, p.getEyeHeight(), 0);
+                        return eye.distanceTo(own.point()) <= range && FireControl.laneFrom(level, e, p, eye, own.point());
+                    })) {
+                failed.add("APPROACH_" + peek.side() + "_UNSAFE");
                 continue;
             }
             if (!CoverCoordinator.reserve(level, e, m, key, hide, now)) { failed.add("RESERVATION"); continue; }
@@ -300,14 +334,15 @@ final class TeamExposureDirector {
         if (PeekController.closeQuarters(end, threats.getFirst())) return blocked(failed, "CLOSE_EXIT");
         if (PeekController.closeQuarters(p.position(), threats.getFirst())) return blocked(failed, "CLOSE_HIDE");
         if (!PeekController.corridor(field, cover.hide(), window, threats)) return blocked(failed, "CORRIDOR");
-        if (!PeekController.atFiringPoint(field, end, window, m.role, threats, e.environment))
-            return blocked(failed, "FIRING_POINT");
+        double range = areaRange(m.role, FireControl.range(m.role, e.environment));
+        var point = PeekController.shoulder(field, end, cover.hide(), window, threats, range);
+        if (point != PeekController.FiringPoint.PASS) return blocked(failed, "FIRING_POINT_" + point);
         if (!walkable(level, field, p, cover.hide(), failed, "HIDE_")) return false;
         if (!walkable(level, field, p, window.feet(), failed, "EXIT_")) return false;
         if (!SquadManager.get(level).occupancy.free(e.id, id, null, window.feet(), now)) return blocked(failed, "OCCUPIED");
         if (phase == Phase.EXPOSED) return true;
         if (!entry.fresh(e.target, now, 12)) return blocked(failed, "STALE");
-        if (!(eye.distanceTo(entry.point()) <= FireControl.range(m.role, e.environment))) return blocked(failed, "OUTOFRANGE");
+        if (!(eye.distanceTo(entry.point()) <= range)) return blocked(failed, "OUTOFRANGE");
         return FireControl.laneFrom(level, e, p, eye, entry.point(), failed == null ? null : verdict -> {
             if (verdict != P0Diagnostics.Lane.PASS) failed.add("LANE_" + verdict);
         });
@@ -424,7 +459,8 @@ final class TeamExposureDirector {
             trace(level, e, "start", "ready", now);
         }
         if (!posed || m.aimSince < 0) return "stance_lost";
-        var firingPoint = PeekController.firingPointCheck(field, p.position(), window, m.role, e.cover.threats, e.environment);
+        double range = areaRange(m.role, FireControl.range(m.role, e.environment));
+        var firingPoint = PeekController.shoulder(field, p.position(), cover.hide(), window, e.cover.threats, range);
         boolean at = firingPoint == PeekController.FiringPoint.PASS;
         if (phase == Phase.PEEK_OUT) {
             if (now - granted >= 14 || !ready) return "exit_timeout_or_unready";
@@ -448,7 +484,7 @@ final class TeamExposureDirector {
             phase = Phase.EXPOSED;
             exposed = now;
             m.aimSince = now; // The outbound walk is not stable aim time.
-            trace(level, e, "exposed", "window", now);
+            trace(level, e, "exposed", PeekController.arrived(p.position(), window.feet()) ? "window" : "shoulder", now);
         }
         if (!at || burst.expired(exposed, now)) return "window_or_budget";
         var advice = TacticAdvisor.advise(m.local.primary(now));
@@ -466,9 +502,10 @@ final class TeamExposureDirector {
         if (intent == null) return "continuation_expired";
         var point = origin.pointFor(burst);
         if (point == null) return "no_personal_followup";
-        if (!point.fresh(focus, now, 12) || p.getEyePosition().distanceTo(point.point()) > FireControl.range(m.role, e.environment)
+        if (!point.fresh(focus, now, 12) || p.getEyePosition().distanceTo(point.point()) > range
                 || !FireControl.lane(level, e, p, point.point())) return "no_safe_lane";
         if (!ready) return burst.shots > 0 && (g.shootCooldownMs() > 0 || now < m.nextShot) ? null : "not_ready";
+        if (!TaczGunAdapter.ads(p).ready()) return null; // real ADS only; lease and sample expiry keep running
         var result = intent == Intent.AIMED_FIRE
                 ? FireControl.fire(level, e, m, p, now, advice, OrderType.HOLD, false, 6)
                 : FireControl.fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, point.point(), false);

@@ -19,6 +19,7 @@ import java.util.UUID;
 final class WoundedCombat {
     private Mode mode = Mode.NORMAL;
     private UUID issuer, focus;
+    private final Bearing bearing = new Bearing();
     private Vec3 goal;
     private Path route;
     private long started, progress, settled;
@@ -30,6 +31,31 @@ final class WoundedCombat {
 
     boolean active() { return mode != Mode.NORMAL; }
     boolean rear() { return mode == Mode.REAR_SUPPRESS || mode == Mode.STRANDED; }
+    boolean defending() { return rear() || mode == Mode.LAST_STAND; }
+
+    /** A disconnected defender keeps only what it actually saw or received before losing command. */
+    static final class Bearing {
+        private UUID target;
+        private Vec3 point;
+        private long seen = -1;
+
+        Vec3 update(UUID current, long now, Vec3 visible, Vec3 received, long reported) {
+            if (!Objects.equals(current, target) || !WoundedPolicy.report(now, seen)) {
+                target = current;
+                seen = -1;
+                point = null;
+            }
+            if (current == null) return null;
+            if (visible != null) {
+                point = visible;
+                seen = now;
+            } else if (received != null && reported > seen && WoundedPolicy.report(now, reported)) {
+                point = received;
+                seen = reported; // reading a report is not a new observation
+            }
+            return point;
+        }
+    }
 
     private static Pillager commander(ServerLevel level, Encounter e, Pillager p, long now) {
         var c = e.captain == null ? null : e.members.get(e.captain);
@@ -45,6 +71,7 @@ final class WoundedCombat {
             if (active()) {
                 stop(m, p);
                 issuer = focus = null;
+                bearing.update(null, now, null, null, -1);
                 mode = Mode.NORMAL;
             }
             return false;
@@ -199,15 +226,16 @@ final class WoundedCombat {
         double range = WoundedPolicy.envelope(Perception.classify(m.weapon), FireControl.range(m.role, e.environment));
         boolean low = OpenProne.active(p);
         // If the physical posture is unsafe, degrade to a visible-only role shot, never fake prone.
-        boolean suppress = rear() && low;
-        Vec3 report = rear() ? report(e, now) : null;
+        boolean suppress = defending() && low && (!m.role.needsWarningShot() || m.warned);
+        Vec3 incoming = rear() ? report(e, now) : null;
         var target = CombatTarget.resolve(level, e);
         double envelope = suppress ? Perception.scanRange(e.arena, m.role, false) : range;
         boolean visible = focus != null && Perception.visible(level, e, p, target, envelope)
                 && focus.equals(target.getUUID()) && Perception.inView(p.getViewVector(1), target.getEyePosition().subtract(p.getEyePosition()));
         Vec3 point = visible ? FireControl.visiblePoint(level, e, p, target.getBoundingBox(), envelope, null) : null;
         visible = point != null;
-        if (!visible) point = report;
+        Vec3 report = bearing.update(focus, now, point, incoming, e.seenAt);
+        if (!visible && (suppress || rear())) point = report;
         if (point != null) p.getLookControl().setLookAt(point.x, point.y, point.z, 30F, 25F);
         boolean aim = point != null && (suppress || visible && (!rear() || now - settled >= 20));
         if (m.aiming != gun.aiming()) m.aiming = gun.aiming();
@@ -215,7 +243,7 @@ final class WoundedCombat {
         if (!aim || !m.aiming || !gun.aiming()) { m.aimSince = -1; return; }
         if (m.aimSince < 0) m.aimSince = now;
         var intent = suppress ? mode : Mode.LAST_STAND;
-        if (!WoundedPolicy.fire(intent, low, visible, report != null, point.distanceTo(p.getEyePosition()), range,
+        if (!WoundedPolicy.fire(intent, suppress, visible, report != null, point.distanceTo(p.getEyePosition()), range,
                 p.getNavigation().isDone() && p.getDeltaMovement().horizontalDistanceSqr() < .003,
                 FireControl.readyWounded(m, gun, p.isSprinting(), now))) return;
         if (suppress) FireControl.fireWoundedSuppression(level, e, m, p, now, point);
