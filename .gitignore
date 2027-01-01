@@ -7,3 +7,10 @@ run-data/
 .mcstudio/
 libs/
 /logs/
+
+# Private support drafts, evidence bundles and email correspondence (never publish)
+docs/support/
+**/email_to_vendor*
+*.eml
+*.msg
+*.mbox
