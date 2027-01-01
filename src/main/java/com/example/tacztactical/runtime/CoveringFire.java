@@ -5,6 +5,7 @@ import com.example.tacztactical.core.WeaponCategory;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.UUID;
+import com.example.tacztactical.core.MovementState;
 import java.util.function.Predicate;
 import java.util.function.Supplier;
 
@@ -14,10 +15,11 @@ final class CoveringFire {
 
     record Gun(UUID id, Role role, WeaponCategory category, int loaded, int capacity,
                boolean free, boolean stationary, boolean fit, boolean ready, boolean reloading) {
-        boolean eligible() {
-            return id != null && free && stationary && fit && ready && !reloading
+        boolean usable() {
+            return id != null && free && fit && ready && !reloading
                     && loaded <= (long) capacity + 1 && OverwatchOpportunity.usable(role, category, loaded, capacity);
         }
+        boolean eligible() { return stationary && usable(); }
     }
 
     record Report(UUID focus, Vec3 point, long seenAt) {
@@ -27,8 +29,17 @@ final class CoveringFire {
         }
     }
 
-    record Offer(UUID shooter, UUID mover, Report report, long tick, int directRange) {
+    record Offer(UUID shooter, UUID mover, Report report, long tick, int directRange, UUID anchor, int loaded) {
         String intent() { return "SUPPRESSIVE"; }
+        boolean walking() { return anchor != null; }
+        String source() { return walking() ? "WALKING_FIRE" : "COVERING_FIRE"; }
+    }
+
+    // Only a live, owned WALK path with measured forward progress can use the moving half of the lane.
+    record Stride(MovementState gait, boolean sprint, boolean navigating, Vec3 from, Vec3 feet) {
+        boolean advancingTo(Vec3 point) {
+            return gait == MovementState.WALK && !sprint && navigating && advancing(from, feet, point);
+        }
     }
 
     // Demand comes from actual progress toward the SAME fixed report, never from the target moving
@@ -62,7 +73,17 @@ final class CoveringFire {
                 || !report.fresh(focus, now) || !envelope(gun.role, directRange, eye.distanceTo(report.point))) return null;
         var mover = advancingAlly.get();
         if (mover == null || mover.equals(gun.id) || !clear.test(report.point)) return null;
-        return new Offer(gun.id, mover, report, now, directRange);
+        return new Offer(gun.id, mover, report, now, directRange, null, gun.loaded);
+    }
+
+    Offer walking(Gun gun, Stride step, Vec3 eye, int range, UUID focus, Report report, long now,
+                  Supplier<UUID> stationaryAlly, Predicate<Vec3> clear) {
+        if (gun == null || gun.stationary || !gun.usable() || !due(gun.id, now) || eye == null
+                || report == null || !report.fresh(focus, now) || !step.advancingTo(report.point)
+                || !envelope(gun.role, range, eye.distanceTo(report.point)) || !clear.test(report.point)) return null;
+        var anchor = stationaryAlly.get();
+        if (anchor == null || anchor.equals(gun.id)) return null;
+        return new Offer(gun.id, gun.id, report, now, range, anchor, gun.loaded);
     }
 
     /** Only the physical shot outcome consumes the squad budget. Never reset on a focus change. */

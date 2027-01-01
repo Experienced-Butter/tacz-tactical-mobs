@@ -519,7 +519,22 @@ final class FireControl {
         if (cover == null || cover.tick() != now || !m.id.equals(cover.shooter()) || !cover.report().fresh(e.target, now)
                 || !CoveringFire.envelope(m.role, range(m.role, e.environment),
                 p.getEyePosition().distanceTo(cover.report().point()))) return Outcome.WAIT;
-        return fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, cover.report().point(), false, false, cover);
+        if (cover.walking() && (m.wounded.active() || now < m.hurtUntil || m.reloadStarted >= 0
+                || !stride(m, p).advancingTo(cover.report().point()))) return Outcome.WAIT;
+        return fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, cover.report().point(), cover.walking(), false, cover);
+    }
+
+    static CoveringFire.Stride stride(Encounter.Member m, Pillager p) {
+        return new CoveringFire.Stride(m.movement, p.isSprinting() || m.runGaitActive || m.runTurning,
+                !p.getNavigation().isDone() || m.terrain.walkingStep(), new Vec3(p.xo, p.yo, p.zo), p.position());
+    }
+
+    static Outcome walkingOutcome(CoveringFire.Offer offer, TaczGunAdapter.Shot result, String weapon,
+                                  TaczGunAdapter.State after, int burst, int limit) {
+        if (result == TaczGunAdapter.Shot.SUCCESS && (after == null || after.gunId() == null
+                || !after.gunId().toString().equals(weapon) || after.loadedRounds() < 0
+                || after.loadedRounds() >= offer.loaded())) return Outcome.END;
+        return outcome(result, burst, limit);
     }
 
     static boolean clearDirection(Vec3 report, Vec3 sampled, java.util.function.Predicate<Vec3> lane) {
@@ -549,8 +564,12 @@ final class FireControl {
         p.setXRot(pitch);
         var result = TaczGunAdapter.shoot(p, yaw, pitch);
         boolean suppress = true;
-        var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment));
-        if (result == TaczGunAdapter.Shot.SUCCESS) {
+        int limit = burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment);
+        boolean paired = cover != null && cover.walking();
+        var after = paired && result == TaczGunAdapter.Shot.SUCCESS ? TaczGunAdapter.snapshot(p).orElse(null) : null;
+        var outcome = paired ? walkingOutcome(cover, result, m.weapon, after, m.burst + 1, limit)
+                : outcome(result, m.burst + 1, limit);
+        if (outcome == Outcome.SHOT || outcome == Outcome.LAST_SHOT) {
             // Recheck after TaCZ callbacks; only a clear, current focus lane counts for local handoff.
             if (cover == null && !wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
                     && e.lastSeen != null && ShortRangePolicy.fresh(now, e.seenAt, 20)
@@ -562,12 +581,13 @@ final class FireControl {
             m.lastFailure = null;
             TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                     "suppress", !directional, "intent", directional ? "DIRECTIONAL_FIRE" : "SUPPRESSIVE",
-                    "visibleTarget", "UNCHECKED", "aimSource", cover == null ? "AREA_POINT" : "COVERING_FIRE", "wounded", wounded,
+                    "visibleTarget", "UNCHECKED", "aimSource", cover == null ? "AREA_POINT" : cover.source(), "wounded", wounded,
                     "aiming", ads.aiming(), "adsProgress", ads.progress(), "adsReady", ads.ready(), "aimSpread", ads.aimSpread(),
                     "spreadDegrees", aim.spreadDegrees(), "aimErrorDegrees", aim.magnitudeDegrees(),
                     "aimYawDegrees", aim.yawDegrees(), "aimPitchDegrees", aim.pitchDegrees(),
                     "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
-                    "walking", walking, "aimPoint", aimPoint, "pos", p.position());
+                    "walking", walking, "aimPoint", aimPoint, "pos", p.position(),
+                    "roundsAfter", after == null ? null : after.loadedRounds());
             if (outcome == Outcome.LAST_SHOT) {
                 m.burst = 0;
                 m.aimSince = -1;

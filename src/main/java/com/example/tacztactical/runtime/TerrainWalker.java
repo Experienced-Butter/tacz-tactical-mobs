@@ -41,12 +41,18 @@ final class TerrainWalker {
     boolean owns(Vec3 destination) { return goal != null && goal == destination; }
 
     boolean transferring(LeaderlessAdvance.Leg leg) {
-        return leg != null && transfer == leg && owns(leg.goal()) && mode == MovementState.RUN
+        return leg != null && transfer == leg && owns(leg.goal()) && mode == leg.gait()
                 && parkedAt == null && failures < 3;
     }
 
     private boolean transferSegment() {
         return transferring(transfer) && route != null && !escaping && failures == 0;
+    }
+
+    // The terrain fallback steers with MoveControl and deliberately stops vanilla navigation.
+    // Only an owned, validated paired step counts; never an alignment, failed leg or escape.
+    boolean walkingStep() {
+        return mode == MovementState.WALK && shortStep != null && transferSegment();
     }
 
     /** The transfer owner also checks a short recovery step, which has no vanilla path. */

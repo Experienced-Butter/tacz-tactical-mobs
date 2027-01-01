@@ -19,9 +19,14 @@ import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 /** One short, surveyed leg per survivor, never a command or a firing solution. */
 final class LeaderlessAdvance {
     enum Step { FOLLOW, RESURVEY, RELEASE }
-    record Leg(UUID focus, Vec3 goal, long started) {
+    record Leg(UUID focus, Vec3 goal, long started, UUID anchor) {
+        Leg(UUID focus, Vec3 goal, long started) { this(focus, goal, started, null); }
+        MovementState gait() { return anchor == null ? transferMode() : MovementState.WALK; }
+
         Step step(UUID target, long now, boolean owned) {
             if (!owned || !focus.equals(target) || now < started) return Step.RELEASE;
+            // Hand the next survey to the base gun instead of keeping it pinned to this leg.
+            if (anchor != null && now - started >= 24) return Step.RELEASE;
             // Tick 40 is already this member's next survey slot. Never extend the old route.
             long age = now - started;
             if (age == 40) return Step.RESURVEY;
@@ -138,8 +143,29 @@ final class LeaderlessAdvance {
     // belongs only to the original mover and never grants readiness to shoot or start a leg.
     boolean continuingRun(Encounter.Member m, UUID target, TaczGunAdapter.State gun, long now) {
         var leg = legs.get(m.id);
-        return leg != null && leg.step(target, now, m.terrain.transferring(leg)) != Step.RELEASE
+        return leg != null && leg.gait() == MovementState.RUN && leg.step(target, now, m.terrain.transferring(leg)) != Step.RELEASE
                 && sprintLockOnly(m, gun, now);
+    }
+
+    boolean anchoring(UUID id, UUID focus, long now) {
+        for (var leg : legs.values())
+            if (id.equals(leg.anchor()) && leg.step(focus, now, true) == Step.FOLLOW) return true;
+        return false;
+    }
+
+    UUID anchor(UUID mover) {
+        var leg = legs.get(mover);
+        return leg == null ? null : leg.anchor();
+    }
+
+    // A local shot's cooldown must not tear down a healthy route. This is never firing readiness.
+    boolean coolingWalk(Encounter.Member m, UUID focus, TaczGunAdapter.State gun, long now) {
+        var leg = legs.get(m.id);
+        return leg != null && leg.gait() == MovementState.WALK && m.movement == MovementState.WALK
+                && leg.step(focus, now, m.terrain.transferring(leg)) == Step.FOLLOW
+                && TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0 && !gun.sprintOnlyLock()
+                && (now < m.nextShot || gun.shootCooldownMs() > 0) && m.reloadStarted < 0
+                && now >= m.relocateUntil && now >= m.hurtUntil;
     }
 
     static boolean sprintLockOnly(Encounter.Member m, TaczGunAdapter.State gun, long now) {
@@ -177,7 +203,8 @@ final class LeaderlessAdvance {
         return null;
     }
 
-    boolean walk(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 report, int range, long now, Scope scope) {
+    boolean walk(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 report, int range, long now,
+                 Scope scope, UUID anchor) {
         var arena = SquadManager.get(level).arena;
         var map = arena.terrain();
         var feet = p.position();
@@ -186,6 +213,7 @@ final class LeaderlessAdvance {
         var leg = legs.get(m.id);
         var step = leg == null ? Step.RESURVEY : leg.step(e.target, now, m.terrain.transferring(leg));
         if (step == Step.RELEASE) return false;
+        if (leg != null && leg.anchor() != null && scope != Scope.NO_PLAN) return false;
         var limits = scope == Scope.LONE_CAPTAIN ? LongGunStandoff.FREE
                 : LongGunStandoff.capture(level, e, m, feet, report, range, scope == Scope.RELIEF);
         if (limits == null) return false;
@@ -213,8 +241,8 @@ final class LeaderlessAdvance {
         p.getLookControl().setLookAt(report.x, report.y, report.z, 30, 25);
         if (step == Step.RESURVEY) {
             GunnerBrain.stop(m, p);
-            leg = new Leg(e.target, goal, now);
-            if (!m.terrain.move(level, e, m, p, goal, transferMode(), leg) || !m.terrain.transferring(leg)) return false;
+            leg = new Leg(e.target, goal, now, scope == Scope.NO_PLAN ? anchor : null);
+            if (!m.terrain.move(level, e, m, p, goal, leg.gait(), leg) || !m.terrain.transferring(leg)) return false;
             legs.put(m.id, leg);
         } else m.terrain.tick(level, e, m, p, now, true);
         if (!m.terrain.transferring(leg)) return false;
@@ -228,7 +256,8 @@ final class LeaderlessAdvance {
                     : scope == Scope.LONE_CAPTAIN ? "LAST_SURVIVOR_ADVANCE"
                     : e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
                     "focus", TacticalTrace.code(e.target),
-                    "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
+                    "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal,
+                    "gait", leg.gait());
         }
         if (now - leg.started() == 8 && TacticalTrace.enabled())
             TacticalTrace.log(level, e, m, "TRANSFER_GAIT", "movement", m.movement, "sprint", p.isSprinting(),
@@ -236,6 +265,6 @@ final class LeaderlessAdvance {
         return true;
     }
 
-    /** A long gun out of range transfers by RUN; WALK without a real moving shot is never a transfer. */
+    /** An unpaired transfer, in particular a lone survivor, always runs. */
     static MovementState transferMode() { return MovementState.RUN; }
 }
