@@ -55,7 +55,7 @@ final class MonsterDefense {
             raisedAt = now;
         }
         sampleAt = now;
-        int delay = FireControl.delay(e, m, TacticAdvisor.advise(m.local.primary(now)), false);
+        int delay = FireControl.delay(e, m, MonsterDefensePolicy.advice(m.local, now), false);
         if (now - raisedAt < delay) return true;
 
         // Single checked shot, not a team burst. TaCZ owns the projectile, ammo, cycling and actual damage.

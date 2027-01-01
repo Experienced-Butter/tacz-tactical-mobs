@@ -1,5 +1,7 @@
 package com.example.tacztactical.runtime;
 
+import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.WeaponKnowledge;
 import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.monster.Enemy;
@@ -52,5 +54,10 @@ final class MonsterDefensePolicy {
     static boolean available(boolean active, boolean busy, boolean wounded, boolean sprinting,
                              boolean reloading, int rounds, boolean canFire, long cooldownMs) {
         return active && !busy && !wounded && !sprinting && !reloading && rounds > 0 && canFire && cooldownMs <= 0;
+    }
+
+    /** Patrol squads have no opponent observation yet; missing knowledge is cautious, never a crash. */
+    static TacticAdvisor.Advice advice(WeaponKnowledge local, long now) {
+        return TacticAdvisor.advise(local == null ? null : local.primary(now));
     }
 }

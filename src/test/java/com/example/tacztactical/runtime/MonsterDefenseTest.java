@@ -1,5 +1,7 @@
 package com.example.tacztactical.runtime;
 
+import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.WeaponKnowledge;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.animal.Cow;
 import net.minecraft.world.entity.monster.*;
@@ -23,6 +25,11 @@ import static com.example.tacztactical.runtime.MonsterDefensePolicy.*;
 import static org.junit.jupiter.api.Assertions.*;
 
 class MonsterDefenseTest {
+    @Test void missingOpponentKnowledgeIsCautiousRatherThanCrashingPatrolDefense() {
+        assertEquals(TacticAdvisor.CAUTIOUS_MID, MonsterDefensePolicy.advice(null, 123L));
+        assertNotNull(MonsterDefensePolicy.advice(new WeaponKnowledge(UUID.randomUUID()), 123L));
+    }
+
     @Test void onlyOrdinaryEnemiesLoseAggroAndOnlyTowardTacticalMembers() {
         for (Class<?> type : new Class<?>[]{Zombie.class, Husk.class, Skeleton.class, Spider.class, CaveSpider.class}) {
             assertTrue(ordinary(type, false));
