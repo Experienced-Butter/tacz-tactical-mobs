@@ -50,6 +50,7 @@ final class Encounter {
     final transient CoverConflictDirector conflict = new CoverConflictDirector();
     final transient TeamPhaseDirector phase = new TeamPhaseDirector();
     final transient ShortRangeCombat shortRange = new ShortRangeCombat();
+    final transient OpenLineDirector openLine = new OpenLineDirector();
     final transient AdvanceCoordinator advance = new AdvanceCoordinator();
     /** Team-owned command identity. Never stored on the captain entity; null after decapitation. */
     transient SquadCommand squadCommand;

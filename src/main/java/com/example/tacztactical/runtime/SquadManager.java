@@ -302,7 +302,8 @@ final class SquadManager extends SavedData {
                 if (e.phase.update(level, e, arena.terrain(), now, emergency)) {
                     e.cover.update(level, e, arena.terrain(), now);
                 }
-            }
+            } else if (active) e.openLine.deploy(level, e, now);
+            e.openLine.expire(level, e, now);
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
                 Pillager p = loaded(level, e, member.id);

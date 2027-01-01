@@ -91,6 +91,7 @@ final class GunnerBrain {
             m.directFireSince = -1;
             if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
         }
+        boolean forming = !e.arena && !directFire && linked && e.openLine.walk(level, e, m, p, now);
         // Walking in the open is never empty transit: if this is not a moment to run to cover,
         // the muzzle stays up and real suppressive rounds go toward the last observed enemy point.
         boolean movingNow = inMotion(p);
@@ -109,7 +110,7 @@ final class GunnerBrain {
         if (contact == null) { halt(m, p); return; }
         boolean delivered = e.environment.kind() != EnvironmentKind.OPEN && linked && e.command != null
                 && now == e.command.deliveryTick() && now >= m.relocateUntil && now >= m.coverAfter;
-        if (!directFire && (now >= m.nextMove || delivered)) {
+        if (!directFire && !forming && (now >= m.nextMove || delivered)) {
             m.nextMove = now + (e.profile.aggression() >= .75 ? 12 : 16) + m.slot % 4;
             position(level, e, m, p, contact, sighted, advice, order, linked, now, index);
         }

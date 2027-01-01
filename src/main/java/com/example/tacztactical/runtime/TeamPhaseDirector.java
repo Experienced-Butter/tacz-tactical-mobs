@@ -1431,6 +1431,12 @@ final class TeamPhaseDirector {
             finishPreparation(level, e, now, pinned ? "pressure" : "deadline_roster_or_focus", false);
             return false;
         }
+        // A bounded lateral deployment may occupy an empty command window, never an ongoing
+        // fire/move/recovery/preparation lease. Stationary members keep ordinary self-defence.
+        if (plan == null && pending == null && understudy.order() == null && prepareAborted != now
+                && rejoin == null && recoveryEnded != now && reliefArrival == null && evading.isEmpty()
+                && (open == null || open.active() == null) && watches.isEmpty() && awaitingRearm.isEmpty()
+                && e.openLine.deploy(level, e, now)) return false;
         if (now < retryAt) {
             if (rejoin != null) {
                 updateRejoin(level, e, team, map, now);
@@ -2799,6 +2805,10 @@ final class TeamPhaseDirector {
                 && e.shortRange.tick(level, e, m, p, now, true)) return true;
         if (a == null && canPeek(m.id) && m.peek != null && m.peek.assignment.member().purpose() == CoverTactics.Purpose.STATION) {
             if (m.peek.tick(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false)) return true;
+        }
+        if (plan == null && !emergency && e.openLine.walk(level, e, m, p, now)) {
+            lower(m, p);
+            return true;
         }
         if (m.peek != null) m.peek.cancel(level, e, m, p, now, "phase_owner", false);
         if (a != null && a.duty() == MOVE) { move(level, e, m, p, a, now); return true; }
