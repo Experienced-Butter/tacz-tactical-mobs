@@ -28,3 +28,11 @@
 隔离树执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`：exit 0，BUILD SUCCESSFUL，7任务，约40s；JUnit XML 146套件、899测试，失败/错误/跳过均0；JAR 887831字节，SHA-256 `24A5192683BBB9705C104AD6481D667C361E367BEA732AF12B452E3CD0168692`。新增`RunTransferTest` 5项覆盖：r45 sprint-only不取消自己的RUN且canFire仍false；短步pace需真实sprint且不覆盖转向；仅完成中间探头可桥接；换目标/到达/parked/failure/release立即失效；reload/空匣/受伤/冷却/危险/射程仍否决；反射仅用于测试播种内部状态，不加生产测试setter。
 
 本轮未启动游戏。测试验证纯状态/步态与接线，不等于服务器真实导航/视觉速度；需下一局实机核对RUN_WINDUP→RUN_READY后的MOVE_MODE不回落WALK、TRANSFER_GAIT显示真实sprint/turning/navDone、位置连续前进到有效射程、IN_RANGE停止转移后真实FIRE，且目标变更/受击/计划收回时立刻停RUN/WALK。若仍慢，先核对TERRAIN_STUCK/shortStep/`transferring`失败原因，不能直接把全局RUN打开或伪造移动射击。
+
+## 首次实机边界（r46）
+
+主线集成 `22a359d` 后第一局，同一 Redstone Ready 超平坦世界：`docs/astra/visible-r46-runtransfer-f18f47.log`，BLUE_WIN961红0蓝2；红179发19中、蓝181发24中，双方各3次换弹、全局4次真实RELOAD_DONE。`NO_PLAN_ADVANCE=8`、`TRANSFER_GAIT=3`、`RUN_WINDUP=121/RUN_READY=77`，真实FIRE360次。
+
+- 蓝步枪b5e10a：66104 NO_PLAN_ADVANCE启动，66109 RUN_READY后**保持RUN到66120**；位置从66104(-27.39,56,83.35)到66120(-23.60,56,81.40)，约4.2格/16tick，明显快于r45慢挪。66120因下一段转向触发RUN_WINDUP，66121才RUN→WALK；66144再次RUN，66149到点/转向再停。66112 TRANSFER_GAIT证实`movement=RUN,sprint=true,turning=false,navDone=false`。它最终成功FIRE30次，推进后66329首发、66651末发，66805阵亡。
+- 蓝MG8d4515：66114/66690 TRANSFER_GAIT均为RUN/sprint/turning=false/navDone=false；最终成功FIRE52次（推进后66735首发，66906末发，存活）。蓝MG a2fcb8 75发；红步枪73430f 33发；红步枪a8dd75只1发后阵亡。说明多条RUN转移确实连通到真实停步接战，而不是仅位移/标签。
+- 限制：本局`NO_PLAN_IN_RANGE=0`，因此没有通过该trace事件直接记录“最后一次转移转成IN_RANGE”的精确边沿；真实FIRE是该成员实际成功实弹，不能仅凭事件推断其站位是否已进入射程。RUN持久性已获得真实保持段，但转向/新leg仍会windup短暂WALK（安全转向策略），不是全程一条直线持续RUN；r46红仍0:2落败，胜率未因此改善，需更多局验证稳定性与性能。
