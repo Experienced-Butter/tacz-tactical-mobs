@@ -20,6 +20,15 @@ final class PersonalThreat {
     private long since, lastTick = -1;
     private long watchPlan = -1;
     long aimSince = -1;
+    private long nextGateTrace, nextScanTrace;
+
+    // Diagnostics only: never feed a trace timestamp back into acquisition or aim ownership.
+    void watchBlocked(ServerLevel level, Encounter e, Encounter.Member m, long plan, long now, String reason) {
+        if (now < nextGateTrace) return;
+        nextGateTrace = now + 16;
+        TacticalTrace.log(level, e, m, "TEAM_WATCH_BLOCKED", "plan", plan, "reason", reason,
+                "hurtRemaining", Math.max(0L, m.hurtUntil - now));
+    }
 
     // A cooling rifle may keep looking at a continuously verified contact, not acquire a new aim
     // from scratch. The trigger still requires canFire, native cooldown and the scheduled nextShot.
@@ -63,23 +72,30 @@ final class PersonalThreat {
         var roster = CombatTarget.candidates(level, e);
         var contacts = new ArrayList<ThreatPriority.Contact>();
         var samples = new ArrayList<Sight>();
+        int checked = 0, visible = 0, inView = 0, detectable = 0, confirmed = 0;
         if (scan) history.values().removeIf(s -> !s.fresh(now));
         // Four rotating roster slots per scan, plus the existing aim every tick, even between scans.
         for (int i = 0; i < roster.size(); i++) {
             var enemy = roster.get((cursor + i) % roster.size());
             UUID id = enemy.getUUID();
             if (id.equals(e.target) || !id.equals(held) && (!scan || i >= 4)) continue;
-            if (!Perception.visible(level, e, p, enemy, fullRange ? range : Math.min(range, ThreatPriority.EXIT))
-                    || !Perception.inView(p.getViewVector(1F), enemy.getEyePosition().subtract(p.getEyePosition()))) continue;
+            checked++;
+            if (!Perception.visible(level, e, p, enemy, fullRange ? range : Math.min(range, ThreatPriority.EXIT))) continue;
+            visible++;
+            if (!Perception.inView(p.getViewVector(1F), enemy.getEyePosition().subtract(p.getEyePosition()))) continue;
+            inView++;
             double visibility = Perception.visibility(level, enemy);
             if (!(p.distanceToSqr(enemy) <= envelope * envelope * visibility)) continue;
+            detectable++;
             Vec3 point = FireControl.visiblePoint(level, e, p, enemy.getBoundingBox(), range, null);
             if (point == null) continue;
             double speed = id.equals(held) ? lastCenter.distanceTo(enemy.getBoundingBox().getCenter()) : 0;
             var sample = new ThreatPriority.Sample(p.distanceTo(enemy), now);
             var earlier = history.get(id);
             if (scan) history.put(id, sample);
-            contacts.add(new ThreatPriority.Contact(id, sample, earlier, true));
+            var contact = new ThreatPriority.Contact(id, sample, earlier, true);
+            contacts.add(contact);
+            if (contact.confirmed(now)) confirmed++;
             samples.add(new Sight(enemy, point, now, visibility, speed));
         }
         if (scan && !roster.isEmpty()) cursor = (cursor + 4) % roster.size();
@@ -94,6 +110,12 @@ final class PersonalThreat {
             }
         }
         if (next == null) {
+            if (watch >= 0 && scan && now >= nextScanTrace) {
+                nextScanTrace = now + 16;
+                TacticalTrace.log(level, e, m, "TEAM_WATCH_NO_PICK", "plan", watch, "fullRange", fullRange,
+                        "range", range, "checked", checked, "visible", visible, "inView", inView,
+                        "detectable", detectable, "clear", contacts.size(), "confirmed", confirmed);
+            }
             if (held != null) TacticalTrace.log(level, e, m, "PERSONAL_RELEASE", "previous", TacticalTrace.code(held));
             held = null;
             aimSince = -1;

@@ -2761,9 +2761,16 @@ final class TeamPhaseDirector {
         if (!opportunity.closeAvailable(plan, m.id, m.role, now) || emergency || !currentPlan(e) || m.id.equals(issuer)
                 || extra != null || exposure != null || rejoin != null || open != null && open.active() != null
                 || preparation.order() != null || recoveryMove.active() != null || prepareAborted == now || recoveryEnded == now
-                || m.prone || !still(m, p) || now < m.hurtUntil || m.local == null) return false;
+                || m.prone || !still(m, p) || m.local == null) return false;
+        if (now < m.hurtUntil) {
+            m.defence.watchBlocked(level, e, m, plan.issuedAt(), now, "RECENT_HIT");
+            return false;
+        }
         // Non-null omission also makes covered() require a current-plan receipt for each live gun.
-        return e.cover.observed(e.target, now, FRESH) != null && covered(level, e, null, now, m.id, FloorUse.LIVE);
+        boolean fresh = e.cover.observed(e.target, now, FRESH) != null;
+        if (fresh && covered(level, e, null, now, m.id, FloorUse.LIVE)) return true;
+        m.defence.watchBlocked(level, e, m, plan.issuedAt(), now, fresh ? "LIVE_FLOOR" : "NO_REPORT");
+        return false;
     }
 
     private boolean fullRangeWatch(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
