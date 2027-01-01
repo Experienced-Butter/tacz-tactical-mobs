@@ -67,3 +67,11 @@ R6真实链（[ASTRA_WAVE9_INTEGRATION.md](ASTRA_WAVE9_INTEGRATION.md)）：旧p
 - `TEAM_COMMAND_GAP=588`：红`e4c8b1`有弹88/空匣83/UNFIT85；蓝`407733`有弹332。`TEAM_RECOVERY_SCAN=4`：红`ENDPOINT_FILTERED=2`、蓝`NO_ADJACENT=2`，仅诊断未证终局改善。
 - P3本局无offer事件，真实出弹0；P4 `PROXIMITY_SCAN=176`全远距（OPEN8/NO_CAPTAIN168），CQB全0。
 - 无新代码，仅追加原始证据；未推送/未部署、无Java残留。新目标active继续等待真实窗口。
+
+## 8. 新目标Round11／256回归：无OPEN_RELOAD请求
+
+原始日志：[newgoal-r12-finalwait-no-request-8620.log](../astra/newgoal-r12-finalwait-no-request-8620.log)。同一f1d1468/JAR789666/E7AB992E…，三开关、line_infantry镜像，红`fd50e8`蓝`7d9130`，约425s到开战约8620tick手动停，无自然终局：红4蓝6、红84.50/168蓝132/168、红19发6中蓝83发14中；FIRE102/TEAM_SHOT57/DAMAGE38/DEATH4。
+
+- `OPEN_RELOAD_REQUEST=0`，无GRANT/RETURN/SUCCESSOR。`TEAM_COMMAND_GAP=863`：红`fd50e8`有弹346/UNFIT1；蓝`7d9130`有弹516。`TEAM_RECOVERY_SCAN=0`。
+- P3 `OFFER_REJECTED=8`：6次`LANE_ALLY|NOT_SINGLE_STEP`、2次`FIRING_POINT|NOT_SINGLE_STEP`；无接受/实弹出弹。P4 `PROXIMITY_SCAN=176`全远距（OPEN4/NO_CAPTAIN172），CQB全0。
+- 无新代码；未推送/未部署、无Java残留。新目标active继续真实窗口尝试。
