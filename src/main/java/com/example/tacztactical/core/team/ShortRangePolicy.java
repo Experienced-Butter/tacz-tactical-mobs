@@ -1,5 +1,6 @@
 package com.example.tacztactical.core.team;
 
+import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.WeaponCategory;
 
@@ -49,5 +50,10 @@ public final class ShortRangePolicy {
     /** A field reload belongs only to a gunner already fighting without a supporting team. */
     public static boolean independentFieldReload(Mode mode, boolean validGun, boolean empty) {
         return mode != Mode.TEAM && validGun && empty;
+    }
+
+    /** Independent ADVANCE may use shoot-ready WALK only for an actual firing window; transit is RUN. */
+    public static MovementState independentAdvanceGait(boolean readyToDeliverDirectionalFire) {
+        return readyToDeliverDirectionalFire ? MovementState.WALK : MovementState.RUN;
     }
 }

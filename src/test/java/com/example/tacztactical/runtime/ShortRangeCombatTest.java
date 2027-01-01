@@ -122,4 +122,12 @@ class ShortRangeCombatTest {
         assertTrue(independentFieldReload(ADVANCE, true, true));
         assertTrue(independentFieldReload(ENGAGE, true, true));
     }
+
+    @Test void independentAdvanceUsesRunForTransitAndWalkOnlyForARealFireWindow() {
+        assertEquals(com.example.tacztactical.core.MovementState.WALK, independentAdvanceGait(true));
+        assertEquals(com.example.tacztactical.core.MovementState.RUN, independentAdvanceGait(false));
+        assertTrue(independentAdvanceGait(false).speedMultiplier() > independentAdvanceGait(true).speedMultiplier());
+        assertFalse(independentAdvanceGait(false).canShoot());
+        assertTrue(independentAdvanceGait(true).canShoot());
+    }
 }

@@ -99,8 +99,19 @@ final class ShortRangeCombat {
                 TacticalTrace.log(level, e, m, "SHORT_RANGE_INDEPENDENT", "mode", mode, "captainLost", e.captain == null,
                         "distance", distance, "outer", band.outer(), "pos", p.position());
             }
-            if (mode == Mode.ADVANCE) advance(level, e, m, p, report.point(), band, now);
-            else GunnerBrain.stop(m, p);
+            boolean weaponWindow = now >= m.nextShot && now >= m.nextDirectional && TeamPhaseDirector.operable(m, g)
+                    && g.canFire() && g.shootCooldownMs() <= 0 && !p.isSprinting();
+            boolean directionalWindow = mode == Mode.ADVANCE && ShortRangePolicy.directional(report.visual(),
+                    weaponWindow, g.loadedRounds(), g.capacity(), distance, Perception.ARENA_SIGHT_RANGE, near);
+            if (mode == Mode.ADVANCE) {
+                // Never WALK-advance without firing. Spend a valid shooting window stopped, then
+                // the cooldown interval becomes a real RUN leg; otherwise transit is RUN only.
+                if (directionalWindow) {
+                    GunnerBrain.stop(m, p);
+                    m.nextMove = now;
+                } else advance(level, e, m, p, report.point(), band, now,
+                        ShortRangePolicy.independentAdvanceGait(directionalWindow));
+            } else GunnerBrain.stop(m, p);
             if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
             if (mode == Mode.ENGAGE && FireControl.clearShot(level, e, m, p, now)) {
                 raise(m, p, m.sight, now);
@@ -153,7 +164,7 @@ final class ShortRangeCombat {
     }
 
     private static void advance(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                                Vec3 point, EngagementBand band, long now) {
+                                Vec3 point, EngagementBand band, long now, MovementState gait) {
         if (m.shortStep != null && p.position().subtract(m.shortStep).horizontalDistanceSqr() >= 16) {
             TacticalTrace.log(level, e, m, "SHORT_RANGE_STEP", "from", m.shortStep, "pos", p.position(),
                     "distance", p.getEyePosition().distanceTo(point), "outer", band.outer());
@@ -166,7 +177,7 @@ final class ShortRangeCombat {
         if (e.arena) {
             var map = SquadManager.get(level).arena.terrain();
             goal = map == null ? null : GunnerBrain.searchGoal(map, p.blockPosition(), goal);
-            if (goal == null || !m.terrain.move(level, e, m, p, goal, MovementState.WALK)) GunnerBrain.stop(m, p);
+            if (goal == null || !m.terrain.move(level, e, m, p, goal, gait)) GunnerBrain.stop(m, p);
         } else GunnerBrain.move(level, e, m, p, goal, false);
     }
 }
