@@ -9,6 +9,7 @@ import com.example.tacztactical.core.WithdrawalPolicy;
 import com.example.tacztactical.core.cover.CoverTactics.Foot;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 import com.example.tacztactical.core.team.EngagementBand;
+import com.example.tacztactical.core.team.ShortRangePolicy;
 import com.example.tacztactical.core.team.TeamPhasePlan.Assignment;
 import com.example.tacztactical.core.team.TeamPhasePlanner;
 import com.example.tacztactical.core.team.TeamSnapshot;
@@ -41,6 +42,8 @@ final class CoverConflictDirector {
     private final Set<UUID> interrupted = new HashSet<>();
     private final Map<UUID, Long> liveShots = new HashMap<>();
     private final ProximityAudit audit = new ProximityAudit();
+    private final WallSortie local = new WallSortie();
+    private long retryWallAt;
 
     static boolean shared(double horizontalSquared, double height, boolean contact, boolean sharedObstacle) {
         return horizontalSquared >= 0 && horizontalSquared <= 4 && Math.abs(height) <= 1
@@ -93,9 +96,9 @@ final class CoverConflictDirector {
         return Map.copyOf(recovery);
     }
 
-    private static Foot foot(Pillager p) { return new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ()); }
+    static Foot foot(Pillager p) { return new Foot(p.getBlockX(), p.getBlockY(), p.getBlockZ()); }
 
-    enum Evidence { BODY_CONTACT, ASSIGNED_HIDE, COMMON_OBSTACLE }
+    enum Evidence { BODY_CONTACT, ASSIGNED_HIDE, COMMON_OBSTACLE, OPPOSITE_WALL }
 
     static Evidence evidence(double d2, double dy, boolean contact, boolean assignedHide, boolean hard) {
         if (!shared(d2, dy, contact, assignedHide || hard)) return null;
@@ -119,7 +122,9 @@ final class CoverConflictDirector {
         double d2 = p.position().subtract(other.position()).horizontalDistanceSqr();
         double dy = p.getY() - other.getY();
         if (scan != null) scan.distance(d2, dy);
-        if (!shared(d2, dy, true, false)) return null;
+        if (!shared(d2, dy, true, false)) {
+            return SameCover.opposite(p.position(), other.position(), field::hard) ? Evidence.OPPOSITE_WALL : null;
+        }
         var a = foot(p);
         var b = foot(other);
         boolean contact = a.equals(b) || p.getBoundingBox().intersects(other.getBoundingBox());
@@ -157,7 +162,7 @@ final class CoverConflictDirector {
     }
 
     /** One cardinal dry step only. A path that detours around a wall isn't this order. */
-    private static Path step(ServerLevel level, Encounter e, Pillager p, Foot dest, CoverField field, long now) {
+    static Path step(ServerLevel level, Encounter e, Pillager p, Foot dest, CoverField field, long now) {
         var pos = new BlockPos(dest.x(), dest.y(), dest.z());
         if (pos.getY() != p.getBlockY() || pos.distManhattan(p.blockPosition()) != 1
                 || !field.walkable(dest) || !HazardSensor.cool(level, pos)
@@ -186,19 +191,26 @@ final class CoverConflictDirector {
     }
 
     private static Map<Route, Destination> exits(ServerLevel level, Encounter e, Pillager p, Pillager enemy,
-                                                   CoverField field, long now) {
+                                                   CoverField field, long now, boolean wall) {
         var result = new EnumMap<Route, Destination>(Route.class);
+        var legal = new HashSet<Foot>();
         var away = p.position().subtract(enemy.position());
-        double best = -1;
+        double best = wall ? away.horizontalDistance() : -1;
         for (var dir : Direction.Plane.HORIZONTAL) {
             var dest = new Foot(p.getBlockX() + dir.getStepX(), p.getBlockY(), p.getBlockZ() + dir.getStepZ());
             if (step(level, e, p, dest, field, now) == null) continue;
+            legal.add(dest);
             double remaining = CoverField.center(dest).subtract(enemy.position()).horizontalDistance();
             var exit = new Destination(dest, remaining, LEG, false);
             if (remaining > best) { result.put(Route.REAR, exit); best = remaining; }
             double dot = away.x * dir.getStepX() + away.z * dir.getStepZ();
-            if (away.horizontalDistanceSqr() > .04 && Math.abs(dot) <= .5 * away.horizontalDistance())
+            if (!wall && away.horizontalDistanceSqr() > .04 && Math.abs(dot) <= .5 * away.horizontalDistance())
                 result.putIfAbsent(Route.FLANK, exit);
+        }
+        if (wall) {
+            var flank = SameCover.exit(foot(p), enemy.position(), Set.of(), legal::contains, field::walkable, field::hard);
+            if (flank != null) result.put(Route.FLANK, new Destination(flank,
+                    CoverField.center(flank).subtract(enemy.position()).horizontalDistance(), LEG, false));
         }
         return result;
     }
@@ -228,6 +240,7 @@ final class CoverConflictDirector {
     }
 
     void interrupt(ServerLevel level, Encounter e, Encounter.Member m, long now) {
+        local.interrupt(level, e, m, now);
         if (!orders.containsKey(m.id.toString())) return;
         interrupted.add(m.id); // HazardSensor owns this navigation now; don't cancel it during cleanup.
         CoverCoordinator.release(level, e, m, true, "hazard");
@@ -241,18 +254,22 @@ final class CoverConflictDirector {
 
     /** True means no legacy advance, cover allocation, or second phase publisher this tick. */
     boolean update(ServerLevel level, Encounter e, TerrainMap map, long now) {
-        var captain = SquadManager.loaded(level, e, e.captain);
+        var captain = e.captain == null ? null : SquadManager.loaded(level, e, e.captain);
         var rival = SquadManager.get(level).squads.get(e.rival);
         boolean tracing = e.arena && TacticalTrace.enabled();
         if (!e.arena || map == null || !e.hostile(rival)) {
+            local.refresh(level, e, Map.of(), now);
             if (tracing) audit.publish(level, e, now, new ProximityAudit.Scan(), map == null ? "NO_MAP" : "NO_RIVAL");
             return stop(level, e, "command_lost_or_withdraw");
         }
-        boolean commander = captain != null && e.members.containsKey(e.captain)
+        boolean commander = captain != null && captain.isAlive() && e.members.containsKey(e.captain)
                 && e.members.get(e.captain).role == Role.CAPTAIN;
-        boolean blocked = !commander || e.withdrawing() || e.command != null && e.command.canStart(now, true, true)
-                && (e.command.type() == OrderType.WITHDRAW_REAR || e.command.type() == OrderType.WITHDRAW_TEAM);
-        if (blocked && !tracing) return stop(level, e, "command_lost_or_withdraw");
+        boolean withdrawal = e.command != null && (e.command.type() == OrderType.WITHDRAW_REAR
+                || e.command.type() == OrderType.WITHDRAW_TEAM);
+        boolean independent = WallSortie.independent(commander, e.withdrawing() || withdrawal);
+        boolean blocked = !commander || e.withdrawing() || withdrawal && e.command.canStart(now, true, true);
+        if (!independent) local.refresh(level, e, Map.of(), now);
+        if (blocked && !independent && !tracing) return stop(level, e, "command_lost_or_withdraw");
         var scan = tracing ? new ProximityAudit.Scan() : null;
         var directive = blocked ? null : e.directiveFor(now, true);
         boolean defensive = directive != null && directive.tempo() == Tempo.DEFENSIVE;
@@ -269,10 +286,22 @@ final class CoverConflictDirector {
             var p = SquadManager.loaded(level, e, m.id);
             if (p == null) continue;
             boolean linked = !blocked && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
+            boolean personal = independent && ShortRangePolicy.shortGun(m.role);
             if (linked) team.put(m.id, p);
-            else if (!tracing) continue;
+            else if (!personal && !tracing) continue;
             double nearest = Double.POSITIVE_INFINITY;
             for (var other : enemies.values()) {
+                if (personal) {
+                    // No focus or report required. A visible close threat belongs to normal self-defence.
+                    if (p.distanceToSqr(other) <= 36 && Perception.visible(level, e, p, other, 6)) {
+                        close.remove(m.id);
+                        nearest = -1;
+                    } else if (p.distanceToSqr(other) < nearest && local.contact(m.id, p, other, field)) {
+                        close.put(m.id, other.getUUID());
+                        nearest = p.distanceToSqr(other);
+                    }
+                    if (!tracing) continue;
+                }
                 var cause = physical(field, m, p, other, scan, linked);
                 if (!linked || cause == null) continue; // Audit-only pairs cannot become sights or orders.
                 double score = p.distanceToSqr(other) + (Perception.visible(level, e, p, other, 4) ? 0 : 10);
@@ -284,7 +313,14 @@ final class CoverConflictDirector {
             }
         }
         if (scan != null) audit.publish(level, e, now, scan, !commander ? "NO_CAPTAIN" : blocked ? "WITHDRAW" : "OPEN");
+        if (independent) {
+            stop(level, e, "command_lost");
+            local.refresh(level, e, close, now);
+            return false; // No team freeze: only the affected member can take this step in execute().
+        }
         if (blocked) return stop(level, e, "command_lost_or_withdraw");
+        boolean wallOnly = !close.isEmpty() && causes.values().stream().allMatch(c -> c == Evidence.OPPOSITE_WALL);
+        if (wallOnly && now < retryWallAt) return stop(level, e, "wall_retry");
         // HazardSensor caches its answer between scans, including the later per-member call this tick.
         // Never stop an escape path during publication or count an evading gun as support.
         if (!close.isEmpty()) team.entrySet().removeIf(entry -> {
@@ -297,6 +333,7 @@ final class CoverConflictDirector {
         if (close.isEmpty() || !team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM) {
             if (!causes.isEmpty()) {
                 String reason = close.isEmpty() ? "hazard_filtered" : "team_unlinked";
+                if (wallOnly) retryWallAt = now + LEG;
                 TacticalTrace.log(level, e, null, "CQB_REJECT", "reason", reason,
                         "physical", causes.size(), "eligible", close.size(), "members", team.size());
                 return stop(level, e, reason);
@@ -347,14 +384,19 @@ final class CoverConflictDirector {
             double health = Math.clamp(SquadTactics.health(p), .0001, 1);
             boolean clear = health > WithdrawalPolicy.CRITICAL_HEALTH && g.live() && lane(level, e, m, p, enemy, now) != null;
             // Non-conflict guns are suppression only: require the planner's six-round floor.
+            boolean wall = causes.get(m.id) == Evidence.OPPOSITE_WALL;
             var contact = new Contact(enemy.getUUID().toString(), shared ? p.position().subtract(enemy.position()).horizontalDistance() : 0,
-                    shared && clear, !shared && clear, shared, now < m.hurtUntil, m.nearMissStress);
+                    shared && clear, !shared && clear, shared, now < m.hurtUntil, m.nearMissStress, wall);
             members.add(new Member(m.id.toString(), m.role, health, g, contact, false, m.lastAdvanceAt,
-                    shared && !clear ? exits(level, e, p, enemy, field, now) : Map.of()));
+                    shared && !clear ? exits(level, e, p, enemy, field, now, wall) : Map.of()));
         }
         var snapshot = new TeamSnapshot(now, true, defensive ? Posture.DEFENSIVE : Posture.FREE, false, members,
                 new Window(false, -1, -1, -1, false), Optional.empty(), Feint.DISABLED);
         orders = decide(captain.getUUID().toString(), e.captain.toString(), snapshot);
+        if (wallOnly && orders.values().stream().noneMatch(a -> a.activeFire() || a.destination().isPresent())) {
+            orders = Map.of(); // A motionless NO_ACTIVE_FIRE recovery must not take over every member.
+            retryWallAt = now + LEG;
+        }
         if (orders.isEmpty()) {
             TacticalTrace.log(level, e, e.members.get(e.captain), "CQB_REJECT", "reason", "planner_refused",
                     "eligible", close.size(), "members", team.size());
@@ -390,15 +432,19 @@ final class CoverConflictDirector {
         return true;
     }
 
+    static boolean recentSupport(Assignment supporter, Assignment mover, Long shot, long now) {
+        return supporter != null && supporter.activeFire() && supporter.sector().equals(mover.sector())
+                && shot != null && shot <= now && now - shot <= 3;
+    }
+
     private boolean supported(ServerLevel level, Encounter e, Assignment mover, Pillager enemy, long now) {
         for (var m : e.members.values()) {
             var a = orders.get(m.id.toString());
-            if (a == null || !a.activeFire() || !a.sector().equals(mover.sector()) || interrupted.contains(m.id)) continue;
+            if (!recentSupport(a, mover, liveShots.get(m.id), now) || interrupted.contains(m.id)) continue;
             var p = SquadManager.loaded(level, e, m.id);
             if (p == null || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) continue;
             var g = gun(m, p, now);
-            var fired = liveShots.get(m.id);
-            if (fired != null && now - fired <= 3 && g.rounds() > 0 && !g.reloading() && !m.needsDraw
+            if (g.rounds() > 0 && !g.reloading() && !m.needsDraw
                     && lane(level, e, m, p, enemy, now) != null) return true;
         }
         return false;
@@ -406,7 +452,7 @@ final class CoverConflictDirector {
 
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         var a = orders.get(m.id.toString());
-        if (a == null) return false;
+        if (a == null) return local.execute(level, e, m, p, now);
         var rival = SquadManager.get(level).squads.get(e.rival);
         var enemy = e.hostile(rival) ? SquadManager.loaded(level, rival, UUID.fromString(a.sector())) : null;
         if (a.activeFire()) {
@@ -438,6 +484,7 @@ final class CoverConflictDirector {
             // Earlier slots must also see a successful support shot, not just an assignment or WAIT.
             if (now - issued >= 3) {
                 until = now;
+                retryWallAt = now + LEG;
                 TacticalTrace.log(level, e, m, "CQB_BLOCKED", "plan", issued, "reason", "support_lost");
             }
             return true;
@@ -446,6 +493,7 @@ final class CoverConflictDirector {
         if (path == null || p.getNavigation().getPath() != path && !p.getNavigation().moveTo(path, MovementState.RUN.speedMultiplier())) {
             GunnerBrain.stop(m, p);
             until = now;
+            retryWallAt = now + LEG;
             TacticalTrace.log(level, e, m, "CQB_BLOCKED", "plan", issued, "duty", a.duty(), "exit", dest);
         } else {
             GunnerBrain.movement(m, p, MovementState.RUN);

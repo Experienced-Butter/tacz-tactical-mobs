@@ -77,7 +77,14 @@ public record TeamSnapshot(long tick, boolean commanderAlive, Posture posture, b
     /** Lanes already include range, freshness and safety. sharedCover is a confirmed local conflict,
      * not merely a distance test. Sector is the stable key of the relevant threat area. */
     public record Contact(String sector, double distance, boolean aimedLane, boolean suppressionLane,
-                          boolean sharedCover, boolean recentlyHit, double nearMissStress) {
+                          boolean sharedCover, boolean recentlyHit, double nearMissStress, boolean oppositeWall) {
+        public static final double WALL_RANGE = 3.5;
+
+        // Ordinary proximity reports do not attest that a hard wall actually separates the bodies.
+        public Contact(String sector, double distance, boolean aimedLane, boolean suppressionLane,
+                       boolean sharedCover, boolean recentlyHit, double nearMissStress) {
+            this(sector, distance, aimedLane, suppressionLane, sharedCover, recentlyHit, nearMissStress, false);
+        }
         public Contact {
             if (sector.isBlank()) throw new IllegalArgumentException("Missing sector");
             nonnegative(distance);
@@ -94,7 +101,9 @@ public record TeamSnapshot(long tick, boolean commanderAlive, Posture posture, b
             Objects.requireNonNull(contact);
             routes = Map.copyOf(routes);
         }
-        public boolean closeConflict() { return contact.sharedCover() && contact.distance() <= 2; }
+        public boolean closeConflict() {
+            return contact.sharedCover() && contact.distance() <= (contact.oppositeWall() ? Contact.WALL_RANGE : 2);
+        }
     }
 
     private static void nonnegative(double value) {
