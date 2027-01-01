@@ -10,6 +10,8 @@
 
 全新独立Astra `astra-leaderless-contract` 已按更新协议启动并预排两轮真实任务：第一轮审查/修策略并新增纯测试；第二轮独立对抗审查、补边界并收口。其提交与结论交付后由主线复核，不在本文预设结果。
 
+**实测结果**：新代理正常启动并持续工作，第一轮中断前实际提交 `cba250d`（主线集成 `9fbcb30`）：补SNIPER/真实非CLOSE枪械过滤、tick40到期安全重勘而非永久失效、路径所有权丢失安全释放、避险时不误停其它路线，并新增`LeaderlessAdvanceTest` 6项边界。代理随后 `INVALID_REQUEST` 无收尾报告，预排第二轮未见交卷；已按用户要求由主对话立即报告，不声称第二轮完成。主线已审查并独立强制构建：**exit 0，131套件/807项全通过**，最终JAR **841,684字节**，SHA-256 `CC0D597A2D0043C4B6318323E6CBCFA58EA14C472E7D4CD4600BEB8E803A1E96`。以下实机运行状态使用该最终JAR。
+
 ## 独立前压无掩体就地真实换弹（主线实现）
 
 - `ShortRangePolicy.independentFieldReload(mode, validGun, empty)`：只有已处于独立`ADVANCE/ENGAGE`的短枪、真实枪状态有效且空匣才允许；TEAM/有指挥未失去支援不绕过旧硬掩体优先。新增正负测试。
