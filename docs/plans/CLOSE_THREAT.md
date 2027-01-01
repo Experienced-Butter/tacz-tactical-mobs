@@ -20,3 +20,14 @@ r56 `5c0910` 蓝ASSAULTER 28发存活；r57 `72b3b2` 蓝ASSAULTER 24发存活。
 代理草稿被平台INVALID_REQUEST中断后主线修复并新增`CloseThreatTest`3项（verified PRIVATE在压力下、未验证仍BLOCKED；近5格/射程/安全/peripheral约束；lock同tick同敌同焦点与idle边界）。主线将在合入后跑全量离线 `test build --rerun-tasks`，结果另记。
 
 未实机；需真实r58观察`CLOSE_THREAT`日志、红方在约20格受击/可见更近敌时是否先于死亡开始真实ADS开火、旧Outofrange焦点是否被压过、无LoS不误报；保留r54–r57已验ADS/SupportStation/后防/撤退不回归。若仍不能及时开火，需查是扫描时机、`see`检测还是ADS延迟/实际受击触发计数，不可仅凭纯策略宣称已修。
+
+## 主线独立构建与r58实机正例
+
+主线 `d2f59f1` 强制离线 `test build --rerun-tasks`：exit 0，161套件/979项，0失败/错误/跳过；JAR969294字节，SHA256 `C3A220169C835D42A8A5572A1EBDB32B39FFBEC898379F00D20764A4C04F897B`。
+
+r58干净超平坦自然局 `docs/astra/visible-r58-close-threat-77c12c.log`：**RED_WIN1292，红1/蓝0**；红34发23中、蓝27发18中；`CLOSE_THREAT=4`、`REAR_CHECK=6`、`REAR_STEP=1`、`SUPPORT_STATION_RUN/END=6/6`、`AIM_READY=15`、`AIM_ADS_WAIT=0`。42次具名AIMED_FIRE全部`adsReady=true`，另有SUPPRESSIVE 8（7 ADS）、DIRECTIONAL 11（短枪近距）且无ADS等待停火。
+
+- 红MG `cfe0cf`：`CLOSE_THREAT`记录距25.89与19.18格的蓝突击手，而远焦点约55格；随后以真实M249 `AIMED_FIRE adsReady=true`在20.6–22.1格对蓝突击 `979a6f`连打5发（实际误差0.50–1.43°），该蓝突击手tick328阵亡。
+- 红RIFLEMAN `323811`：`CLOSE_THREAT`记录21.50格更近蓝突击、远焦点57.12格；真实M4A1`AIMED_FIRE adsReady=true`对蓝突击 `64a967`连打5发于16.8–21.0格（误差0.11–0.77°），该蓝突击手tick374阵亡。r58全部三名蓝ASSAULTER均在自然交战中阵亡，红方仍有1人存活获胜，未再出现README“明显更近但0发/OUTOFRANGE”的同一死法。
+- 蓝MG `29e048`还有一次真实`REAR_STEP`侧移（pos9.49,83.96→goal11.50,83.50），证明后防真实换位链也能触发；双方死亡/受伤/撤退/真实换弹链继续运转，无长静默停滞。
+- 结论边界：r58验证“真LOS、明显更近（约17–26格）的蓝突击手会被真实私有近防选中并以ADS实弹接战”，不是墙后感知；但这是单局正例，不保证所有地图/几何/多敌同时出现都能赢，仍需更多实机回归平衡与长期覆盖。
