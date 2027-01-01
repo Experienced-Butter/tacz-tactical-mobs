@@ -78,7 +78,8 @@ public record TeamSnapshot(long tick, boolean commanderAlive, Posture posture, b
      * not merely a distance test. Sector is the stable key of the relevant threat area. */
     public record Contact(String sector, double distance, boolean aimedLane, boolean suppressionLane,
                           boolean sharedCover, boolean recentlyHit, double nearMissStress, boolean oppositeWall) {
-        public static final double WALL_RANGE = 3.5;
+        // Broad phase only. Opposite-wall evidence requires a real intervening cell and two near faces.
+        public static final double WALL_RANGE = 4.5;
 
         // Ordinary proximity reports do not attest that a hard wall actually separates the bodies.
         public Contact(String sector, double distance, boolean aimedLane, boolean suppressionLane,

@@ -33,6 +33,8 @@ import static com.example.tacztactical.core.team.TeamPhasePlan.Profile.*;
 /** One emergency command boundary, before ordinary advance/peek. No retained world/entity or aim point. */
 final class CoverConflictDirector {
     private static final int LEG = 12;
+    // The receipt is still valid for only three ticks. Allow ADS to settle BEFORE the first receipt.
+    private static final int WALL_AIM = 24;
     // CQB uses no engagement-band decisions. Don't simulate the rest of the team snapshot.
     private static final EngagementBand UNUSED = new EngagementBand(1, 2);
     private Map<String, Assignment> orders = Map.of();
@@ -44,6 +46,24 @@ final class CoverConflictDirector {
     private final ProximityAudit audit = new ProximityAudit();
     private final WallSortie local = new WallSortie();
     private long retryWallAt;
+    private boolean wallPlan;
+    private Map<UUID, UUID> unsupported = Map.of();
+    private long unsupportedUntil;
+
+    private void releaseWall(Map<UUID, UUID> pairs, long now) {
+        unsupported = Map.copyOf(pairs);
+        unsupportedUntil = now + LEG;
+    }
+
+    static boolean supportTimedOut(boolean wall, long elapsed) {
+        return elapsed >= (wall ? WALL_AIM : 3);
+    }
+
+    static boolean coordinatedWall(Map<String, Assignment> draft) {
+        return draft.values().stream().anyMatch(a -> a.duty() == CLOSE_FIRE || a.duty() == FLANK
+                && a.destination().isPresent() && draft.values().stream().anyMatch(s -> s.activeFire()
+                && s.sector().equals(a.sector())));
+    }
 
     static boolean shared(double horizontalSquared, double height, boolean contact, boolean sharedObstacle) {
         return horizontalSquared >= 0 && horizontalSquared <= 4 && Math.abs(height) <= 1
@@ -195,14 +215,15 @@ final class CoverConflictDirector {
         var result = new EnumMap<Route, Destination>(Route.class);
         var legal = new HashSet<Foot>();
         var away = p.position().subtract(enemy.position());
-        double best = wall ? away.horizontalDistance() : -1;
+        double best = -1;
         for (var dir : Direction.Plane.HORIZONTAL) {
             var dest = new Foot(p.getBlockX() + dir.getStepX(), p.getBlockY(), p.getBlockZ() + dir.getStepZ());
             if (step(level, e, p, dest, field, now) == null) continue;
             legal.add(dest);
             double remaining = CoverField.center(dest).subtract(enemy.position()).horizontalDistance();
             var exit = new Destination(dest, remaining, LEG, false);
-            if (remaining > best) { result.put(Route.REAR, exit); best = remaining; }
+            // Retreating from a screened wall destroys the contact before support can aim.
+            if (!wall && remaining > best) { result.put(Route.REAR, exit); best = remaining; }
             double dot = away.x * dir.getStepX() + away.z * dir.getStepZ();
             if (!wall && away.horizontalDistanceSqr() > .04 && Math.abs(dot) <= .5 * away.horizontalDistance())
                 result.putIfAbsent(Route.FLANK, exit);
@@ -234,6 +255,7 @@ final class CoverConflictDirector {
                 "elapsed", level.getGameTime() - issued);
         orders = Map.of();
         conflicts = Map.of();
+        wallPlan = false;
         liveShots.clear();
         interrupted.clear();
         return false;
@@ -258,6 +280,7 @@ final class CoverConflictDirector {
         var rival = SquadManager.get(level).squads.get(e.rival);
         boolean tracing = e.arena && TacticalTrace.enabled();
         if (!e.arena || map == null || !e.hostile(rival)) {
+            unsupported = Map.of();
             local.refresh(level, e, Map.of(), now);
             if (tracing) audit.publish(level, e, now, new ProximityAudit.Scan(), map == null ? "NO_MAP" : "NO_RIVAL");
             return stop(level, e, "command_lost_or_withdraw");
@@ -268,7 +291,8 @@ final class CoverConflictDirector {
                 || e.command.type() == OrderType.WITHDRAW_TEAM);
         boolean independent = WallSortie.independent(commander, e.withdrawing() || withdrawal);
         boolean blocked = !commander || e.withdrawing() || withdrawal && e.command.canStart(now, true, true);
-        if (!independent) local.refresh(level, e, Map.of(), now);
+        if (withdrawal || e.withdrawing() || now >= unsupportedUntil) unsupported = Map.of();
+        if (blocked && !independent) local.refresh(level, e, Map.of(), now);
         if (blocked && !independent && !tracing) return stop(level, e, "command_lost_or_withdraw");
         var scan = tracing ? new ProximityAudit.Scan() : null;
         var directive = blocked ? null : e.directiveFor(now, true);
@@ -277,6 +301,7 @@ final class CoverConflictDirector {
         var team = new LinkedHashMap<UUID, Pillager>();
         var enemies = new TreeMap<UUID, Pillager>();
         var close = new LinkedHashMap<UUID, UUID>();
+        var personalPairs = new HashMap<UUID, UUID>();
         var causes = new HashMap<UUID, Evidence>();
         for (var id : rival.members.keySet()) {
             var other = SquadManager.loaded(level, rival, id);
@@ -285,24 +310,34 @@ final class CoverConflictDirector {
         for (var m : e.members.values()) {
             var p = SquadManager.loaded(level, e, m.id);
             if (p == null) continue;
-            boolean linked = !blocked && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
-            boolean personal = independent && ShortRangePolicy.shortGun(m.role);
-            if (linked) team.put(m.id, p);
-            else if (!personal && !tracing) continue;
+            boolean fit = TeamPhaseDirector.fit(p) && !m.wounded.active();
+            boolean linked = !blocked && fit
+                    && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
+            boolean personal = fit && WallSortie.personal(m.role, linked, e.withdrawing() || withdrawal, defensive,
+                    unsupported.containsKey(m.id) || local.moving(m.id));
+            if (!linked && !personal && !tracing) continue;
             double nearest = Double.POSITIVE_INFINITY;
+            double personalDistance = Double.POSITIVE_INFINITY;
             for (var other : enemies.values()) {
                 if (personal) {
                     // No focus or report required. A visible close threat belongs to normal self-defence.
                     if (p.distanceToSqr(other) <= 36 && Perception.visible(level, e, p, other, 6)) {
-                        close.remove(m.id);
-                        nearest = -1;
-                    } else if (p.distanceToSqr(other) < nearest && local.contact(m.id, p, other, field)) {
-                        close.put(m.id, other.getUUID());
-                        nearest = p.distanceToSqr(other);
+                        personalPairs.remove(m.id);
+                        personalDistance = -1;
+                    } else if (p.distanceToSqr(other) < personalDistance
+                            && (!linked || local.moving(m.id) || other.getUUID().equals(unsupported.get(m.id)))
+                            && local.contact(m.id, p, other, field)) {
+                        personalPairs.put(m.id, other.getUUID());
+                        personalDistance = p.distanceToSqr(other);
                     }
-                    if (!tracing) continue;
+                    if (!linked && !tracing) continue;
                 }
                 var cause = physical(field, m, p, other, scan, linked);
+                // Only a previously assigned mover can complete a still-screened corner.
+                if (cause == null && linked && wallPlan && other.getUUID().equals(conflicts.get(m.id))
+                        && orders.get(m.id.toString()).duty() == FLANK
+                        && SameCover.turningCorner(p.position(), other.position(), field::hard))
+                    cause = Evidence.OPPOSITE_WALL;
                 if (!linked || cause == null) continue; // Audit-only pairs cannot become sights or orders.
                 double score = p.distanceToSqr(other) + (Perception.visible(level, e, p, other, 4) ? 0 : 10);
                 if (score < nearest) {
@@ -311,11 +346,15 @@ final class CoverConflictDirector {
                     nearest = score;
                 }
             }
+            if (personalPairs.containsKey(m.id)) {
+                close.remove(m.id);
+                causes.remove(m.id);
+            } else if (linked) team.put(m.id, p);
         }
+        local.refresh(level, e, personalPairs, now);
         if (scan != null) audit.publish(level, e, now, scan, !commander ? "NO_CAPTAIN" : blocked ? "WITHDRAW" : "OPEN");
         if (independent) {
             stop(level, e, "command_lost");
-            local.refresh(level, e, close, now);
             return false; // No team freeze: only the affected member can take this step in execute().
         }
         if (blocked) return stop(level, e, "command_lost_or_withdraw");
@@ -333,7 +372,10 @@ final class CoverConflictDirector {
         if (close.isEmpty() || !team.containsKey(e.captain) || team.size() < WithdrawalPolicy.MIN_TEAM) {
             if (!causes.isEmpty()) {
                 String reason = close.isEmpty() ? "hazard_filtered" : "team_unlinked";
-                if (wallOnly) retryWallAt = now + LEG;
+                if (wallOnly) {
+                    retryWallAt = now + LEG;
+                    if (!defensive && !withdrawal) releaseWall(close, now);
+                }
                 TacticalTrace.log(level, e, null, "CQB_REJECT", "reason", reason,
                         "physical", causes.size(), "eligible", close.size(), "members", team.size());
                 return stop(level, e, reason);
@@ -355,7 +397,7 @@ final class CoverConflictDirector {
             }
             return stop(level, e, separated ? "separated" : "contact_unconfirmed");
         }
-        if (!orders.isEmpty() && now < until && Objects.equals(focus, e.target) && issuer.equals(e.captain)
+        if (!orders.isEmpty() && now < until && wallOnly == wallPlan && Objects.equals(focus, e.target) && issuer.equals(e.captain)
                 && team.size() == orders.size() && team.keySet().stream().allMatch(id -> orders.containsKey(id.toString()))
                 && conflicts.equals(close) && !(defensive && orders.values().stream().anyMatch(a -> a.duty() == FLANK))) {
             boolean refresh = false;
@@ -365,7 +407,7 @@ final class CoverConflictDirector {
                 var p = team.get(id);
                 var g = gun(m, p, now);
                 boolean healthy = SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH;
-                if (a.duty() != EVACUATE && (!healthy || g.rounds() == 0 || g.reloading() || m.needsDraw)
+                if (a.duty() != EVACUATE && (!healthy || g.rounds() == 0 || g.reloading() || m.needsDraw || m.reloadStarted >= 0)
                         || a.duty() != CLOSE_FIRE && healthy && g.live() && lane(level, e, m, p, enemies.get(close.get(id)), now) != null
                         || a.destination().isPresent() && foot(p).equals(a.destination().get().feet())) { refresh = true; break; }
             }
@@ -382,19 +424,32 @@ final class CoverConflictDirector {
             if (shared && p.isSprinting()) GunnerBrain.stop(m, p);
             var g = gun(m, p, now);
             double health = Math.clamp(SquadTactics.health(p), .0001, 1);
-            boolean clear = health > WithdrawalPolicy.CRITICAL_HEALTH && g.live() && lane(level, e, m, p, enemy, now) != null;
+            boolean usable = health > WithdrawalPolicy.CRITICAL_HEALTH && g.live() && m.reloadStarted < 0;
+            boolean clear = usable && lane(level, e, m, p, enemy, now) != null;
+            // A second wall contact can be in a long gun's lane when the squad focus is not.
+            if (wallOnly && !shared && !clear && usable && g.rounds() >= 6) {
+                for (var sector : close.values()) {
+                    if (sector.equals(main) || lane(level, e, m, p, enemies.get(sector), now) == null) continue;
+                    enemy = enemies.get(sector);
+                    clear = true;
+                    break;
+                }
+            }
             // Non-conflict guns are suppression only: require the planner's six-round floor.
             boolean wall = causes.get(m.id) == Evidence.OPPOSITE_WALL;
             var contact = new Contact(enemy.getUUID().toString(), shared ? p.position().subtract(enemy.position()).horizontalDistance() : 0,
                     shared && clear, !shared && clear, shared, now < m.hurtUntil, m.nearMissStress, wall);
             members.add(new Member(m.id.toString(), m.role, health, g, contact, false, m.lastAdvanceAt,
-                    shared && !clear ? exits(level, e, p, enemy, field, now, wall) : Map.of()));
+                    shared && !clear && (!wall || usable && !TeamPhaseDirector.pinned(m, now) && now >= m.hurtUntil)
+                            ? exits(level, e, p, enemy, field, now, wall) : Map.of()));
         }
         var snapshot = new TeamSnapshot(now, true, defensive ? Posture.DEFENSIVE : Posture.FREE, false, members,
                 new Window(false, -1, -1, -1, false), Optional.empty(), Feint.DISABLED);
         orders = decide(captain.getUUID().toString(), e.captain.toString(), snapshot);
-        if (wallOnly && orders.values().stream().noneMatch(a -> a.activeFire() || a.destination().isPresent())) {
-            orders = Map.of(); // A motionless NO_ACTIVE_FIRE recovery must not take over every member.
+        if (wallOnly && !coordinatedWall(orders)) {
+            // Not a FLANK: leave ordinary recovery running, and release only these verified pairs.
+            if (!defensive && !withdrawal) releaseWall(close, now);
+            orders = Map.of();
             retryWallAt = now + LEG;
         }
         if (orders.isEmpty()) {
@@ -405,8 +460,9 @@ final class CoverConflictDirector {
         focus = e.target;
         issuer = e.captain;
         conflicts = Map.copyOf(close);
+        wallPlan = wallOnly;
         issued = now;
-        until = now + LEG;
+        until = now + LEG + (wallPlan ? WALL_AIM : 0);
         long active = orders.values().stream().filter(Assignment::activeFire).count();
         TacticalTrace.log(level, e, e.members.get(issuer), "CQB_PLAN", "plan", issued, "until", until,
                 "status", active == 0 ? "NO_ACTIVE_FIRE" : "CQB_DISLODGE", "activeFire", active,
@@ -444,7 +500,7 @@ final class CoverConflictDirector {
             var p = SquadManager.loaded(level, e, m.id);
             if (p == null || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) continue;
             var g = gun(m, p, now);
-            if (g.rounds() > 0 && !g.reloading() && !m.needsDraw
+            if (g.rounds() > 0 && !g.reloading() && m.reloadStarted < 0 && !m.needsDraw
                     && lane(level, e, m, p, enemy, now) != null) return true;
         }
         return false;
@@ -458,7 +514,7 @@ final class CoverConflictDirector {
         if (a.activeFire()) {
             GunnerBrain.stop(m, p);
             var g = gun(m, p, now);
-            if (!g.live() || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) return true;
+            if (!g.live() || m.reloadStarted >= 0 || SquadTactics.health(p) <= WithdrawalPolicy.CRITICAL_HEALTH) return true;
             var eye = lane(level, e, m, p, enemy, now);
             if (eye == null) { until = now; return true; }
             GunnerBrain.stance(m, p, true, false);
@@ -479,11 +535,16 @@ final class CoverConflictDirector {
         var dest = a.destination().get().feet();
         var manager = SquadManager.get(level);
         boolean allowed = enemy != null && manager.occupancy.owns(e.id, m.id, dest, true, now);
+        // A wall plan can outlive a 20-tick occupancy lease. Never reclaim a lost reservation.
+        if (allowed && wallPlan && (now - issued) % (CoverOccupancy.TTL / 2) == CoverOccupancy.TTL / 2 - 1)
+            allowed = CoverCoordinator.reserve(level, e, m, null, dest, now);
+        if (wallPlan && (TeamPhaseDirector.pinned(m, now) || now < m.hurtUntil)) allowed = false;
         if (allowed && a.duty() == FLANK && !supported(level, e, a, enemy, now)) {
             GunnerBrain.stop(m, p);
             // Earlier slots must also see a successful support shot, not just an assignment or WAIT.
-            if (now - issued >= 3) {
+            if (supportTimedOut(wallPlan, now - issued)) {
                 until = now;
+                if (wallPlan) releaseWall(conflicts, now);
                 retryWallAt = now + LEG;
                 TacticalTrace.log(level, e, m, "CQB_BLOCKED", "plan", issued, "reason", "support_lost");
             }

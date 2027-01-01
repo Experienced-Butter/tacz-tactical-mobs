@@ -26,11 +26,17 @@ final class WallSortie {
         return !commander && !withdrawing;
     }
 
+    static boolean personal(Role role, boolean linked, boolean withdrawing, boolean defensive, boolean unsupported) {
+        return ShortRangePolicy.shortGun(role) && !withdrawing && !defensive && (!linked || unsupported);
+    }
+
+    boolean moving(UUID actor) { return moving.containsKey(actor); }
+
     boolean contact(UUID actor, Pillager p, Pillager other, CoverField field) {
         var leg = moving.get(actor);
         // At the corner a wall may still clip the line but no longer span a full cell between
         // the bodies. Finish only this leased step; any further step needs fresh obstruction.
-        if (leg != null && leg.opponent.equals(other.getUUID())) return SameCover.nearby(p.position(), other.position());
+        if (leg != null) return leg.opponent.equals(other.getUUID()) && SameCover.nearby(p.position(), other.position());
         return SameCover.opposite(p.position(), other.position(), field::hard);
     }
 
@@ -125,7 +131,7 @@ final class WallSortie {
                 || !p.getNavigation().moveTo(path, MovementState.RUN.speedMultiplier()))
             return finish(level, e, m, p, now, "path_rejected");
         GunnerBrain.movement(m, p, MovementState.RUN);
-        TacticalTrace.log(level, e, m, "CQB_SORTIE", "reason", "NO_COMMANDER", "opponent", opponent,
+        TacticalTrace.log(level, e, m, "CQB_SORTIE", "reason", e.captain == null ? "NO_COMMANDER" : "NO_LINK_OR_SUPPORT", "opponent", opponent,
                 "from", here, "exit", dest, "step", visited.size(), "until", now + LEG);
         return true;
     }
