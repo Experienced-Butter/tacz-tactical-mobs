@@ -41,6 +41,29 @@ public final class ShortRangePolicy {
         return at >= 0 && at <= now && now - at <= lifetime;
     }
 
+    public enum Approach { RUN, BRAKE, STALE }
+    public static final int APPROACH_TICKS = 10;
+    private static final double RUN_PER_TICK = .42; // observed sprint: 4.14 blocks / 10 ticks
+
+    /** Steering is horizontal. This is not a firing solution or an extension to weapon range. */
+    public static Approach approach(long now, long seenAt, boolean visual, double separation,
+                                    EngagementBand band, double speed) {
+        if (!visual || !fresh(now, seenAt, APPROACH_TICKS) || !Double.isFinite(separation)
+                || separation < 0 || !Double.isFinite(speed) || speed < 0 || band == null) return Approach.STALE;
+        // Travel since the report, plus two ticks of our own momentum. At rest a live fix has no dead zone.
+        double margin = (now - seenAt) * RUN_PER_TICK + 2 * speed;
+        return separation <= band.outer() + margin ? Approach.BRAKE : Approach.RUN;
+    }
+
+    /** Both vectors are relative to the gunner now, not to the origin of the old order. */
+    public static boolean safeLeg(double enemyX, double enemyZ, double goalX, double goalZ, double speed) {
+        double remaining = Math.hypot(goalX, goalZ);
+        if (!Double.isFinite(remaining) || remaining < .1 || !Double.isFinite(speed) || speed < 0) return false;
+        double ahead = (enemyX * goalX + enemyZ * goalZ) / remaining;
+        return Double.isFinite(ahead) && ahead > remaining + 2 * Math.max(RUN_PER_TICK, speed)
+                && ahead >= .5 * Math.hypot(enemyX, enemyZ);
+    }
+
     public static Mode decide(Role role, boolean captainLost, boolean supported, boolean fresh,
                               boolean armed, double distance, EngagementBand band, boolean clear) {
         if (!shortGun(role) || (!captainLost && supported) || !fresh || !armed || band == null
