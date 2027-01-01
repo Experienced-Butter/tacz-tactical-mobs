@@ -13,6 +13,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.BooleanSupplier;
+import java.util.function.UnaryOperator;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 
 /** One short, surveyed leg per survivor, never a command or a firing solution. */
@@ -111,6 +112,21 @@ final class LeaderlessAdvance {
 
     boolean active(UUID member) { return legs.containsKey(member); }
 
+    // A two-block aiming margin must not veto an otherwise reachable firing position.
+    // Only a new survey may shorten a leg. Never shuffle closer for a still-unreachable rear target.
+    static Vec3 rangeEdge(Vec3 feet, Vec3 eye, Vec3 report, int range, Vec3 waypoint,
+                          LongGunStandoff limits, UnaryOperator<Vec3> survey) {
+        var delta = waypoint.subtract(feet);
+        double length = delta.horizontalDistance();
+        if (eye.distanceTo(report) > range + length + 1) return null;
+        for (int trim = 1; trim <= 2 && length > trim; trim++) {
+            var candidate = survey.apply(feet.add(delta.scale((length - trim) / length)));
+            if (validGoal(feet, candidate, report) && limits.permits(candidate)
+                    && candidate.add(eye.subtract(feet)).distanceTo(report) <= range) return candidate;
+        }
+        return null;
+    }
+
     // RUN_READY makes both canFire and the director's firing readiness false. This exception
     // belongs only to the original mover and never grants readiness to shoot or start a leg.
     boolean continuingRun(Encounter.Member m, UUID target, TaczGunAdapter.State gun, long now) {
@@ -151,9 +167,14 @@ final class LeaderlessAdvance {
                 : LongGunStandoff.capture(level, e, m, feet, report, range);
         var goal = step == Step.RESURVEY ? GunnerBrain.searchGoal(map, p.blockPosition(), waypoint) : leg.goal();
         if (goal != null && !limits.permits(goal)) {
-            if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "LONG_GUN_HOLD", "stage", step,
-                    "pos", feet, "goal", goal, "buffer", limits.radius(), "reports", limits.reports().size());
-            return false;
+            var edge = step == Step.RESURVEY ? rangeEdge(feet, p.getEyePosition(), report, range, waypoint, limits,
+                    candidate -> GunnerBrain.searchGoal(map, p.blockPosition(), candidate)) : null;
+            if (edge == null) {
+                if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "LONG_GUN_HOLD", "stage", step,
+                        "pos", feet, "goal", goal, "buffer", limits.radius(), "reports", limits.reports().size());
+                return false;
+            }
+            goal = edge;
         }
         if (!validGoal(feet, goal, report) || !arena.terrainCovers(goal) || !Perception.loadedBetween(level, feet, goal)
                 || !HazardSensor.cool(level, BlockPos.containing(goal))) return false;
@@ -166,13 +187,19 @@ final class LeaderlessAdvance {
             leg = new Leg(e.target, goal, now);
             if (!m.terrain.move(level, e, m, p, goal, transferMode(), leg) || !m.terrain.transferring(leg)) return false;
             legs.put(m.id, leg);
+        } else m.terrain.tick(level, e, m, p, now, true);
+        if (!m.terrain.transferring(leg)) return false;
+        if (!m.terrain.within(limits, p.getNavigation().getPath())) {
+            // Navigation is released by the owner below execute(); a recovery step also wrote MoveControl.
+            p.getMoveControl().setWantedPosition(feet.x, feet.y, feet.z, 0);
+            return false;
+        }
+        if (step == Step.RESURVEY) {
             TacticalTrace.log(level, e, m, m.role == Role.CAPTAIN ? "LAST_SURVIVOR_ADVANCE"
                     : e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
                     "focus", TacticalTrace.code(e.target),
                     "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
-        } else m.terrain.tick(level, e, m, p, now, true);
-        if (!m.terrain.transferring(leg)) return false;
-        if (!m.terrain.within(limits, p.getNavigation().getPath())) return false;
+        }
         if (now - leg.started() == 8 && TacticalTrace.enabled())
             TacticalTrace.log(level, e, m, "TRANSFER_GAIT", "movement", m.movement, "sprint", p.isSprinting(),
                     "turning", m.runTurning, "navDone", p.getNavigation().isDone(), "pos", feet, "goal", goal);

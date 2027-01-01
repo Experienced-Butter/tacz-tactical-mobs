@@ -20,6 +20,41 @@ class LongGunStandoffTest {
     private static Vec3 pos(double x, double z) { return new Vec3(x, 56, z); }
     private static final Vec3 FAR = pos(0, 60);
 
+    @Test void aimingMarginCannotStrandAnInRangeDryCellOrBypassTheTerrainProjection() {
+        var feet = pos(.5, .5);
+        var report = pos(.5, 45.5);
+        var target = LeaderlessAdvance.waypoint(feet, feet, report, 42);
+        var limits = limits(feet, report, 42, null, List.of(pos(.5, 5.5)), List.of());
+        assertFalse(limits.permits(target));
+        var edge = LeaderlessAdvance.rangeEdge(feet, feet, report, 42, target, limits, point -> point);
+        assertEquals(pos(.5, 3.5), edge);
+        assertEquals(42, edge.distanceTo(report), 1e-6);
+        assertNull(LeaderlessAdvance.rangeEdge(feet, feet, report, 42, target, limits, ignored -> null));
+        assertNull(LeaderlessAdvance.rangeEdge(feet, feet, report, 42, target, limits, ignored -> target));
+        assertNull(LeaderlessAdvance.rangeEdge(feet, feet, report, 42, target, limits, ignored -> pos(.5, 2.5)));
+    }
+
+    @Test void twelfthObservedContactVetoesBothR51RunsUntilItsActualExpiry() {
+        var cover = new CoverCoordinator();
+        var id = new UUID(3, 0);
+        var rear = pos(18.11, 107);
+        for (int i = 0; i < 11; i++) cover.remember(new UUID(3, i), new Point(18.11 + i, 56, 107), 116402);
+        cover.remember(new UUID(3, 11), new Point(12.40, 56.45, 84.75), 116400);
+        cover.refreshReports(id, null, -1, 116403);
+        assertEquals(12, cover.threats.size());
+        for (var feet : List.of(pos(18.50, 55.41), pos(23.50, 52.35))) {
+            int range = feet.x < 20 ? 46 : 42;
+            var waypoint = LeaderlessAdvance.waypoint(feet, feet, rear, range);
+            var goal = Vec3.atBottomCenterOf(BlockPos.containing(waypoint));
+            var policy = limits(feet, rear, range, pos(5, 49), List.of(pos(13.52, 71.94)), cover.threats);
+            assertFalse(policy.permits(goal));
+            assertNull(LeaderlessAdvance.rangeEdge(feet, feet, rear, range, waypoint, policy,
+                    point -> Vec3.atBottomCenterOf(BlockPos.containing(point))));
+        }
+        cover.refreshReports(id, null, -1, 116449);
+        assertTrue(limits(pos(18.5, 55.41), rear, 46, null, List.of(), cover.threats).permits(pos(18.5, 61.5)));
+    }
+
     @Test void r51RejectsBothSecondLegsEvenBehindTheFriendlyScreen() {
         var screen = List.of(pos(13.52, 71.94));
         var near = new Point(12.40, 56.45, 84.75);

@@ -239,6 +239,10 @@ final class OpenLineDirector {
         }
         GunnerBrain.stop(m, p);
         if (!nav.moveTo(path, MovementState.WALK.speedMultiplier()) || nav.getPath() == null) return blocked(m.id);
+        if (!limits.permitsPath(nav.getPath())) {
+            nav.stop();
+            return blocked(m.id);
+        }
         issued.put(m.id, nav.getPath());
         GunnerBrain.movement(m, p, MovementState.WALK);
         return true;
