@@ -40,9 +40,10 @@ final class GunnerBrain {
                 .ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
         if (m.wounded.tick(level, e, m, p, now)) return;
         maintainRunGait(level, e, m, p, now);
-        if (e.arena && e.conflict.execute(level, e, m, p, now)) return;
-        if (e.arena && e.phase.execute(level, e, m, p, now)) return;
-        if (e.shortRange.tick(level, e, m, p, now, false)) return;
+        if (e.arena && !e.soloCaptain && e.conflict.execute(level, e, m, p, now)) return;
+        if (m.fieldReload.tick(level, e, m, p, now)) return;
+        if (e.arena && !e.soloCaptain && e.phase.execute(level, e, m, p, now)) return;
+        if (!e.soloCaptain && e.shortRange.tick(level, e, m, p, now, false)) return;
         if ((!e.arena || e.target == null) && e.monsters.tick(level, e, m, p, now)) return;
         m.terrain.tick(level, e, m, p, now, m.peek == null && now < m.nextMove);
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
@@ -71,7 +72,7 @@ final class GunnerBrain {
             return;
         }
         Pillager captain = SquadManager.loaded(level, e, e.captain);
-        boolean linked = captain != null && captain.isAlive()
+        boolean linked = !e.soloCaptain && captain != null && captain.isAlive()
                 && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
         OrderType order = e.command != null && e.command.canStart(now, captain != null, linked)
                 ? e.command.type() : OrderType.HOLD;
@@ -79,15 +80,21 @@ final class GunnerBrain {
         // A clean sighting can provide fallback direct fire, but it must not erase the reaction
         // to cover. PeekController owns approach, hide, peek and trigger whenever it is assigned.
         double targetDistance = m.sight == null ? Double.POSITIVE_INFINITY : m.sight.distanceTo(p.getEyePosition());
-        boolean canStopForShot = shouldStopForShot(m.role, e.environment, sighted, targetDistance, SquadTactics.health(p));
-        boolean directFire = canStopForShot && ContactManeuverPolicy.mayStopMovementToFire(targetDistance);
+        var personalGun = TaczGunAdapter.snapshot(p).orElse(null);
+        boolean directFire = m.peek == null && !e.phase.occupied(m.id) && !e.withdrawing()
+                && TeamPhaseDirector.operable(m, personalGun) && personalGun.loadedRounds() > 0
+                && (personalGun.canFire() || p.isSprinting()) && personalGun.shootCooldownMs() <= 0
+                && m.reloadStarted < 0 && !m.fieldReload.moving() && !m.needsDraw && now >= m.relocateUntil
+                && (now >= m.nextShot || m.aimSince >= 0 && m.burst == 0 && m.nextShot - now <= 2)
+                && (sighted || e.soloCaptain) && FireControl.clearShot(level, e, m, p, now)
+                && shouldStopForShot(m.role, e.environment, true, p.getEyePosition().distanceTo(m.sight), SquadTactics.health(p));
+        if (directFire) sighted = true;
         if (directFire) {
             if (m.directFireSince < 0) {
                 m.directFireSince = now;
                 TacticalTrace.log(level, e, m, "FIRE_PRIORITY", "distance", m.sight.distanceTo(p.getEyePosition()),
                         "range", FireControl.range(m.role, e.environment), "pos", p.position(), "order", order);
             }
-            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "close_range", false);
             if (!p.getNavigation().isDone() || m.movement != MovementState.WALK || p.isSprinting()) stop(m, p);
             m.coverAfter = now + 20;
         } else {
@@ -127,11 +134,8 @@ final class GunnerBrain {
         }
         look(p, contact);
         boolean stationary = p.getNavigation().isDone() && p.getDeltaMovement().horizontalDistanceSqr() < 0.003;
-        // Stationary open-ground fire is only the close-range direct-fire exception. Cover fire is
-        // owned by PeekController above. Outside it, only a moving gunner may take a penalised shot.
-        boolean movingFire = !stationary && m.movement == MovementState.WALK && now >= m.relocateUntil
-                && m.role != Role.MACHINE_GUNNER && !m.role.needsWarningShot();
-        boolean aim = sighted && (directFire || movingFire);
+        // Do not turn braking inertia or an advance into new walking fire.
+        boolean aim = sighted && directFire;
         stance(m, p, aim, e.environment.kind() != EnvironmentKind.OPEN && m.role.needsWarningShot()
                 && stationary && contact.distanceToSqr(p.position()) > 12 * 12);
         if (!aim) {
@@ -145,7 +149,7 @@ final class GunnerBrain {
             TacticalTrace.log(level, e, m, "AIM_WAIT", "order", order, "targetDist", p.position().distanceTo(contact),
                     "prone", m.prone, "stationary", stationary);
         }
-        if (now >= m.nextShot) FireControl.fire(level, e, m, p, now, advice, order, !stationary);
+        if (stationary && now >= m.nextShot) FireControl.fire(level, e, m, p, now, advice, order, false);
     }
 
     /** Pure direct-fire eligibility from own confirmed sighting, role range and survival. */
@@ -309,6 +313,15 @@ final class GunnerBrain {
             TacticalTrace.log(level, e, m, "RELOCATE", "goal", destination, "until", m.relocateUntil,
                     "moving", !p.getNavigation().isDone(), "order", order);
             m.nextMove = m.relocateUntil;
+            return;
+        }
+        if (e.soloCaptain) {
+            // A local walk only, never a synthetic advancePermit. Terrain/navigation still validate the leg.
+            Vec3 goal = here.add(away.scale(-Math.min(6, Math.max(0, distance - 5)))).add(flank.scale(1.5));
+            if (distance > 5 && HazardSensor.cool(level, BlockPos.containing(goal))
+                    && m.terrain.move(level, e, m, p, goal, MovementState.WALK)) {
+                TacticalTrace.log(level, e, m, "SOLO_ADVANCE", "distance", distance, "goal", goal);
+            } else stop(m, p);
             return;
         }
         // Advance is a separately authorized state. Without a current mover lease, only

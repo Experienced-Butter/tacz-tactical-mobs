@@ -74,6 +74,23 @@ public final class ShortRangePolicy {
                 && speed >= 0 && clearance > age * RUN_PER_TICK + 2 * Math.max(RUN_PER_TICK, speed);
     }
 
+    /** Brake on an actual firing opportunity, otherwise retain only collision/overrun clearance. */
+    public static Approach approach(long now, long seenAt, boolean visual, double separation,
+                                    EngagementBand band, double speed, boolean readyLane) {
+        if (approach(now, seenAt, visual, separation, band, speed) == Approach.STALE) return Approach.STALE;
+        return readyLane || !safeClearance(separation, speed, now - seenAt) ? Approach.BRAKE : Approach.RUN;
+    }
+
+    /** Callers with a real gun and a freshly traced primary lane. Authority and line are per actor. */
+    public static Mode decide(Role role, boolean captainLost, boolean supported, boolean fresh,
+                              boolean armed, double distance, int actualRange, boolean clear) {
+        if (!shortGun(role) || !fresh || !armed || !Double.isFinite(distance) || distance <= 0 || actualRange <= 0)
+            return Mode.TEAM;
+        if (clear && distance <= actualRange) return Mode.ENGAGE;
+        return !captainLost && supported ? Mode.TEAM : Mode.ADVANCE;
+    }
+
+    /** Estimate only when no actual gun envelope is available. */
     public static Mode decide(Role role, boolean captainLost, boolean supported, boolean fresh,
                               boolean armed, double distance, EngagementBand band, boolean clear) {
         if (!shortGun(role) || (!captainLost && supported) || !fresh || !armed || band == null

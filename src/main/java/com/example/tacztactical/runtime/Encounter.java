@@ -47,11 +47,12 @@ final class Encounter {
     final Set<UUID> participants = new LinkedHashSet<>();
     final HitTracker hits = new HitTracker();
     final transient CoverCoordinator cover = new CoverCoordinator();
-    final transient CoverConflictDirector conflict = new CoverConflictDirector();
-    final transient TeamPhaseDirector phase = new TeamPhaseDirector();
+    transient CoverConflictDirector conflict = new CoverConflictDirector();
+    transient TeamPhaseDirector phase = new TeamPhaseDirector();
+    transient boolean soloCaptain;
     final transient ShortRangeCombat shortRange = new ShortRangeCombat();
     final transient MonsterDefense monsters = new MonsterDefense();
-    final transient OpenLineDirector openLine = new OpenLineDirector();
+    transient OpenLineDirector openLine = new OpenLineDirector();
     final transient AdvanceCoordinator advance = new AdvanceCoordinator();
     /** Team-owned command identity. Never stored on the captain entity; null after decapitation. */
     transient SquadCommand squadCommand;
@@ -77,6 +78,33 @@ final class Encounter {
     int orderIndex, leg;
     Vec3 scoutPoint, proposedRear;
     int checkedRoutes;
+
+    /** The roster (including injured and detached members), not the set of ready weapons. */
+    boolean loneCaptain(boolean alive) {
+        return alive && members.size() == 1 && captain != null && members.containsKey(captain)
+                && members.get(captain).role == Role.CAPTAIN;
+    }
+
+    void disbandForSolo(ServerLevel level, long now) {
+        command = null;
+        directive = null;
+        disbandSquadCommand(level, now, "solo_captain");
+        if (soloCaptain) return;
+        soloCaptain = true;
+        holdUntil = contactReactionUntil = -1;
+        // Invalidate even paused/queued leases. The hand token is observation only, not an order.
+        var old = phase;
+        phase = new TeamPhaseDirector();
+        var feed = old.openFeeds.get(captain);
+        if (feed != null) phase.openFeeds.put(captain, feed);
+        conflict = new CoverConflictDirector();
+        openLine = new OpenLineDirector();
+        var m = members.get(captain);
+        m.advancePermit = false;
+        m.nextMove = now;
+        m.aimSince = -1;
+        m.burst = 0;
+    }
 
     void openSquadCommand(ServerLevel level, UUID captainId, long now) {
         if (squadCommand != null && squadCommand.active()) throw new IllegalStateException("command already active");
@@ -427,6 +455,7 @@ final class Encounter {
         boolean warned, needsDraw, aiming, prone;
         // Diagnostics are transient and never participate in the combat protocol or SavedData.
         long readyAim = -1, reloadStarted = -1;
+        final FieldReload fieldReload = new FieldReload();
         int beforeReload;
         String reloadWeapon, lastFailure;
 

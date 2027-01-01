@@ -185,6 +185,15 @@ public final class TeamPhasePlanner {
         return route == Route.BREACH ? Math.min(3, m.gun().capacity()) : 1;
     }
 
+    // Compare holding an aimed lane with moving to unverified cover. A blind overshoot
+    // costs more than the same distance at the far end; a large gain can still pay for it.
+    private static double blindMoveGain(Member m, Destination d) {
+        var band = m.gun().band();
+        double excess = m.contact().distance() - band.outer();
+        double overshoot = Math.max(0, band.ideal() - d.remainingDistance());
+        return excess - 4 * overshoot;
+    }
+
     private static boolean eligible(Member m, Route route, Destination d) {
         var c = m.contact();
         if (d == null || d.etaTicks() > LEASE || !m.gun().live() || m.health() <= MovementThreatPolicy.LOW_HEALTH
@@ -192,8 +201,8 @@ public final class TeamPhasePlanner {
         return switch (route) {
             case FORWARD -> m.role().defaultWeapon() != WeaponCategory.CLOSE && d.hardCover()
                     && (!d.reliefWindow() || m.gun().rounds() >= SUPPRESSION_ROUNDS)
-                    && c.distance() > m.gun().band().outer() && d.remainingDistance() < c.distance()
-                    && d.remainingDistance() >= m.gun().band().ideal() && !FocusPolicy.immediateThreat(d.remainingDistance());
+                    && (!c.aimedLane() || d.reliefWindow() || blindMoveGain(m, d) > 0)
+                    && d.remainingDistance() < c.distance() && !FocusPolicy.immediateThreat(d.remainingDistance());
             case BREACH -> FocusPolicy.immediateThreat(c.distance()) && d.etaTicks() <= SHORT_LEG
                     && d.remainingDistance() < c.distance() && m.gun().rounds() >= minimumToMove(m, route);
             case REAR -> m.hardCover() && d.hardCover() && d.remainingDistance() > c.distance();

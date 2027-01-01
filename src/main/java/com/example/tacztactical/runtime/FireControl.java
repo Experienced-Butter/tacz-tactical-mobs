@@ -57,17 +57,14 @@ final class FireControl {
         boolean empty = state.loadedRounds() == 0;
         if (empty || (safeWindow && (long) state.loadedRounds() * 3 < state.capacity()
                 && (e.arena || m.role != Role.MACHINE_GUNNER))) {
-            // Both empty and tactical reloads, including the NO_AMMO and suppression paths.
-            if (e.arena && !e.phase.authorizeReload(level, e, m, p, now, empty)) return !empty && state.canFire();
-            startReload(level, e, m, p, now, state);
-            return false;
+            return !m.fieldReload.service(level, e, m, p, now, state, safeWindow) && !empty && state.canFire();
         }
         // The warning is a made-up effect, so it must not bypass the real gun's readiness.
         if (m.role.needsWarningShot() && !m.warned && !state.canFire()) return false;
         return state.shootCooldownMs() <= 0;
     }
 
-    /** Separate authority; never pass a made-up safeWindow to the hard-cover service. */
+    /** OPEN is an optional independent authority; never issue two physical requests. */
     static boolean startOpenReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!e.arena || !e.phase.startReserved(m.id, now) || m.reloadStarted >= 0) return false;
         var hand = p.getMainHandItem();
@@ -90,7 +87,7 @@ final class FireControl {
         }
     }
 
-    private static boolean startReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+    static boolean startReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                                        TaczGunAdapter.State state) {
         boolean empty = state.loadedRounds() == 0;
         if (!(empty ? TaczGunAdapter.requestReload(p) : TaczGunAdapter.requestTacticalReload(p))) return false;
@@ -114,10 +111,9 @@ final class FireControl {
     static boolean startIndependentFieldReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!e.arena || m.reloadStarted >= 0) return false;
         var state = TaczGunAdapter.snapshot(p).orElse(null);
-        if (state == null || state.capacity() < 1 || state.magazine() < 0 || state.magazine() > state.capacity()
-                || state.loadedRounds() != 0 || state.reloading() || state.bolting() || state.needsBolt()
-                || state.drawCooldownMs() > 0 || !TaczGunAdapter.unlocked(p) || !startReload(level, e, m, p, now, state))
-            return false;
+        if (!TeamPhaseDirector.ammo(state) || state.loadedRounds() != 0) return false;
+        if (!m.fieldReload.service(level, e, m, p, now, state, false)) return false;
+        if (m.reloadStarted != now) return m.fieldReload.moving();
         TacticalTrace.log(level, e, m, "INDEPENDENT_FIELD_RELOAD", "weapon", m.weapon, "rounds", 0,
                 "capacity", state.capacity(), "pos", p.position());
         return true;
@@ -177,6 +173,7 @@ final class FireControl {
             rounds = state != null && m.reloadWeapon.equals(state.gunId().toString()) ? state.loadedRounds() : -1;
         }
         if (feed != null) e.phase.openFeeds.remove(m.id);
+        if (rounds > m.beforeReload) m.fieldReload.replenished();
         TacticalTrace.log(level, e, m, rounds > m.beforeReload ? "RELOAD_DONE" : "RELOAD_INTERRUPTED",
                 "weapon", m.reloadWeapon, "rounds", rounds, "started", m.reloadStarted, "observedAfter", now - m.reloadStarted);
         m.reloadStarted = -1;
@@ -343,7 +340,7 @@ final class FireControl {
     }
 
     private static boolean bodyPoint(Encounter e, Encounter.Member m) {
-        return e.arena && (e.phase.aimed(m.id) || IndependentSight.useBodyPoint(true, e.playerMode(),
+        return e.soloCaptain || e.arena && (e.phase.aimed(m.id) || IndependentSight.useBodyPoint(true, e.playerMode(),
                 e.captain == null, e.phase.localRecovery(), m.peek != null, m.role, m.warned));
     }
 
@@ -354,7 +351,7 @@ final class FireControl {
         if (m.sightAt != now || m.sight == null) Perception.scan(level, e, m, p, now);
         if (!target.getUUID().equals(e.target) || m.sight == null || m.sightAt != now) return false;
         e.cover.remember(e.target, CoverCoordinator.point(target.getEyePosition()), now);
-        if (e.arena) e.phase.observe(m, e.target, now);
+        if (e.arena && !e.soloCaptain) e.phase.observe(m, e.target, now);
         if (bodyPoint(e, m)) {
             var point = visiblePoint(level, e, p, target.getBoundingBox(), range(m.role, e.environment), null);
             if (point == null) return false;
@@ -389,6 +386,7 @@ final class FireControl {
         long sightAt = personal == null ? m.sightAt : personal.tick();
         long aimSince = personal == null ? m.aimSince : m.defence.aimSince;
         boolean peek = maximum != Integer.MAX_VALUE;
+        if (walking || triggerBlocked(e, m, p, false)) return Outcome.WAIT;
         if (peek && (walking || !e.cover.knows(e.target, now))) return Outcome.WAIT;
         if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || sight == null || e.target == null || e.waiting() || e.paused()
                 || aimSince < 0 || now < m.nextShot || now - sightAt > 10 || m.needsDraw) return Outcome.WAIT;
@@ -559,9 +557,16 @@ final class FireControl {
         return lane.test(report) && lane.test(sampled);
     }
 
+    static boolean triggerBlocked(Encounter e, Encounter.Member m, Pillager p, boolean walkingSuppression) {
+        return m.reloadStarted >= 0 || m.fieldReload.moving() || m.peek != null || e.conflict.evacuating(m.id)
+                || e.phase.blocksTrigger(m.id, walkingSuppression) || !m.movement.canShoot() || p.isSprinting()
+                || !walkingSuppression && (!p.getNavigation().isDone() || p.getDeltaMovement().horizontalDistanceSqr() >= .003);
+    }
+
     private static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                            long now, OrderType order, Vec3 aimPoint, boolean walking, boolean directional,
                                            CoveringFire.Offer cover, boolean wounded) {
+        if (triggerBlocked(e, m, p, walking)) return Outcome.WAIT;
         if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
         if (aimPoint == null) return Outcome.END;

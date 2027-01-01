@@ -172,14 +172,20 @@ public final class RecoveryManeuverPolicy {
         return switch (origin) { case SAFE -> 8; case SCREENED -> 0; case EXPOSED -> 6; };
     }
 
-    // An actor already inside ideal may change faces, not use the fallback to charge deeper.
+    // Unverified fallback proposals retain conservative geometry. For fully checked routes
+    // routePurpose can also consider crossing the preferred radius.
     // Half a cell of radial slack admits lateral moves from an off-centre starting position.
     public static Purpose purpose(Origin origin, EngagementBand band, double here, double remaining) {
+        if (band == null || remaining < Math.min(band.ideal(), here - .5)) return null;
+        return geometry(origin, band, here, remaining);
+    }
+
+    private static Purpose geometry(Origin origin, EngagementBand band, double here, double remaining) {
         if (origin == null || !Double.isFinite(here) || !Double.isFinite(remaining)
                 || here <= FocusPolicy.IMMEDIATE_THREAT_RANGE_BLOCKS || remaining <= FocusPolicy.IMMEDIATE_THREAT_RANGE_BLOCKS
-                || remaining < Math.min(band.ideal(), here - .5)) return null;
+                || band == null) return null;
         if (origin == Origin.EXPOSED) return Purpose.SEEK_COVER;
-        if (remaining + .5 < here && remaining >= band.ideal()) return Purpose.FORWARD;
+        if (remaining + .5 < here) return Purpose.FORWARD;
         return remaining <= here + 2 ? Purpose.REPOSITION : null;
     }
 
@@ -202,19 +208,20 @@ public final class RecoveryManeuverPolicy {
         return issue(gate, m, origin, dest, now);
     }
 
-    // A relay may cross ideal by at most two blocks, not charge indefinitely once inside it.
+    // Chain length and the immediate-threat boundary still cap a relay.
     public static Purpose stepPurpose(Origin origin, EngagementBand band, double here, double remaining, int issued) {
         if (issued > 0 && origin != Origin.SAFE) return null;
+        if (band == null || remaining < band.ideal() - 2 || origin == Origin.EXPOSED && remaining < band.ideal()) return null;
         return routePurpose(origin, band, here, remaining, issued);
     }
 
     // Only permitsStart can admit a subsequent SCREENED start (a preemption, not an arrival).
     public static Purpose routePurpose(Origin origin, EngagementBand band, double here, double remaining, int issued) {
         if (issued < 0 || issued >= MAX_STEPS || issued > 0 && origin == Origin.EXPOSED) return null;
-        var ordinary = purpose(origin, band, here, remaining);
+        var ordinary = geometry(origin, band, here, remaining);
         if ((origin == Origin.SAFE || origin == Origin.SCREENED) && Double.isFinite(here) && Double.isFinite(remaining)
-                && remaining + .5 < here && remaining >= band.ideal() - 2 && remaining > FocusPolicy.IMMEDIATE_THREAT_RANGE_BLOCKS)
-            return issued == 0 && ordinary == Purpose.FORWARD ? Purpose.FORWARD : Purpose.RELAY;
+                && remaining + .5 < here && ordinary == Purpose.FORWARD)
+            return issued == 0 && remaining >= band.ideal() ? Purpose.FORWARD : Purpose.RELAY;
         return issued < 2 ? ordinary : null;
     }
 

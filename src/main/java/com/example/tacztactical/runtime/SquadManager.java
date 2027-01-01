@@ -269,6 +269,23 @@ final class SquadManager extends SavedData {
             }
             boolean active = e.arena || remaining >= e.members.size() && !e.paused() && !e.waiting();
             if (active && !e.arena) remaining -= e.members.size();
+            if (active) {
+                var captain = e.members.size() == 1 && e.captain != null ? loaded(level, e, e.captain) : null;
+                if (e.loneCaptain(captain != null && captain.isAlive())) {
+                    if (!e.soloCaptain) {
+                        var m = e.members.get(e.captain);
+                        if (m.peek != null) m.peek.cancel(level, e, m, captain, now, "solo_captain", false);
+                        e.phase.cancelOpen(level, e, "solo_captain");
+                        m.fieldReload.cancel(level, e, m, captain, now);
+                        occupancy.release(m.id, false);
+                        occupancy.release(m.id, true);
+                        e.advance.reset(e);
+                        GunnerBrain.stop(m, captain);
+                        TacticalTrace.log(level, e, m, "SOLO_CAPTAIN", "hp", captain.getHealth(), "target", e.target);
+                    }
+                    e.disbandForSolo(level, now);
+                } else if (!e.loneCaptain(true)) e.soloCaptain = false;
+            }
             if (active && e.target != null) {
                 e.trackProgress(now);
                 e.hits.expire(now);
@@ -282,7 +299,7 @@ final class SquadManager extends SavedData {
                         TacticalTrace.log(level, e, null, "SEARCH_START", "seenAt", e.seenAt, "until", e.searchUntil);
                     }
                 }
-                if (e.target != null && SquadTactics.update(level, e, now)) {
+                if (!e.soloCaptain && e.target != null && SquadTactics.update(level, e, now)) {
                     TacticalTrace.log(level, e, null, "WITHDRAW_COMPLETE", "rear", e.rear, "alive", e.members.size());
                     if (e.arena) { e.phase.cancelOpen(level, e, "withdraw_complete"); e.withdrawn = true; continue; }
                     if (e.playerMode()) settle(level, e);
@@ -290,7 +307,7 @@ final class SquadManager extends SavedData {
                     continue;
                 }
             }
-            if (active && e.arena) {
+            if (active && e.arena && !e.soloCaptain) {
                 for (var m : e.members.values()) {
                     if (m.peek == null) continue;
                     var p = loaded(level, e, m.id);
@@ -304,8 +321,8 @@ final class SquadManager extends SavedData {
                 if (e.phase.update(level, e, arena.terrain(), now, emergency)) {
                     e.cover.update(level, e, arena.terrain(), now);
                 }
-            } else if (active) e.openLine.deploy(level, e, now);
-            e.openLine.expire(level, e, now);
+            } else if (active && !e.soloCaptain) e.openLine.deploy(level, e, now);
+            if (!e.soloCaptain) e.openLine.expire(level, e, now);
             int index = 0;
             for (Encounter.Member member : List.copyOf(e.members.values())) {
                 Pillager p = loaded(level, e, member.id);
@@ -342,7 +359,8 @@ final class SquadManager extends SavedData {
                     boolean casualty = WoundedCombat.critical(p);
                     if (!casualty && member.hazards.avoid(level, e, member, p, now)) {
                         OpenProne.release(p);
-                        if (e.arena) {
+                        member.fieldReload.cancel(level, e, member, p, now);
+                        if (e.arena && !e.soloCaptain) {
                             e.conflict.interrupt(level, e, member, now);
                             e.phase.interrupt(level, e, member);
                         }
@@ -375,7 +393,7 @@ final class SquadManager extends SavedData {
                             Pillager observer = loaded(level, e, member.id);
                             if (observer != null && !member.needsDraw && !e.paused() && !e.waiting()) {
                                 Perception.scan(level, e, member, observer, tick);
-                                if (e.arena) e.phase.observe(member, e.target, tick);
+                                if (e.arena && !e.soloCaptain) e.phase.observe(member, e.target, tick);
                                 if (e.arena) e.cover.observe(level, e, member, observer, tick);
                             }
                         });

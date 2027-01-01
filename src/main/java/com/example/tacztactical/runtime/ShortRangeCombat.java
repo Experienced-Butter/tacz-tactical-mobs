@@ -223,7 +223,7 @@ final class ShortRangeCombat {
         double distance = p.getEyePosition().distanceTo(report.point());
         double speed = Math.max(p.getDeltaMovement().horizontalDistance(), Math.hypot(p.getX() - p.xo, p.getZ() - p.zo));
         var approach = ShortRangePolicy.approach(now, report.seenAt(), report.visual(),
-                report.point().subtract(p.position()).horizontalDistance(), band, speed);
+                report.point().subtract(p.position()).horizontalDistance(), band, speed, false);
         if (!hasSupport && (approach == Approach.STALE || !Double.isFinite(distance) || distance <= .2)) {
             // Never feed an old lock straight back into a generic attack order. A cold report drops
             // out of contact() at the normal search threshold. Hit-only sectors stay with their owner.
@@ -234,11 +234,14 @@ final class ShortRangeCombat {
             return true;
         }
         if (!Double.isFinite(distance) || distance <= .2) return release(m, p);
-        boolean near = distance <= band.outer();
+        boolean near = distance <= band.outer(); // directional fire retains its own minimum separation
         double areaRange = Math.min(Perception.ARENA_SIGHT_RANGE, FireControl.shortAreaRange(m.role));
-        boolean clear = !hasSupport && near && report.visual() && FireControl.lane(level, e, p, report.point());
+        boolean clear = report.primary() && report.visual() && (now >= m.nextShot
+                || m.aimSince >= 0 && m.burst == 0 && m.nextShot - now <= 2) && g.shootCooldownMs() <= 0
+                && TeamPhaseDirector.operable(m, g) && !e.phase.occupied(m.id) && m.peek == null
+                && FireControl.clearShot(level, e, m, p, now);
         var mode = ShortRangePolicy.decide(m.role, !present, hasSupport, true,
-                g.loadedRounds() > 0, distance, band, clear);
+                g.loadedRounds() > 0, clear ? p.getEyePosition().distanceTo(m.sight) : distance, range, clear);
         if (e.arena && !near && report.current(now) && approach == Approach.RUN
                 && (mode == Mode.ADVANCE || unassigned && mode == Mode.TEAM)) {
             if (holdForward(level, e, m, p, now, report, band, g, distance, managed)) return true;
@@ -330,7 +333,7 @@ final class ShortRangeCombat {
     private boolean holdForward(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                                 Contact report, EngagementBand band, TaczGunAdapter.State g, double distance,
                                 boolean managed) {
-        if (!Double.isFinite(distance) || distance <= band.outer() || m.needsDraw || m.peek != null
+        if (!Double.isFinite(distance) || m.needsDraw || m.peek != null
                 || g == null || g.gunId() == null || !g.gunId().toString().equals(m.weapon)
                 || !forwardReady(report, now, g.loadedRounds(), g.reloading() || m.reloadStarted >= 0, m.wounded.active())
                 || !validCloseGun(g.gunId().toString(), g.capacity(), g.magazine())) {
@@ -339,6 +342,19 @@ final class ShortRangeCombat {
         }
         int range = FireControl.range(m.role, e.environment);
         double areaRange = Math.min(Perception.ARENA_SIGHT_RANGE, FireControl.shortAreaRange(m.role));
+        if (report.primary() && report.visual() && distance <= range && !e.phase.occupied(m.id)
+                && TeamPhaseDirector.operable(m, g) && now >= m.nextShot && g.shootCooldownMs() <= 0
+                && FireControl.clearShot(level, e, m, p, now)) {
+            posts.remove(m);
+            stop(m, p);
+            raise(m, p, m.sight, now);
+            FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
+            return true;
+        }
+        if (!ShortRangePolicy.safeClearance(distance, 0, now - report.seenAt()) || now < m.nextShot && distance <= range) {
+            posts.remove(m);
+            return false;
+        }
         var post = posts.computeIfAbsent(m, ignored -> new ForwardHold());
         var goal = post.choose(level, e, m, p, now, report, band.outer(), Math.max(range, areaRange),
                 pivot -> supportedAtPivot(level, e, m, pivot, report.point(), now),
@@ -566,7 +582,7 @@ final class ShortRangeCombat {
                                Contact report, EngagementBand band, long now, double speed) {
         if (now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition())
                 || ShortRangePolicy.approach(now, report.seenAt(), report.visual(),
-                report.point().subtract(p.position()).horizontalDistance(), band, speed) != Approach.RUN) return false;
+                report.point().subtract(p.position()).horizontalDistance(), band, speed, false) != Approach.RUN) return false;
         var field = CoverFront.field(level, e);
         var post = posts.computeIfAbsent(m, ignored -> new ForwardHold());
         double range = Math.max(FireControl.range(m.role, e.environment),
