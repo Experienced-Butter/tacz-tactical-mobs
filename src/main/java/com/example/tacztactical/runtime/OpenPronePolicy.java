@@ -12,7 +12,10 @@ final class OpenPronePolicy {
 
     static boolean candidate(EnvironmentKind kind, Intent intent, boolean cover, boolean grounded,
                              boolean running, boolean pathDone, double speedSquared) {
-        return kind == EnvironmentKind.OPEN && (intent == Intent.AIM || intent == Intent.STANDBY)
+        // BROKEN describes the wider battlefield sample, not the gunner's footing. A naturally
+        // open arena can sample as BROKEN due to a distant ledge. The per-tick geometric check
+        // in OpenProne.clear is authoritative; only CLOSE is excluded here.
+        return kind != EnvironmentKind.CLOSE && (intent == Intent.AIM || intent == Intent.STANDBY)
                 && !cover && grounded && !running && pathDone && speedSquared >= 0 && speedSquared < .0009;
     }
 

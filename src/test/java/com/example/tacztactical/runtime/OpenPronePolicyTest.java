@@ -19,7 +19,11 @@ class OpenPronePolicyTest {
     @Test void terrainClassificationNeverOverridesRealCoverOrBlockedLowSight() {
         assertFalse(candidate(OPEN, Intent.AIM, true, true, false, true, 0));
         assertFalse(candidate(CLOSE, Intent.AIM, false, true, false, true, 0));
-        assertFalse(candidate(BROKEN, Intent.STANDBY, false, true, false, true, 0));
+        assertFalse(candidate(CLOSE, Intent.STANDBY, false, true, false, true, 0));
+        assertTrue(candidate(BROKEN, Intent.AIM, false, true, false, true, 0),
+                "broad broken-terrain sample defers to per-gunner clear() geometry");
+        assertTrue(candidate(BROKEN, Intent.STANDBY, false, true, false, true, 0));
+        assertFalse(candidate(BROKEN, Intent.AIM, true, true, false, true, 0), "real cover ownership");
         assertFalse(safe(false, true, true, true), "indoors");
         assertFalse(safe(true, false, true, true), "ledge");
         assertFalse(safe(true, true, false, true), "wall or liquid");
