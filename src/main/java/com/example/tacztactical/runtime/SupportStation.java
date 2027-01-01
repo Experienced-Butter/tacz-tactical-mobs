@@ -177,6 +177,12 @@ final class SupportStation {
     static <T> Route<T> find(Mode mode, Vec3 feet, Vec3 eye, Vec3 report, int range, LongGunStandoff limits,
                              Function<Vec3, Vec3> ground, Predicate<Vec3> cover, Predicate<Vec3> lane,
                              Function<Vec3, T> route, Vec3 pivot) {
+        return find(mode, feet, eye, report, range, limits, ground, cover, lane, route, pivot, java.util.List.of());
+    }
+
+    static <T> Route<T> find(Mode mode, Vec3 feet, Vec3 eye, Vec3 report, int range, LongGunStandoff limits,
+                             Function<Vec3, Vec3> ground, Predicate<Vec3> cover, Predicate<Vec3> lane,
+                             Function<Vec3, T> route, Vec3 pivot, java.util.List<MachineGunCoordinator.Peer> peers) {
         if (mode == null || report == null || limits == null || range <= 2) return null;
         var delta = report.subtract(eye);
         double distance = delta.length();
@@ -208,7 +214,9 @@ final class SupportStation {
                     if (goal.distanceToSqr(pivot) < 4 || !ForwardHold.bounded(goal, pivot, report)) continue;
                     cost += 2 * goal.distanceTo(pivot);
                 }
-                options.add(new Option(goal, cost - (cover.test(goal) ? bound ? 32 : relay ? 14 : 4 : 0)));
+                double spacing = MachineGunCoordinator.spacing(goal, report, peers);
+                if (!Double.isFinite(spacing)) continue;
+                options.add(new Option(goal, cost + spacing - (cover.test(goal) ? bound ? 32 : relay ? 14 : 4 : 0)));
             }
         }
         options.sort(Comparator.comparingDouble(Option::cost));
@@ -226,6 +234,7 @@ final class SupportStation {
     private final Contact contact = new Contact();
     private final Gap gap = new Gap();
     private final java.util.Map<UUID, Long> probes = new java.util.HashMap<>();
+    private final MachineGunCoordinator.Turns turns = new MachineGunCoordinator.Turns();
     private Lease lease;
     private long enabledAt = -1, retryAt, settleUntil;
     private long phase = -1;
@@ -358,8 +367,14 @@ final class SupportStation {
     boolean run(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean available,
                 boolean clear, boolean sparePost, Predicate<Vec3> backed) {
         boolean continuing = owns(m.id);
-        if (enabledAt != now || !continuing && !probeSlot(lease != null, now, m.slot, retryAt, probes.getOrDefault(m.id, 0L))) return false;
+        if (enabledAt != now) return false;
         boolean permitted = dispatch(continuing ? lease.leg.mode : null, available, clear, phase >= 0, sparePost);
+        if (!continuing) {
+            long retry = probes.getOrDefault(m.id, 0L);
+            if (!permitted || now < retry) return false;
+            boolean due = probeSlot(lease != null, now, m.slot, retryAt, retry);
+            if (!(MachineGunCoordinator.paired(e, m) ? turns.probe(m.id, now, due) : due)) return false;
+        }
         failure = permitted ? "member" : "duty";
         boolean moving = permitted && tryRun(level, e, m, p, now, available, continuing, backed);
         if (!moving && continuing) {
@@ -449,6 +464,13 @@ final class SupportStation {
                     : !useful && normal && legacy ? contact.mode(now, lead > 0, m.shots == 0, outside) : null;
             if (mode == null || !survey.safe(p.blockPosition())
                     || mode == Mode.STALEMATE && !hasPartner(level, e, m, p, now)) return false;
+            var peers = MachineGunCoordinator.peers(level, e, m, now);
+            if (!peers.isEmpty() && peers.stream().noneMatch(MachineGunCoordinator.Peer::covering)
+                    && (!outside && survey.lane(eye) || FireControl.clearShot(level, e, m, p, now))) return false;
+            Function<Vec3, Vec3> separated = proposed -> {
+                var goal = survey.ground(proposed);
+                return goal != null && Double.isFinite(MachineGunCoordinator.spacing(goal, report, peers)) ? goal : null;
+            };
             retryAt = now + 4;
             probes.put(m.id, now + 16); // A blocked slot must not monopolise every four-tick survey.
             OpenProne.release(p);
@@ -456,9 +478,9 @@ final class SupportStation {
             int[] remaining = {MAX_PATHS};
             Function<Vec3, Path> checked = goal -> remaining[0]-- > 0 ? survey.path(goal) : null;
             var route = late ? LateRangeRecovery.find(survey.field, feet, eye, report, range, limits,
-                    survey::ground, survey::lane, survey::path)
+                    separated, survey::lane, survey::path)
                     : find(mode, feet, eye, report, range, limits, survey::ground, survey::shoulder,
-                            survey::lane, checked, pivot);
+                            survey::lane, checked, pivot, peers);
             // Same single lease and physical screen as the ordinary route. Never promote the
             // captain or a remembered contact, and never budget another MAX_PATHS attempts.
             boolean slope = route == null && bound && !late && freshRecovery && remaining[0] > 0
@@ -468,7 +490,7 @@ final class SupportStation {
                 double speed = p.getAttributeValue(net.minecraft.world.entity.ai.attributes.Attributes.MOVEMENT_SPEED)
                         * (mode == Mode.RELAY ? MovementState.WALK : MovementState.RUN).speedMultiplier();
                 route = HillBound.station(survey.field, survey.field.slopeSteps(foot(p.blockPosition())),
-                        feet, eye, report, range, limits, pivot, survey::ground, survey::lane, goal -> {
+                        feet, eye, report, range, limits, pivot, separated, survey::lane, goal -> {
                             if (mode == Mode.RELAY && goal.subtract(feet).dot(survey.limits.front()) < 3) return null;
                             var path = checked.apply(goal);
                             return HillBound.timely(path, feet, speed, TIMEOUT) ? path : null;
@@ -486,6 +508,8 @@ final class SupportStation {
             }
             var leg = new Leg(mode, now, phase, e.captain, e.target, report, e.command, e.shots(), lead >= 10);
             lease = new Lease(m.id, g.gunId().toString(), leg, dest, nav.getPath(), pivot, slope);
+            if (!peers.isEmpty()) TacticalTrace.log(level, e, m, "MG_STATION", "feet", dest,
+                    "peers", peers.size(), "mode", mode, "spacingCost", MachineGunCoordinator.spacing(route.goal, report, peers));
             TacticalTrace.log(level, e, m, "SUPPORT_STATION_RUN", "mode", mode, "pos", feet, "goal", route.goal,
                     "focus", TacticalTrace.code(e.target), "range", range, "distance", eye.distanceTo(report),
                     "plan", phase, "gait", gait, "lead", lead, "protected", survey.shoulder(route.goal), "pivot", pivot, "slope", slope);

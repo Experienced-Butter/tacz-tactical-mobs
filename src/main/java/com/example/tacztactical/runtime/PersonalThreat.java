@@ -153,6 +153,30 @@ final class PersonalThreat {
                 closeWatch = next != null;
                 if (next == null && fullRange) next = OverwatchOpportunity.choose(now, range, held, contacts);
             }
+            // A new, non-urgent watch may spread out. Never replace an acquired aim, the
+            // squad focus, a close response, or a target with no independently legal alternate.
+            if (next != null && held == null && !nearOnly && contacts.size() > 1 && (watch < 0 || !closeWatch && fullRange)
+                    && MachineGunCoordinator.paired(e, m) && MachineGunCoordinator.free(e, m)) {
+                var covered = next;
+                var spare = new ArrayList<ThreatPriority.Contact>();
+                boolean duplicate = false;
+                for (int i = 0; i < samples.size(); i++) {
+                    var sample = samples.get(i);
+                    var id = sample.target().getUUID();
+                    boolean claimed = e.members.values().stream().anyMatch(peer -> MachineGunCoordinator.partner(m.id, peer)
+                            && MachineGunCoordinator.free(e, peer) && e.phase.machineGuns.recent(peer.id, id, now, 6));
+                    if (id.equals(covered)) duplicate = claimed && !sample.peripheral() && p.distanceToSqr(sample.target()) > 144;
+                    if (!claimed && !sample.peripheral()) spare.add(contacts.get(i));
+                }
+                if (duplicate && !spare.isEmpty()) {
+                    var alternate = watch < 0 ? ThreatPriority.chooseLocal(m.role, now, range, focus, held, since, spare)
+                            : OverwatchOpportunity.choose(now, range, held, spare);
+                    if (alternate != null) {
+                        next = alternate;
+                        e.phase.machineGuns.trace(level, e, m, now, "MG_TARGET", "alternate", TacticalTrace.code(next));
+                    }
+                }
+            }
         }
         if (next == null) {
             if (watch >= 0 && scan && now >= nextScanTrace) {

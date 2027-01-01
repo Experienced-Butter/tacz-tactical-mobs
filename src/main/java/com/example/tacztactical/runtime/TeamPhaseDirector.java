@@ -159,6 +159,7 @@ final class TeamPhaseDirector {
     private final StalledFocusRecovery stalledFocus = new StalledFocusRecovery();
     private final LeaderlessAdvance longGuns = new LeaderlessAdvance();
     private final SupportStation station = new SupportStation();
+    final MachineGunCoordinator machineGuns = new MachineGunCoordinator();
     private final CoveringFire coveringFire = new CoveringFire();
     private final NoPlanWindow noPlan = new NoPlanWindow();
     private long refusedAt = -1;

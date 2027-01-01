@@ -90,7 +90,9 @@ final class FireControl {
     static boolean startReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                                        TaczGunAdapter.State state) {
         boolean empty = state.loadedRounds() == 0;
+        if (!empty && e.phase.machineGuns.deferReload(level, e, m, p, now, state.loadedRounds())) return false;
         if (!(empty ? TaczGunAdapter.requestReload(p) : TaczGunAdapter.requestTacticalReload(p))) return false;
+        if (m.role == Role.MACHINE_GUNNER) e.phase.machineGuns.reloadStarted(m.id);
         m.reloads++;
         m.reloadStarted = now;
         m.reloadWeapon = m.weapon;
@@ -428,6 +430,23 @@ final class FireControl {
             // Sweep the latest observed lane instead of following the victim's head every round.
             Vec3 axis = SquadTactics.away(p.position(), m.sight);
             double sweep = Math.sin(m.shots * 0.6) * 1.4;
+            if (suppress && MachineGunCoordinator.paired(e, m) && MachineGunCoordinator.free(e, m)) {
+                var peers = MachineGunCoordinator.peers(level, e, m, now);
+                double split = MachineGunCoordinator.sweep(m.id, sweep, peers);
+                if (split != sweep) {
+                    var candidate = m.sight.add(axis.z * split, 0, -axis.x * split);
+                    if (lane(level, e, p, candidate)) {
+                        sweep = split;
+                        e.phase.machineGuns.trace(level, e, m, now, "MG_SECTOR", "offset", split);
+                    }
+                }
+                if (!peek && !e.phase.currentPlan(e) && p.distanceToSqr(target) > 64
+                        && e.phase.machineGuns.stagger(m.id, target.getUUID(), now, peers)) {
+                    m.nextShot = now + 1;
+                    e.phase.machineGuns.trace(level, e, m, now, "MG_TURN", "retry", m.nextShot);
+                    return Outcome.WAIT;
+                }
+            }
             point = m.sight.add(axis.z * sweep, 0, -axis.x * sweep);
         }
         Vec3 delta = point.subtract(p.getEyePosition());
@@ -457,6 +476,7 @@ final class FireControl {
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, maximum, e.environment));
         switch (result) {
             case SUCCESS -> {
+                if (MachineGunCoordinator.paired(e, m)) e.phase.machineGuns.fired(m.id, target.getUUID(), now);
                 if (personal == null && !ShortRangePolicy.shortGun(m.role)) {
                     if (!m.wounded.active())
                         e.shortRange.fired(e, m, target.getUUID(), p.getMainHandItem(), now);
@@ -606,6 +626,7 @@ final class FireControl {
         }
         Outcome outcome = accountArea(m, now, result, limit);
         if (result == TaczGunAdapter.Shot.SUCCESS && (outcome == Outcome.SHOT || outcome == Outcome.LAST_SHOT)) {
+            // Area pressure has no confirmed victim UUID: it cannot stagger a direct shot.
             // Recheck after TaCZ callbacks; only a clear, current focus lane counts for local handoff.
             if (cover == null && !wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
                     && e.lastSeen != null && ShortRangePolicy.fresh(now, e.seenAt, 20)
