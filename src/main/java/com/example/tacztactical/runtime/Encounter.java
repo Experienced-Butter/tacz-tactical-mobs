@@ -120,6 +120,12 @@ final class Encounter {
     // Arena session only. Never an AI slot, a command recipient, or part of the saved participant ledger.
     final java.util.Set<UUID> humans = new java.util.LinkedHashSet<>();
     int playerKills, playerDeaths;
+    private transient long focusChangedAt = -1;
+
+    // Only used for a live player focus. Re-observation does not restart this grace period.
+    boolean settlingFocus(long now) {
+        return focusChangedAt >= 0 && now >= focusChangedAt && now - focusChangedAt < 20;
+    }
 
     boolean combatant(UUID id) {
         return id != null && (members.containsKey(id) || arena && humans.contains(id));
@@ -199,12 +205,34 @@ final class Encounter {
         if (!hostile(enemy) || !enemy.combatant(memberId) || paused() || waiting()
                 || state == CombatState.ENDED || (arena && rival != null && !rival.equals(enemy.id))) return;
         beginForceEstimate(enemy.id, enemy.members.size());
-        if (targetKind == TargetKind.SQUAD && enemy.id.equals(rival) && enemy.combatant(target)) return;
+        if (targetKind == TargetKind.SQUAD && enemy.id.equals(rival) && enemy.combatant(target)) {
+            // The player path here is a validated positive damage event, not a roster scan.
+            // Preserve AI-vs-AI locks and give a new human focus time to finish aiming.
+            if (CombatTarget.isOpponent(this, enemy, memberId) && !memberId.equals(target)
+                    && (!enemy.humans.contains(target) || !settlingFocus(now))) engage(memberId, now);
+            return;
+        }
         targetKind = TargetKind.SQUAD;
         rival = enemy.id;
         participants.clear();
         unloadPending = false;
         engage(memberId, now);
+    }
+
+    /** No live AI replacement. Wait for real sight or impact; do not reset battle/withdrawal accounting. */
+    void loseArenaFocus() {
+        if (!arena || target == null) return;
+        target = null;
+        focusChangedAt = -1;
+        lastSeen = clue = null;
+        seenAt = lastVisualAt = -1;
+        clearOrders();
+        reports = null;
+        for (Member m : members.values()) {
+            m.forgetContact();
+            m.local = null;
+        }
+        if (!withdrawing() && state != CombatState.ENDED) state = CombatState.SEARCH;
     }
 
     void engage(UUID opponent, long now) {
@@ -215,6 +243,7 @@ final class Encounter {
         if (!opponent.equals(target)) {
             if (firstContact) contactReactionUntil = ContactReactionPolicy.retreatUntil(now);
             target = opponent;
+            focusChangedAt = now;
             lastSeen = clue = null;
             seenAt = lastVisualAt = -1;
             clearOrders();
@@ -363,6 +392,7 @@ final class Encounter {
         final transient WoundedCombat wounded = new WoundedCombat();
         transient PeekController peek;
         transient UUID incoming;
+        transient int playerCursor;
         transient int coverCursor;
         transient int searchLeg;
         transient long searchSince = -1;

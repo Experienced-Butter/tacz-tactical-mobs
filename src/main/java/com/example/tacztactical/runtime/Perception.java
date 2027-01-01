@@ -19,6 +19,12 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.List;
+import java.util.UUID;
+import java.util.function.Function;
+import java.util.function.Predicate;
+import java.util.function.ToDoubleFunction;
+
 final class Perception {
     /** Arena squads start alert to a rival force, so passive idle eyesight is not used there. */
     static final double ARENA_SIGHT_RANGE = 56, ARENA_SPECIALIST_SIGHT_RANGE = 80;
@@ -58,11 +64,60 @@ final class Perception {
         return role.needsWarningShot() ? 80 : 56;
     }
 
+    /** Bounded, rotating human-only check. Distance is a prefilter, never evidence of contact. */
+    static <T> T closePlayer(Encounter e, Encounter rival, Encounter.Member m, Function<UUID, T> loaded,
+                             ToDoubleFunction<T> distance, Predicate<T> sees) {
+        if (!e.arena || !e.hostile(rival) || rival.humans.isEmpty()) return null;
+        var ids = List.copyOf(rival.humans);
+        T best = null;
+        double nearest = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < Math.min(4, ids.size()); i++) {
+            m.playerCursor %= ids.size();
+            UUID id = ids.get(m.playerCursor++);
+            if (id.equals(e.target) || !CombatTarget.isOpponent(e, rival, id)) continue;
+            T player = loaded.apply(id);
+            if (player == null) continue;
+            double d = distance.applyAsDouble(player);
+            if (d < nearest && FocusPolicy.immediateThreat(d) && sees.test(player)) {
+                nearest = d;
+                best = player;
+            }
+        }
+        return best;
+    }
+
     static void scan(ServerLevel level, Encounter e, Encounter.Member m, Pillager mob, long now) {
         boolean idle = e.target == null;
         LivingEntity enemy = CombatTarget.resolve(level, e);
         double range = scanRange(e.arena, m.role, false);
         boolean visibleLock = !idle && visible(level, e, mob, enemy, range);
+        if (e.arena && e.rival != null && e.state != CombatState.ENDED) {
+            // A hit sector or a roster refresh is not a visual acquisition, even with a clear ray behind us.
+            if (enemy instanceof ServerPlayer) {
+                if (visibleLock && e.lastSeen == null)
+                    visibleLock = inView(mob.getViewVector(1F), enemy.getEyePosition().subtract(mob.getEyePosition()));
+                if ((e.settlingFocus(now) && (e.lastSeen != null || e.clue != null))
+                        || (visibleLock && FocusPolicy.immediateThreat(mob.distanceTo(enemy)))) {
+                    if (visibleLock) observe(level, e, m, mob, enemy, now);
+                    else m.sight = null;
+                    return;
+                }
+            }
+            // Before visibleLock, team reports or stalled-focus gates can starve a close intruder.
+            var rival = SquadManager.get(level).squads.get(e.rival);
+            if (rival != null && !rival.humans.isEmpty()) {
+                double sight = range;
+                double reach = Math.min(sight, FireControl.range(m.role, e.environment));
+                ServerPlayer close = closePlayer(e, rival, m, id -> CombatTarget.activePlayer(level, rival, id), mob::distanceTo,
+                        p -> inView(mob.getViewVector(1F), p.getEyePosition().subtract(mob.getEyePosition()))
+                                && visible(level, e, mob, p, reach)
+                                && mob.distanceToSqr(p) <= sight * sight * visibility(level, p));
+                if (close != null) {
+                    observe(level, e, m, mob, close, now);
+                    return;
+                }
+            }
+        }
         boolean teamSight = e.lastSeen != null && e.seenAt >= 0 && now >= e.seenAt && now - e.seenAt < 30;
         // A continuously refreshed team report must not starve a different observer who
         // cannot personally see that target. Use only the report for proximity in that case.

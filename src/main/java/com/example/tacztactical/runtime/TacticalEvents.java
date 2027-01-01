@@ -345,7 +345,8 @@ public final class TacticalEvents {
         shooter.recordDamage(id, damage);
     }
 
-    private static void traceDamage(ServerLevel level, Encounter e, Pillager p, DamageSource source, String event, float amount) {
+    private static void traceDamage(ServerLevel level, Encounter e, net.minecraft.world.entity.LivingEntity p,
+                                    DamageSource source, String event, float amount) {
         if (!TacticalTrace.enabled()) return;
         Entity direct = source.getDirectEntity();
         Entity raw = source.getEntity();
@@ -358,6 +359,12 @@ public final class TacticalEvents {
         String via = direct instanceof PrimedTnt ? "TNT" : direct instanceof MinecartTNT ? "TNT_MINECART"
                 : source.is(DamageTypeTags.IS_EXPLOSION) ? "EXPLOSION" : direct instanceof Projectile ? "PROJECTILE"
                 : source.is(DamageTypeTags.IS_FIRE) ? "FIRE" : source.is(DamageTypeTags.IS_FALL) ? "FALL" : "DIRECT";
+        if (p instanceof ServerPlayer) {
+            TacticalTrace.log(level, e, null, event, "cause", source.getMsgId(), "via", via,
+                    "attacker", attacker, "sourceSquad", TacticalTrace.code(fired), "amount", amount > 0 ? amount : null,
+                    "health", p.getHealth());
+            return;
+        }
         TacticalTrace.log(level, e, e.members.get(p.getUUID()), event, "cause", source.getMsgId(), "via", via,
                 "attacker", attacker, "sourceSquad", TacticalTrace.code(fired), "amount", amount > 0 ? amount : null,
                 "health", p.getHealth(), "pos", p.position());
@@ -392,6 +399,8 @@ public final class TacticalEvents {
                     : shooter != null && shooter.arena ? shooter.id : null;
             manager.arena.playerUnderFire(level, player, arenaSquad);
             Encounter defending = manager.arena.playerTeam(player.getUUID());
+            if (defending != null) traceDamage(level, defending, player, event.getSource(),
+                    "ARENA_PLAYER_DAMAGE", event.getNewDamage());
             if (defending != null && defending.rival.equals(arenaSquad) && !environmental(event.getSource())
                     && (attacker instanceof Pillager || direct instanceof EntityKineticBullet
                         && direct.getPersistentData().hasUUID(FIRED_BY))) {
@@ -460,9 +469,13 @@ public final class TacticalEvents {
             var arena = SquadManager.get(home).arena;
             var victim = arena.playerTeam(player.getUUID());
             if (victim != null) {
+                traceDamage(home, victim, player, event.getSource(), "ARENA_PLAYER_DEATH", 0);
                 countPlayerKill(home, victim, attacker(event.getSource()));
                 victim.playerDeaths++;
                 arena.leave(player.getUUID());
+                String side = victim.id.equals(arena.redSquad()) ? "red" : "blue";
+                player.sendSystemMessage(net.minecraft.network.chat.Component.literal(
+                        "你已阵亡并离队。若本局仍在进行，重生后回到竞技场，输入 /tacztactical arena join " + side + " 重新参战。"));
             }
             return;
         }
@@ -484,7 +497,8 @@ public final class TacticalEvents {
     private static void countPlayerKill(ServerLevel level, Encounter victim, Entity attacker) {
         if (!(attacker instanceof ServerPlayer player)) return;
         var team = combatOwner(level, player);
-        if (creditable(victim, team)) team.playerKills++;
+        if (creditable(victim, team) && CombatTarget.activePlayer(level, team, player.getUUID()) == player)
+            team.playerKills++;
     }
 
     @SubscribeEvent public static void logout(PlayerEvent.PlayerLoggedOutEvent event) { player(event, true); }

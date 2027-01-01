@@ -22,7 +22,7 @@ final class CombatTarget {
         if (e.target == null) return null;
         if (e.playerMode()) return player(level, e);
         Encounter enemy = SquadManager.get(level).squads.get(e.rival);
-        if (isOpponent(e, enemy, e.target)) return ArenaPlayers.loaded(level, e.target);
+        if (isOpponent(e, enemy, e.target)) return activePlayer(level, enemy, e.target);
         return e.hostile(enemy) && enemy.members.containsKey(e.target) ? SquadManager.loaded(level, enemy, e.target) : null;
     }
 
@@ -43,11 +43,19 @@ final class CombatTarget {
             }
             for (UUID id : enemy.humans) {
                 if (!isOpponent(e, enemy, id)) continue;
-                var player = ArenaPlayers.loaded(level, id);
+                var player = activePlayer(level, enemy, id);
                 if (player != null) result.add(player);
             }
         }
         return result;
+    }
+
+    /** Recheck the match and bounds even between the movement event and the next roster prune. */
+    static ServerPlayer activePlayer(ServerLevel level, Encounter team, UUID id) {
+        var arena = SquadManager.get(level).arena;
+        if (team == null || arena.playerTeam(id) != team) return null;
+        var player = ArenaPlayers.loaded(level, id);
+        return player != null && arena.terrainCovers(player.position()) ? player : null;
     }
 
     static boolean valid(ServerLevel level, Encounter e, Pillager observer, LivingEntity enemy) {
@@ -55,8 +63,8 @@ final class CombatTarget {
         if (e.playerMode()) return enemy instanceof ServerPlayer p && Perception.valid(p) && !observer.isAlliedTo(p);
         if (enemy instanceof ServerPlayer player) {
             UUID id = player.getUUID();
-            return isOpponent(e, SquadManager.get(level).arena.playerTeam(id), id)
-                    && ArenaPlayers.loaded(level, id) == player && Perception.valid(player);
+            var team = SquadManager.get(level).arena.playerTeam(id);
+            return isOpponent(e, team, id) && activePlayer(level, team, id) == player;
         }
         // Vanilla considers unteamed illagers allied. Only the validated encounter roster decides here.
         if (!(enemy instanceof Pillager p)) return false;
@@ -70,6 +78,14 @@ final class CombatTarget {
         return !e.playerMode() && e.rival != null && (!e.arena || e.target != null);
     }
 
+    /** A roster refresh can bind a live AI, never acquire an unseen player by membership alone. */
+    static boolean replaceLost(Encounter e, Encounter enemy, UUID replacement, long now) {
+        if (!canRefreshRoster(e) || !e.hostile(enemy) || !enemy.id.equals(e.rival)
+                || replacement == null || !enemy.members.containsKey(replacement) || replacement.equals(e.target)) return false;
+        e.engage(replacement, now);
+        return replacement.equals(e.target);
+    }
+
     /** When a target is lost, bind another live member by roster order, not by hidden position. */
     static void refresh(ServerLevel level, Encounter e, long now) {
         if (!canRefreshRoster(e) || resolve(level, e) != null) return;
@@ -78,7 +94,7 @@ final class CombatTarget {
             for (var replacement : candidates(level, e)) {
                 var previous = e.target;
                 var earlier = e.command;
-                e.engage(replacement.getUUID(), now);
+                if (!replaceLost(e, enemy, replacement.getUUID(), now)) continue;
                 TacticalTrace.target(level, e, previous, earlier, "roster_refresh");
                 return;
             }
@@ -88,6 +104,10 @@ final class CombatTarget {
             e.patrol();
             TacticalTrace.commandClear(level, e, earlier, "rival_missing");
             TacticalTrace.log(level, e, null, "PATROL", "reason", "rival_missing");
+        } else if (e.hostile(enemy) && !enemy.humans.isEmpty()) {
+            var earlier = e.command;
+            e.loseArenaFocus();
+            TacticalTrace.commandClear(level, e, earlier, "contact_lost");
         }
     }
 }
