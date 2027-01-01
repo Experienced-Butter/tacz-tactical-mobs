@@ -1,0 +1,42 @@
+# Astra Wave 10：绑定新HOLD后的真实回执等待修订
+
+## 1. 真实证据驱动的追加修订
+
+R6真实链（[ASTRA_WAVE9_INTEGRATION.md](ASTRA_WAVE9_INTEGRATION.md)）：旧plan377197到期377245；返程started377238，原总寿命`started+60=377298`；到期+1旧版因尚无plan立即no_successor；到期+2正常生成plan377247，返程者CAPTAIN OVERWATCH，MG68a31f AIMED_FIRE满足minimumFire1。新计划真实首枪是tick377260 `FIRE SUCCESS`+`TEAM_SHOT SHOT AIMED_FIRE`，到377261才可消费。前版只允许等待到expired+8=377253，虽已能接受延迟HOLD，却仍会在真实首枪前错误耗完回执等待。首枪距返程开始仅22tick，距原60tick截止仍有37tick，原总预算足够；固定8tick截断是过严的实现选择。
+
+续派同一`astra-p1-successor-v2`（累计61步，自报上下文低于85%）提交`73d8460`→main `f1d1468`：
+
+- **WAIT_NEW_PLAN**阶段不变：仅允许旧计划自然到期后expired+1..expired+8内出现首份正常HOLD；逐tick静止观察，不能跳过任何可能签发tick。
+- **绑定**：首份合法HOLD必须HOLD_FIRE、同指挥/焦点/冻结roster、返程者OVERWATCH、其他正式AIMED_FIRE/SUPPRESS满足floor、枪/健康/plan均有效；bind后冻结该plan对象，禁止重签、换计划或第二份HOLD。
+- **WAIT_NEW_COVER**：只对已绑定HOLD等待，截止为`min(原返程started+60, 绑定HOLD到期)`；计划等待晚到只减少剩余时间，绝不重置60tick或8格累计预算。等待全程停步、禁射、不计返程者火力；伤情、pinned、指挥/焦点/名册、同枪、路径等仍逐tick校验；计划失效立即结束。
+- **新回执**：只认绑定计划内其他正式AIMED_FIRE/SUPPRESS岗真实SHOT/LAST_SHOT且TTL8tick；直射标`DIRECT_FIRE`、压制标`SUPPRESSIVE_FIRE`。旧计划/旧回执、旁队、自身、OVERWATCH枪声、错sector/plan、过期均不可武装。
+- **RESUME_NEW_COVER**：武装后继续WALK非火力移动，仍用原started/60tick、累计8格和原起点目标；恢复后若失去支撑，不再进入第二次等待，立即按NO_COVER/相应门结束。
+- 诊断等待日志改为首tick及每8tick输出，检查频率不降。未改变普通OPEN_RELOAD/普通返程或默认关闭/arena/WALK边界。
+
+`RejoinDelayedHoldTest`增至覆盖R6真实timeline：377245到期→377246等计划→377247绑定→377260新计划MG真实直射→在其余安全条件成立且计划/原deadline未过时377261可恢复；并覆盖等待到原deadline/计划到期、超60tick不得等待、旧回执/自身/旁队/换计划无效、等待中伤/失权取消等。
+
+## 2. 主线集成强制验证
+
+`gradlew.bat test build --offline --console=plain --rerun-tasks`
+
+- exitCode 0，BUILD SUCCESSFUL，7 tasks executed。
+- **124套件、762项，0失败/0错误/0跳过**。
+- JAR：**789,666字节**。
+- SHA-256：`E7AB992EE137C55F3A224C97302664DDA1D40A03102DAD0E22A33C71D00D0A64`。
+- 最新代码提交`f1d1468`。未推送、未部署；此前阶段交付报告记录的是旧构建，以本文件为最新代码/测试状态。
+
+## 3. 最新构建真实试跑：仍无GRANT，修订等待逻辑未实机执行
+
+原始日志：[newgoal-r8-finalwait-no-request-8685.log](../astra/newgoal-r8-finalwait-no-request-8685.log)。用含`73d8460`的f1d1468/JAR789666构建、三开关，红`af1ffc`蓝`a76da3`，约425s到开战约8685tick手动停，无自然终局：红4蓝4、红70/168蓝58.25/168、红53发17中蓝111发16中；FIRE164/TEAM_SHOT57/DAMAGE63/DEATH6。
+
+- `OPEN_RELOAD_REQUEST=0`，无GRANT/RETURN/SUCCESSOR；新回执等待修订尚未有真实执行样本。不能声称跨计划恢复已在实机成功。
+- `TEAM_COMMAND_GAP=702`：红`af1ffc`有弹260/空匣84；蓝`a76da3`有弹185/空匣172/UNFIT1。`TEAM_RECOVERY_SCAN=1`红`NO_ADJACENT`。
+- P3 `OFFER_REJECTED=4`：2次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`、2次`PINNED`；无接受/实弹出弹。P4 `PROXIMITY_SCAN=179`（OPEN5/NO_CAPTAIN174），CQB全0。
+
+## 4. 后续实机验收
+
+1. 用f1d1468最新构建取得真实GRANT/健康COMPLETED/OBSERVED。
+2. 核对`PLAN_EXPIRED→WAIT_NEW_PLAN`（静止禁射、无位移）、绑定新HOLD后的`WAIT_NEW_COVER`、新计划其他射手真实SHOT/LAST_SHOT的shooter/shotTick/support，再到`RESUME_NEW_COVER`。
+3. 恢复时确认累计travelled延续、deadline仍为原started+60、没有新开预算；实际位置继续向原起点缩短、威胁距减少。到IN_RANGE/ARRIVED后交回正常planner；只有真实FIRE SUCCESS/TEAM_SHOT/DAMAGE才算复出实弹。
+4. 负例：等待中受伤/失去指挥/pinned/换枪/新计划换签/旧回执/旁队枪声/到期或总超时立即停；关闭开关、非arena、非WALK对照。
+5. 本修订仅提高有界策略可达性，未证明恢复率/复出实弹改善；目标保持active。
