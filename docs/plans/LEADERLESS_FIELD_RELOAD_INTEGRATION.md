@@ -24,3 +24,12 @@
 主线工程目录执行`gradlew.bat test build --offline --console=plain --rerun-tasks`：**exit 0，BUILD SUCCESSFUL 42s；130套件/801项，0失败/错误/跳过**。新增一项独立换弹正负策略测试；现有旧测试断言未改。产物`build/libs/tacztactical-0.1.0-alpha.1.jar` **840,293字节**，SHA-256 `92151E40208128DD1B135435C1F683AB4988F8662DDED371610428AC6CD0E46E`。**新JAR尚未启动客户端/专服，不能声称实机已打通停火或换弹复出；目标仍active。**
 
 恢复可见验证时：先等待新Astra交卷集成；再启动latest专服/可见客户端等用户手动进服，开7人镜像。检查无指挥长枪`LEADER_GUN_ADVANCE/ENGAGE`及实际位置到射程、真实FIRE/AIMED/DAMAGE；独立短枪空匣应出现`INDEPENDENT_FIELD_RELOAD`、`RELOAD_START`、真实等待时长后的`RELOAD_DONE rounds>0`，随后重新出弹；验证无掩体/有指挥未独立仍不绕过旧规则。若再次工具错误，主对话立即向用户报告；子代理按用户修正可继续换合规工具。
+
+## 实机正向闭环（r20，最终JAR）
+
+真实专服+用户手动进服可见客户端；红`f2a37a`蓝`d7469f`，7人line_infantry镜像。原始trace：[visible-r20-leaderless-reload-f2a37a.log](../astra/visible-r20-leaderless-reload-f2a37a.log)。本局**自然结束**：`ARENA_RESULT BLUE_WIN ticks=991 redAlive=0 blueAlive=2 redHealth=0 blueHealth=48`；FIRE共325条，真实结果全部`SUCCESS`；DAMAGE73、DEATH12；OPEN_PRONE40、SHORT_RANGE_INDEPENDENT19、SHORT_RANGE_STEP15。
+
+- **无指挥长枪自主接敌真实闭环**：蓝CAPTAIN05bdcb在527505阵亡并`SQUAD_COMMAND_DISBAND captain_down`。RIFLEMAN `96adde`：527508 `LEADER_GUN_ADVANCE distance=43.03 range=42 pos=14.75,62,96.46 goal=15.50,62,93.50`；527517 `LEADER_GUN_ENGAGE range42 pos=14.85,62,95.24`；之后527528、527578本人真实`FIRE result=SUCCESS intent=AIMED_FIRE targetDist=41.64 pos=14.96,62,95.08`。不是只加事件：实际位置从z96.46接近到95.08，距离降到真实步枪42格以内后由既有射控开实弹。
+- **独立无掩体就地换弹真实闭环①**：红SHOTGUNNER `4b1ffa` M1014在527533仍真实AIMED实弹后空匣，527539 `INDEPENDENT_FIELD_RELOAD rounds=0 capacity6 pos=22.71,62,86.43` + `RELOAD_START rounds=0 empty=true`；经真实等待88tick后527627 `RELOAD_DONE rounds=6 observedAfter=88`，无中断；随后527638、527665、527688、527706本人再次真实成功`FIRE`（AIMED/DIRECTIONAL），不是免费补弹或假回执。
+- **独立无掩体就地换弹真实闭环②**：蓝ASSAULTER `992d4e` Glock17在队长阵亡后独立近战，空匣527741 `INDEPENDENT_FIELD_RELOAD rounds0 capacity17 pos=23.17,62,65.39` + `RELOAD_START`；真实等待40tick后527781 `RELOAD_DONE rounds=17 observedAfter=40`；随后527791、527795、527811…持续本人成功AIMED/DIRECTIONAL实弹，并参与终局。两例均无`RELOAD_INTERRUPTED`，实测仍不足证明所有受伤/打断/超时撤销分支；需继续多局/对抗样本，不能宣称产品化全部完成。
+- 该真实正向是**独立单兵就地换弹**，不冒称团队OPEN_RELOAD授权复出：本局`OPEN_RELOAD_REQUEST123/GRANT0/END0/OBSERVED0`，原P1正式覆盖式OPEN_RELOAD仍缺授权后复出实弹；P3/P4正样本仍缺。全局仍有队伍/个人资源死锁风险，一局自然终局不足以证明多局稳定。
