@@ -96,6 +96,8 @@ final class OpenLineDirector {
         // Try one-block offsets symmetrically: 0, +1, -1, +2, -2 ... +16, -16.
         Line placed = next;
         double placement = 0;
+        var field = CoverFront.field(level, e);
+        var report = e.lastSeen.add(0, 1.62, 0);
         for (int step = 0; step <= 32; step++) {
             double shift = step == 0 ? 0 : ((step + 1) / 2) * (step % 2 == 1 ? 1 : -1);
             var candidate = OpenLinePolicy.shifted(next, shift);
@@ -110,7 +112,8 @@ final class OpenLineDirector {
                 if (goal != null) {
                     var target = BlockPos.containing(goal.x(), y, goal.z());
                     var member = SquadManager.loaded(level, e, entry.getKey());
-                    if (member != null && member.position().distanceToSqr(Vec3.atBottomCenterOf(target)) <= 16 * 16)
+                    if (member != null && member.position().distanceToSqr(Vec3.atBottomCenterOf(target)) <= 16 * 16
+                            && CoverFront.station(field, member.position(), Vec3.atBottomCenterOf(target), report))
                         trial.put(entry.getKey(), target);
                 }
             }
@@ -206,7 +209,9 @@ final class OpenLineDirector {
         if (goal == null || !free(m, p, now) || !commanded(e, now) || captain == null || !captain.isAlive()
                 || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p)) || gun == null || gun.loadedRounds() <= 0
                 || e.lastSeen == null || p.getBlockY() != goal.getY()
-                || p.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) > 16 * 16) {
+                || p.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) > 16 * 16
+                || !CoverFront.station(CoverFront.field(level, e), p.position(), Vec3.atBottomCenterOf(goal),
+                        e.lastSeen.add(0, 1.62, 0))) {
             if (old != null && old == nav.getPath()) nav.stop();
             return false;
         }

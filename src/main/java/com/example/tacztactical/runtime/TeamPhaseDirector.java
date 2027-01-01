@@ -2834,6 +2834,10 @@ final class TeamPhaseDirector {
 
     private void shoot(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                        boolean suppress, boolean walking) {
+        if (!walking && !emergency && m.terrain.front.exposed(level, e, m, p, now)) {
+            lower(m, p);
+            return;
+        }
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!operable(m, g) || g.loadedRounds() == 0) {
             lower(m, p);
@@ -3212,6 +3216,8 @@ final class TeamPhaseDirector {
         }
         if (m.peek != null) m.peek.cancel(level, e, m, p, now, "phase_owner", false);
         if (a != null && a.duty() == MOVE) { move(level, e, m, p, a, now); return true; }
+        if (!emergency && !evading.contains(m.id) && (a == null || a.duty() != RELOAD)
+                && m.terrain.front.recover(level, e, m, p, now)) return true;
         GunnerBrain.stop(m, p);
         if (a != null && a.activeFire()) shoot(level, e, m, p, now, a.duty() == SUPPRESS, false);
         else if (a != null && a.duty() == RELOAD) {

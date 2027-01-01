@@ -1,0 +1,102 @@
+package com.example.tacztactical.core.cover;
+
+import com.example.tacztactical.core.cover.CoverTactics.Field;
+import com.example.tacztactical.core.cover.CoverTactics.Foot;
+import com.example.tacztactical.core.cover.CoverTactics.Point;
+import com.example.tacztactical.core.cover.CoverTactics.Sight;
+
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.List;
+import java.util.function.Predicate;
+
+/** Local parking geometry, not a firing grant or a replacement for a full CoverTactics assessment. */
+public final class CoverSide {
+    private static final int RADIUS = 6;
+    private static final int[][] FACES = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+
+    private CoverSide() {}
+
+    // Test the actual body ray, including lower cover that masks the abdomen but permits a standing shot.
+    // A distant building, the ground below the soldier or an unknown voxel is not local protection.
+    private static VoxelRay.Hit shield(Field field, Point feet, Point eye) {
+        var from = new Point(feet.x(), feet.y() + .68, feet.z());
+        var hit = VoxelRay.trace(field, from, eye);
+        if (hit.sight() != Sight.BLOCKED) return null;
+        double dx = hit.x() + .5 - feet.x(), dz = hit.z() + .5 - feet.z();
+        int y = (int) Math.floor(feet.y());
+        if (dx * dx + dz * dz > RADIUS * RADIUS || !field.hard(hit.x(), y, hit.z())) return null;
+        return hit;
+    }
+
+    /** A real shoulder has a walkable one-step lateral tuck with a wall in front of that tuck. */
+    public static boolean protectedAt(Field field, Point feet, Point eye) {
+        if (eye == null) return false;
+        if (shield(field, feet, eye) != null) return true;
+        int x = (int) Math.floor(feet.x()), z = (int) Math.floor(feet.z());
+        for (var face : FACES) {
+            int wx = x + face[0], wz = z + face[1];
+            if ((eye.x() - wx - .5) * face[0] + (eye.z() - wz - .5) * face[1] <= .5) continue;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                var tuck = new Foot(x + sign * face[1], (int) Math.floor(feet.y()), z - sign * face[0]);
+                if (masks(field, tuck, tuck.x() + face[0], tuck.z() + face[1], eye)) return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean masks(Field field, Foot tuck, int x, int z, Point eye) {
+        if (!field.hard(x, tuck.y(), z)) return false;
+        var hit = shield(field, tuck.at(0), eye);
+        return hit != null && hit.x() == x && hit.z() == z && field.walkable(tuck);
+    }
+
+    /** Non-empty only on the exposed side. Every witness is a real, dry hide behind the SAME wall. */
+    public static List<Foot> behind(Field field, Point feet, Point eye) {
+        if (eye == null || protectedAt(field, feet, eye)) return List.of();
+        double dx = eye.x() - feet.x(), dz = eye.z() - feet.z(), length = Math.hypot(dx, dz);
+        if (length < .001) return List.of();
+        int cx = (int) Math.floor(feet.x()), cz = (int) Math.floor(feet.z()), y = (int) Math.floor(feet.y());
+        var hides = new ArrayList<Foot>();
+        for (int x = cx - RADIUS; x <= cx + RADIUS; x++) for (int z = cz - RADIUS; z <= cz + RADIUS; z++) {
+            double rx = feet.x() - x - .5, rz = feet.z() - z - .5;
+            if (rx * rx + rz * rz > RADIUS * RADIUS || rx * dx + rz * dz <= .35 * length
+                    || Math.abs(rx * dz - rz * dx) > 3 * length || !field.hard(x, y, z)) continue;
+            for (var face : FACES) {
+                // Both the exposed soldier and the report must be past this wall's facing plane.
+                if (rx * face[0] + rz * face[1] < .5
+                        || (eye.x() - x - .5) * face[0] + (eye.z() - z - .5) * face[1] <= .5) continue;
+                var tuck = new Foot(x - face[0], y, z - face[1]);
+                if (masks(field, tuck, x, z, eye)) hides.add(tuck);
+            }
+        }
+        hides.sort(Comparator.comparingDouble(h -> Math.hypot(h.x() + .5 - feet.x(), h.z() + .5 - feet.z())));
+        return hides;
+    }
+
+    public static boolean station(Field field, Point from, Point goal, Point eye) {
+        return eye == null || protectedAt(field, goal, eye)
+                || !protectedAt(field, from, eye) && behind(field, goal, eye).isEmpty();
+    }
+
+    /** Prefer a usable firing shoulder or low-wall shot; if all lanes fail, take the nearest dry hide.
+     *  Only the runtime can check travel, occupancy, weapon range, allies and the actual muzzle lane. */
+    public static Foot refuge(Field field, List<Foot> hides, Point eye, Predicate<Foot> available, Predicate<Foot> lane) {
+        Foot fallback = null;
+        for (var hide : hides) {
+            if (available.test(hide)) {
+                if (lane.test(hide)) return hide;
+                if (fallback == null) fallback = hide;
+            }
+            var hit = shield(field, hide.at(0), eye);
+            if (hit == null) continue;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                var peek = new Foot(hide.x() + sign * (hit.z() - hide.z()), hide.y(),
+                        hide.z() - sign * (hit.x() - hide.x()));
+                if (field.walkable(peek) && available.test(peek) && protectedAt(field, peek.at(0), eye)
+                        && lane.test(peek)) return peek;
+            }
+        }
+        return fallback;
+    }
+}

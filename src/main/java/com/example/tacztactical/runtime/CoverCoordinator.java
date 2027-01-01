@@ -97,6 +97,11 @@ final class CoverCoordinator {
         return snapshotAt == now && target != null && target.equals(observedPrimary);
     }
 
+    // A fresh flank may guide a defensive return when the primary drops. Never a firing grant.
+    Point defensiveEye(long now) {
+        return snapshotAt == now && !threats.isEmpty() ? threats.getFirst() : null;
+    }
+
     Point observed(UUID target, long now, int maxAge) {
         var report = reports.get(target);
         return report != null && report.tick <= now && now - report.tick <= maxAge ? report.eye : null;

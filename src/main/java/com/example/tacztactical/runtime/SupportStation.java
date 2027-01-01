@@ -163,16 +163,12 @@ final class SupportStation {
             if (!map.ground(x, z) || !map.dryConnected(field.index(foot(p.blockPosition())), map.index(x, z))) return null;
             var goal = new BlockPos(pos.getX(), map.height(x, z), pos.getZ());
             var center = Vec3.atBottomCenterOf(goal);
-            return safe(goal) && level.noCollision(p, p.getBoundingBox().move(center.subtract(p.position()))) ? center : null;
+            return safe(goal) && level.noCollision(p, p.getBoundingBox().move(center.subtract(p.position())))
+                    && CoverFront.station(field, p.position(), center, report) ? center : null;
         }
 
         boolean shoulder(Vec3 goal) {
-            var b = BlockPos.containing(goal);
-            for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
-                var neighbor = b.relative(dir);
-                if (level.hasChunkAt(neighbor) && field.hard(neighbor.getX(), b.getY() + 1, neighbor.getZ())) return true;
-            }
-            return false;
+            return CoverFront.protectedAt(field, goal, report);
         }
 
         boolean lane(Vec3 eye) {
@@ -235,7 +231,7 @@ final class SupportStation {
         var survey = new Survey(level, e, p, map, new CoverField(level, map), captain, limits, report, now);
         var eye = p.getEyePosition();
         boolean outside = eye.distanceTo(report) > range;
-        if (!outside && survey.lane(eye)) {
+        if (!outside && survey.lane(eye) && CoverFront.station(survey.field, feet, feet, report)) {
             if (continuing) settleUntil = now + 24;
             return false;
         }
@@ -262,6 +258,7 @@ final class SupportStation {
             var goal = CoverField.center(lease.dest);
             if (lease.mode == Mode.FOLLOW_SCREEN && !screen(level, e, captain, limits)
                     || lease.path != nav.getPath() || !lease.weapon.equals(g.gunId().toString()) || !limits.permits(goal)
+                    || !CoverFront.station(survey.field, feet, goal, report)
                     || !survey.valid(lease.path, lease.dest) || goal.add(eye.subtract(feet)).distanceTo(report) > range
                     || !survey.lane(goal.add(eye.subtract(feet))) || !SquadManager.get(level).occupancy.owns(e.id, m.id, lease.dest, false, now)
                     || !CoverCoordinator.reserve(level, e, m, CoverOccupancy.STATION, lease.dest, now)) return false;

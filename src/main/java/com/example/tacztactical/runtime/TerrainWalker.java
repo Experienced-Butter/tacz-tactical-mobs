@@ -19,6 +19,8 @@ import java.util.List;
 
 /** Server-thread, per-member route follower. No retained world, mob or mutable vanilla Path. */
 final class TerrainWalker {
+    final CoverFront front = new CoverFront();
+    private boolean exact;
     private final TerrainFollow.Recovery recovery = new TerrainFollow.Recovery();
     private TerrainMap map;
     private TerrainRoute route;
@@ -62,6 +64,7 @@ final class TerrainWalker {
         recovery.progressed();
         reason = null;
         escaping = partial = false;
+        exact = false;
         failures = cursor = issued = 0;
         retryAt = probeAt = 0;
     }
@@ -109,6 +112,19 @@ final class TerrainWalker {
 
     boolean move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, MovementState speed,
                  LeaderlessAdvance.Leg owner) {
+        return move(level, e, m, p, destination, speed, owner, false);
+    }
+
+    boolean toStation(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, MovementState speed) {
+        return move(level, e, m, p, destination, speed, null, true);
+    }
+
+    boolean stalledStation(Vec3 target) {
+        return owns(target) && exact && (parkedAt != null || failures >= 3);
+    }
+
+    private boolean move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination,
+                         MovementState speed, LeaderlessAdvance.Leg owner, boolean requireExact) {
         if (!e.arena) return false;
         ArenaDirector arena = SquadManager.get(level).arena;
         TerrainMap current = arena.terrain();
@@ -117,7 +133,8 @@ final class TerrainWalker {
             return false;
         }
         long now = level.getGameTime();
-        if (map != current || goal == null || !BlockPos.containing(goal).equals(BlockPos.containing(destination))) {
+        if (map != current || goal == null || exact != requireExact
+                || !BlockPos.containing(goal).equals(BlockPos.containing(destination))) {
             boolean changed = goal != null;
             reset();
             map = current;
@@ -131,6 +148,7 @@ final class TerrainWalker {
             failures = 0; // A fresh tactical order after the cooldown can open another retry window.
         }
         goal = destination;
+        exact = requireExact;
         transfer = owner;
         mode = speed;
         seenAt = now;
@@ -163,6 +181,11 @@ final class TerrainWalker {
         if (route == null) {
             if (now < retryAt) return;
             int target = TerrainFollow.destination(map, p.blockPosition(), goal, pos -> liveGround(level, pos));
+            if (exact && (target < 0 || !BlockPos.containing(goal).equals(new BlockPos(map.originX() + target % map.width(),
+                    map.heightAt(target), map.originZ() + target / map.width())))) {
+                finish(level, e, m, p, now, "station_endpoint");
+                return;
+            }
             if (target < 0) {
                 BlockPos exit = TerrainFollow.alignment(map, p.position(), pos -> clearStep(level, p, pos, true));
                 if (exit != null && TerrainFollow.destination(map, exit, goal, pos -> liveGround(level, pos)) >= 0) {
@@ -188,6 +211,11 @@ final class TerrainWalker {
             }
             Step end = route.steps().getLast();
             partial = map.index(end.x(), end.z()) != target;
+            if (exact && (partial || route.steps().stream().anyMatch(step -> step.kind() != TerrainMap.Kind.GROUND
+                    || !liveGround(level, TerrainFollow.world(map, step))))) {
+                finish(level, e, m, p, now, "station_incomplete");
+                return;
+            }
             cursor = issued = 0;
             if (!TerrainFollow.withinBudget(route, p.getBlockY(), resolved.getY(), partial)) {
                 finish(level, e, m, p, now, "slope_budget");

@@ -93,6 +93,8 @@ final class GunnerBrain {
         } else {
             m.directFireSince = -1;
             if (m.peek != null && m.peek.tick(level, e, m, p, now, advice, order, linked)) return;
+            if (e.arena && (p.getNavigation().isDone() || m.terrain.front.returning(m.terrain))
+                    && m.terrain.front.recover(level, e, m, p, now)) return;
         }
         boolean forming = !e.arena && !directFire && linked && e.openLine.walk(level, e, m, p, now);
         // Walking in the open is never empty transit: if this is not a moment to run to cover,
@@ -224,15 +226,25 @@ final class GunnerBrain {
         }
         Vec3 waypoint = waypoint(e.anchor, rival.anchor, m.slot, m.searchLeg);
         look(p, waypoint.add(0, 1.5, 0));
+        if (m.terrain.front.returning(m.terrain) && m.terrain.front.recover(level, e, m, p, now)) return;
         if (now < m.nextMove) return;
         Vec3 goal = searchGoal(map, p.blockPosition(), waypoint);
         if (advanceSearchLeg(m, p.position(), goal, now)) {
+            if (m.terrain.front.recover(level, e, m, p, now)) return;
             stop(m, p);
+            return;
+        }
+        var eye = CoverFront.eye(e, m, now);
+        if (!m.terrain.front.permitSearch(level, e, m, p, now, goal, eye)) {
+            m.nextMove = now + 10;
+            if (!m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
             return;
         }
         if (now == m.searchSince) TacticalTrace.log(level, e, m, "SEARCH_ADVANCE", "leg", m.searchLeg, "goal", goal);
         m.nextMove = now + 10;
-        if (!m.terrain.move(level, e, m, p, goal, MovementState.WALK)) stop(m, p);
+        boolean sent = eye == null ? m.terrain.move(level, e, m, p, goal, MovementState.WALK)
+                : m.terrain.toStation(level, e, m, p, goal, MovementState.WALK);
+        if ((!sent || m.terrain.stalledStation(goal)) && !m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
     }
 
     /** Fan out around the last report. Changing bounds change sectors, not the remembered contact. */

@@ -61,9 +61,12 @@ final class CoverField implements Field {
     @Override public boolean walkable(Foot feet) { return footing.computeIfAbsent(feet, this::dry); }
 
     private boolean dry(Foot f) {
-        int x = f.x() - map.originX(), z = f.z() - map.originZ();
-        if (!map.ground(x, z) || map.height(x, z) != f.y()
-                || voxel(f.x(), f.y(), f.z()) != SOFT || voxel(f.x(), f.y() + 1, f.z()) != SOFT
+        // A natural encounter has no arena overlay; the live survey is still mandatory.
+        if (map != null) {
+            int x = f.x() - map.originX(), z = f.z() - map.originZ();
+            if (!map.ground(x, z) || map.height(x, z) != f.y()) return false;
+        }
+        if (voxel(f.x(), f.y(), f.z()) != SOFT || voxel(f.x(), f.y() + 1, f.z()) != SOFT
                 || !level.isPositionEntityTicking(new BlockPos(f.x(), f.y(), f.z()))) return false;
         // Live survey checks floor support, two collision-free cells, fluids, fire and other hazards.
         var live = TerrainSurvey.classify(level, f.x(), f.z());

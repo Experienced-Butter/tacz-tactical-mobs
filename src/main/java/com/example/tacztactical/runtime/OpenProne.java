@@ -93,7 +93,8 @@ public final class OpenProne {
         Rest rest = REST.computeIfAbsent(p, ignored -> new Rest());
         rest.ticks = settled(rest.ticks, now - rest.last, true);
         rest.last = now;
-        boolean low = rest.ticks == SETTLE_TICKS && clear(level, m, p, now);
+        boolean low = rest.ticks == SETTLE_TICKS && clear(level, m, p, now)
+                && !m.terrain.front.exposed(level, e, m, p, now);
         if (low != rest.low) {
             rest.low = low;
             p.refreshDimensions();
