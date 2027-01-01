@@ -1,5 +1,6 @@
 package com.example.tacztactical.runtime;
 
+import com.example.tacztactical.core.Role;
 import java.util.List;
 import java.util.UUID;
 
@@ -8,6 +9,8 @@ final class ThreatPriority {
     static final int MEMORY = 12;
     static final int EXIT = 26;
     private static final int HOLD = 16;
+    private static final int ASSAULT_BRAKE_RANGE = 14;
+    private static final int FAR_MARGIN = 8;
 
     private ThreatPriority() {}
 
@@ -36,6 +39,11 @@ final class ThreatPriority {
 
     /** A fresh report can protect the original focus; it cannot create a contact. */
     static UUID choose(long now, double range, Sample focus, UUID held, long since, List<Contact> contacts) {
+        return chooseLocal(null, now, range, focus, held, since, contacts);
+    }
+
+    /** Only an unassigned assaulter gets the brake-window exception. Watch uses choose() above. */
+    static UUID chooseLocal(Role role, long now, double range, Sample focus, UUID held, long since, List<Contact> contacts) {
         double baseline = focus != null && focus.fresh(now) ? focus.distance : Double.POSITIVE_INFINITY;
         Contact current = null;
         for (Contact c : contacts) {
@@ -48,12 +56,22 @@ final class ThreatPriority {
             if (!c.eligible(now, range) || c == current) continue;
             double distance = c.sight.distance;
             boolean closing = c.closing(now);
-            if (distance > 12 && (!c.confirmed(now) || distance > (closing ? 24 : 20))) continue;
+            // A clear frontal sight just outside 12 can start the normal aim on the first scan
+            // after braking. Missing focus information is not evidence of a large distance gap.
+            boolean assault = role == Role.ASSAULTER && !c.sight.peripheral && Double.isFinite(baseline)
+                    && distance + FAR_MARGIN <= baseline && (c.earlier == null || !c.earlier.peripheral);
+            boolean acquire = assault && current == null && distance <= ASSAULT_BRAKE_RANGE;
+            if (!acquire && distance > 12 && (!c.confirmed(now) || distance > (closing ? 24 : 20))) continue;
             // At point blank a first sight at 2 vs 6 blocks must not need motion history.
             // Keep the usual margin against similarly close targets and the existing hold below.
             if (distance + (distance <= 3 ? 2 : closing ? 3 : 5) > baseline) continue;
-            if (current != null && (distance + 4 > current.sight.distance
-                    || now - since < HOLD && !(distance <= 6 && current.sight.distance >= 12))) continue;
+            if (current != null) {
+                // A single frame never breaks a live hold outside the existing point-blank rule.
+                boolean rush = assault && distance <= 12 && closing && c.earlier.distance <= range
+                        && distance + FAR_MARGIN <= current.sight.distance;
+                if (distance + 4 > current.sight.distance || now - since < HOLD && !rush
+                        && !(distance <= 6 && current.sight.distance >= 12)) continue;
+            }
             double rank = distance - (closing ? 2 : 0);
             if (rank < score || rank == score && c.id.compareTo(best.id) < 0) {
                 best = c;

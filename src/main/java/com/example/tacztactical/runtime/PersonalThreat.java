@@ -118,7 +118,7 @@ final class PersonalThreat {
         UUID next = null;
         if (!contacts.isEmpty()) {
             var focus = original(level, e, p, now, range);
-            if (watch < 0) next = ThreatPriority.choose(now, range, focus, held, since, contacts);
+            if (watch < 0) next = ThreatPriority.chooseLocal(m.role, now, range, focus, held, since, contacts);
             else {
                 next = OverwatchOpportunity.close(now, range, focus, closeWatch ? held : null, since, contacts);
                 closeWatch = next != null;
