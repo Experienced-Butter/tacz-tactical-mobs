@@ -55,3 +55,11 @@
 - `OPEN_RELOAD_REQUEST=22, GRANT=0`：蓝CAPTAIN `f0b70c UNSAFE_ROUTE cover=UNAVAILABLE safe=false`4次、红CAPTAIN `d9a98e NO_COVERAGE cover=UNAVAILABLE safe=true`10次、红RIFLEMAN `d9a98e UNSAFE_ROUTE cover=UNAVAILABLE safe=false`8次。`RETURN_*`及`OPEN_RELOAD_RETURN_SUCCESSOR=0`。
 - `TEAM_COMMAND_GAP=321`全蓝`f0b70c`有弹215/UNFIT106。`TEAM_RECOVERY_SCAN=104`：蓝`f0b70c NO_ADJACENT=2`、红`d9a98e NO_ADJACENT=102`。P3本局无offer接受/拒绝事件；P4 `PROXIMITY_SCAN=225`全远距（OPEN117/NO_CAPTAIN108），CQB全0。
 - 修订版累计三局正常回归仍无合格GRANT；连同前版四局共七局显式successor启用均无可执行续行窗口。无新增Astra代码，JAR不变；未推送/未部署、无Java进程，目标active，继续不把未触发写成续行成功或失败。
+
+## 7. 第23轮修订版追加两局：仍零授予，连续无窗口已跨多轮
+
+同一dbe7467修订构建/JAR788104/4AC01DED…，三开关、同人工岛line_infantry镜像，各约546s到开战约11051/11058tick手动停，无自然终局。两局均`OPEN_RELOAD_REQUEST>0`但GRANT0，故`RETURN_*`、`OPEN_RELOAD_RETURN_SUCCESSOR`全0，修订后的正式直射支撑仍从未实机执行。
+
+- 第1局红`5fed7d`蓝`f13a7a`，约11051tick：红5蓝4、红89.91/168蓝76/168、红87发15中蓝120发14中；FIRE207/TEAM_SHOT189/DAMAGE53/DEATH5。日志[live-successor-v2-no-grant-11051.log](../astra/live-successor-v2-no-grant-11051.log)。`OPEN_RELOAD_REQUEST=41`：蓝MG `f13a7a NO_COVERAGE cover=UNAVAILABLE safe=true`12次、红RIFLEMAN `5fed7d UNSAFE_ROUTE cover=UNAVAILABLE safe=false`29次。`TEAM_COMMAND_GAP=434`全蓝`f13a7a`：有弹325/空匣107/UNFIT2。P2 `TEAM_RECOVERY_SCAN=103`全红`NO_ADJACENT`。P3 `OFFER_REJECTED=3`全`PINNED`，无接受/出弹。P4 `PROXIMITY_SCAN=225`全远距（OPEN117/NO_CAPTAIN108），CQB全0。
+- 第2局红`33a15e`蓝`c834c2`，约11058tick：红7蓝3、红121.47/168蓝46.25/168、红105发21中蓝93发8中；FIRE198/TEAM_SHOT156/DAMAGE55/DEATH4。日志[live-successor-v2-no-grant-11058.log](../astra/live-successor-v2-no-grant-11058.log)。`OPEN_RELOAD_REQUEST=38`：红`33a15e` MG36次、CAPTAIN2次，全`UNSAFE_ROUTE cover=UNAVAILABLE safe=false`。`TEAM_COMMAND_GAP=333`全蓝`c834c2`：有弹116/空匣108/UNFIT109。P2 `TEAM_RECOVERY_SCAN=102`全红`NO_ADJACENT`。P3 `OFFER_REJECTED=8`：2次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`+6次`PINNED`，无接受/出弹。P4 `PROXIMITY_SCAN=225`全远距（OPEN115/NO_CAPTAIN110），CQB全0。
+- 修订版dbe7467累计六局真实回归均无合法GRANT；前版a600b83显式启用五局中仅一局GRANT但队友/队长受伤导致租约在物理装填完成前撤销，未产生RETURN_START。因此两版共十一局显式successor启用没有可执行跨计划续行样本。自然窗口在当前固定实验场景中过稀，不能靠继续放宽门槛解决；不得声称任何实机改善。仍保留全套离线构建/测试、原始日志和限制作为交付，不推送/不部署。目标active，等待最后轮次处置。
