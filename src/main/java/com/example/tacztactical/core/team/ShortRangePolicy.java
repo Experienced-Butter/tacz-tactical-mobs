@@ -20,6 +20,13 @@ public final class ShortRangePolicy {
         return actual != WeaponCategory.CLOSE;
     }
 
+    /** Loaded long guns are support only while the current reported contact is inside their real role range. */
+    public static boolean effectiveSupport(Role role, WeaponCategory actual, boolean fit, int capacity, int rounds,
+                                           double distance, double range) {
+        return supports(role, actual, fit, capacity, rounds) && Double.isFinite(distance) && Double.isFinite(range)
+                && distance >= 0 && range > 0 && distance <= range;
+    }
+
     public static boolean fresh(long now, long at, long lifetime) {
         return at >= 0 && at <= now && now - at <= lifetime;
     }

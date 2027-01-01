@@ -19,6 +19,12 @@
 
 未启动客户端、专服或 GameTest；策略测试不证明实际火力或移动。主线可见复验建议：
 
+### 主线实机修订：远射支援必须是当前有效火力
+
+首轮四项联测（r17）六名短枪全部产生真实方向成功射击，并自然418 tick结束（BLUE_WIN）；但第二轮r18长局后段再次停火，暴露支援口径过宽：蓝队CAPTAIN `fcd085`与RIFLEMAN `cfc269`仍有备用弹，却因目标在约43格外、M4A1真实射程42而`OUTOFRANGE`；MG与另一步枪手空匣。旧`supports`只看“存活/已装弹/远射枪”，于是把零有效输出的远射库存误当支援，短枪既不独立前压，后排队友又因友军挡线不能方向射击。
+
+现新增纯策略`effectiveSupport(role, actual, fit, capacity, rounds, distance, range)`：只有已装弹长枪且当前团队敌情报点距该枪手眼位处于其真实角色射程内才算支援；瞄准/冷却仍不排除，空匣/伤重/超真实射程不算。`ShortRangeCombat.support`读取`e.lastSeen`和`FireControl.range`使用它；全队长枪均不可达时短枪按原需求进入`ADVANCE`，进入自身有效带后`ENGAGE`实弹。没有改枪械射程、伤害、弹药或信息可见性。新增回归验证42/42.01边界、空匣、伤重、短枪不计支援和非法距离/射程。
+
 1. 同场景逐 UUID 核验短枪 `FIRE result=SUCCESS intent=DIRECTIONAL_FIRE`、弹匣递减；区分 `AIMED_FIRE` 与正式 `SUPPRESSIVE`，以实际 DAMAGE 另核伤害，绝不按尝试或状态算命中。
 2. 分别制造队长死亡但仍有长枪、队长存活但所有长枪空匣两个场景。对照 `SHORT_RANGE_INDEPENDENT mode=ADVANCE`、每水平位移满 4 格才记录的 `SHORT_RANGE_STEP` 的 from/pos 和剩余距离、`mode=ENGAGE` 后停步开火。位移可能含侧移或外力，应配合画面复核是否接近。
 3. 密封墙、友军挡线、过期情报、空匣、P1 OPEN_RELOAD 及归队、长枪临时冷却分别做负例。地形断路、没有合规换弹条件、正式动作占用时不保证能到达或开火。与卧姿分支集成时留意 GunnerBrain/FireControl 同文件变动，保留其独立的姿态处理。

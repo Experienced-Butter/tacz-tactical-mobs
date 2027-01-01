@@ -91,25 +91,47 @@ final class OpenLineDirector {
         var next = OpenLinePolicy.layout(frame, roster, xz(e.lastSeen));
         if (next == null) { goals.clear(); return; }
         int y = captain.getBlockY();
-        var center = BlockPos.containing(next.center().x(), y, next.center().z());
         goals.clear();
-        if (!flat(level, center, 3) || !clear(level, captain, center, e.lastSeen)) return;
-        for (var entry : next.stations().entrySet()) {
-            var goal = OpenLinePolicy.goal(entry.getValue(), next.front(), cell -> {
-                var pos = BlockPos.containing(cell.x(), y, cell.z());
-                return flat(level, pos, 1) && clear(level, captain, pos, e.lastSeen);
-            });
-            if (goal != null) goals.put(entry.getKey(), BlockPos.containing(goal.x(), y, goal.z()));
+        // Slide the whole line along its lateral axis when an outer slot meets an obstacle.
+        // Try one-block offsets symmetrically: 0, +1, -1, +2, -2 ... +16, -16.
+        Line placed = next;
+        double placement = 0;
+        for (int step = 0; step <= 32; step++) {
+            double shift = step == 0 ? 0 : ((step + 1) / 2) * (step % 2 == 1 ? 1 : -1);
+            var candidate = OpenLinePolicy.shifted(next, shift);
+            var center = BlockPos.containing(candidate.center().x(), y, candidate.center().z());
+            if (!flat(level, center, 3) || !clear(level, captain, center, e.lastSeen)) continue;
+            var trial = new HashMap<UUID, BlockPos>();
+            for (var entry : candidate.stations().entrySet()) {
+                var goal = OpenLinePolicy.goal(entry.getValue(), candidate.front(), cell -> {
+                    var pos = BlockPos.containing(cell.x(), y, cell.z());
+                    return flat(level, pos, 1) && clear(level, captain, pos, e.lastSeen);
+                });
+                if (goal != null) {
+                    var target = BlockPos.containing(goal.x(), y, goal.z());
+                    var member = SquadManager.loaded(level, e, entry.getKey());
+                    if (member != null && member.position().distanceToSqr(Vec3.atBottomCenterOf(target)) <= 16 * 16)
+                        trial.put(entry.getKey(), target);
+                }
+            }
+            if (trial.size() > goals.size()) {
+                goals.clear();
+                goals.putAll(trial);
+                placed = candidate;
+                placement = shift;
+            }
+            if (goals.size() == candidate.stations().size()) break;
         }
         if (goals.size() < 2) { goals.clear(); return; }
         if (frame != next) {
             frame = next;
             settled.clear();
             if (TacticalTrace.enabled()) for (var entry : frame.stations().entrySet()) {
-                var s = entry.getValue();
+                var s = placed.stations().get(entry.getKey());
                 TacticalTrace.log(level, e, e.members.get(entry.getKey()), "OPEN_LINE_ASSIGN", "squad", e.id,
-                        "targetDir", frame.front(), "center", frame.center(), "slot", s.index(), "offset", s.offset(),
-                        "goal", goals.get(entry.getKey()), "spacing", OpenLinePolicy.SPACING);
+                        "targetDir", placed.front(), "center", placed.center(), "shift", placement,
+                        "slot", s.index(), "offset", s.offset(), "goal", goals.get(entry.getKey()),
+                        "spacing", OpenLinePolicy.SPACING, "assigned", goals.size() + "/" + frame.stations().size());
             }
         }
     }

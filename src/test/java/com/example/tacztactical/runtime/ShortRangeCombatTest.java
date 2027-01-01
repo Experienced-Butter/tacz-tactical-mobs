@@ -102,4 +102,16 @@ class ShortRangeCombatTest {
         assertFalse(FireControl.clearDirection(report, spread, end -> end != spread));
         assertFalse(FireControl.clearDirection(report, spread, end -> !FireControl.crossesAlly(Vec3.ZERO, end, ally)));
     }
+
+    @Test void longGunOnlySupportsWhileCurrentContactIsInsideItsRealRange() {
+        assertTrue(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 19, 41.9, 42));
+        assertTrue(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 1, 42, 42));
+        assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 19, 42.01, 42),
+                "loaded rifle beyond its effective range cannot suppress short-gun independence");
+        assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 0, 20, 42));
+        assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), false, 30, 19, 20, 42));
+        assertFalse(effectiveSupport(ASSAULTER, WeaponCategory.CLOSE, true, 17, 17, 5, 21));
+        assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 19, Double.NaN, 42));
+        assertFalse(effectiveSupport(RIFLEMAN, RIFLEMAN.defaultWeapon(), true, 30, 19, 20, 0));
+    }
 }

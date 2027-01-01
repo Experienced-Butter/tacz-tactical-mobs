@@ -21,14 +21,17 @@ final class ShortRangeCombat {
         if (sampled == now) return supported;
         sampled = now;
         supported = false;
+        if (e.lastSeen == null) return false;
         for (var member : e.members.values()) {
             if (ShortRangePolicy.shortGun(member.role)) continue;
             var ally = SquadManager.loaded(level, e, member.id);
             if (ally == null || !ally.isAlive() || ally.isNoAi()) continue;
             var gun = TaczGunAdapter.snapshot(ally).orElse(null);
+            double range = FireControl.range(member.role, e.environment);
+            double distance = ally.getEyePosition().distanceTo(e.lastSeen);
             if (gun != null && gun.magazine() >= 0 && gun.magazine() <= gun.capacity()
-                    && ShortRangePolicy.supports(member.role, Perception.classify(gun.gunId().toString()),
-                    TeamPhaseDirector.fit(ally), gun.capacity(), gun.loadedRounds())) {
+                    && ShortRangePolicy.effectiveSupport(member.role, Perception.classify(gun.gunId().toString()),
+                    TeamPhaseDirector.fit(ally), gun.capacity(), gun.loadedRounds(), distance, range)) {
                 supported = true;
                 break;
             }

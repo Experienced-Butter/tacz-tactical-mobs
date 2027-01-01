@@ -64,6 +64,20 @@ public final class OpenLinePolicy {
         return new Line(center, front, stations);
     }
 
+    /** Translate the whole line sideways without changing its bearing or spacing. */
+    public static Line shifted(Line line, double lateral) {
+        if (line == null || !Double.isFinite(lateral)) return line;
+        if (lateral == 0) return line;
+        var center = new XZ(line.center.x - line.front.z * lateral, line.center.z + line.front.x * lateral);
+        var stations = new LinkedHashMap<UUID, Station>();
+        for (var entry : line.stations.entrySet()) {
+            var s = entry.getValue();
+            var ideal = new XZ(s.ideal.x - line.front.z * lateral, s.ideal.z + line.front.x * lateral);
+            stations.put(entry.getKey(), new Station(s.index, s.offset, ideal));
+        }
+        return new Line(center, line.front, stations);
+    }
+
     /** Snap to dry block centers. Each exclusive strip permits <= .5 lateral error, so even
      * asymmetric obstacle fallback leaves >= 2.5 blocks between neighboring goal projections. */
     public static XZ goal(Station station, XZ front, Predicate<XZ> safe) {

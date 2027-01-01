@@ -105,4 +105,28 @@ class OpenLinePolicyTest {
         assertEquals(new XZ(8, 0), after.center());
         assertSame(after, layout(after, moved, EAST));
     }
+
+    @Test void shiftingLinePreservesBearingSpacingAndOffsetsForEveryMember() {
+        for (int n = 2; n <= 7; n++) {
+            var base = layout(null, roster(n), EAST);
+            for (double shift : new double[]{-7, -3.5, 2, 16}) {
+                var moved = shifted(base, shift);
+                assertEquals(base.front(), moved.front());
+                assertEquals(base.center().x(), moved.center().x(), 1e-9);
+                assertEquals(base.center().z() + shift, moved.center().z(), 1e-9);
+                var ordered = moved.stations().values().stream()
+                        .sorted(Comparator.comparingInt(Station::index)).toList();
+                assertEquals(n, ordered.size());
+                for (int i = 0; i < n; i++) {
+                    var old = base.stations().get(roster(n).get(i).id());
+                    var now = ordered.get(i);
+                    assertEquals(old.offset(), now.offset(), 1e-9);
+                    assertEquals(old.ideal().z() + shift, now.ideal().z(), 1e-9);
+                    if (i > 0) assertEquals(3.5, now.ideal().distance(ordered.get(i - 1).ideal()), 1e-9);
+                }
+            }
+            assertSame(base, shifted(base, 0));
+            assertSame(base, shifted(base, Double.NaN));
+        }
+    }
 }
