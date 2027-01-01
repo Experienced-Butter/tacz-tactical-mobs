@@ -1,6 +1,7 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCapacity;
 import com.example.tacztactical.core.SquadPlanner;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
@@ -58,6 +59,17 @@ final class SquadCommands {
         }
         var spawn = literal("spawn").executes(c -> spawn(c.getSource(), 1, 0, null, DEFAULT)).then(players);
         var blue = doctrine("blueDoctrine").executes(c -> start(c, 4, 0))
+                .then(literal("large").then(argument("players", IntegerArgumentType.integer(1, 64))
+                        .then(argument("requestedSize", IntegerArgumentType.integer(1, SquadCapacity.LARGE_BATTLE.maximum()))
+                                .executes(c -> start(c, getInteger(c, "players"), getInteger(c, "requestedSize"),
+                                        ArenaComposition.Mode.LARGE)))))
+                // Brigadier's word() stops at commas and colons. Consume the tail, then validate exactly two specs.
+                .then(literal("custom").executes(c -> arenaError(c.getSource(), "failure", "无法启动竞技场：%s", ArenaComposition.USAGE))
+                        .then(argument("rosters", StringArgumentType.greedyString())
+                                .suggests((c, b) -> SharedSuggestionProvider.suggest(List.of(
+                                        "CAPTAIN,SNIPER:2 CAPTAIN,MACHINE_GUNNER:2",
+                                        "CAPTAIN,SNIPER:2,RIFLEMAN:9 CAPTAIN,MACHINE_GUNNER:2,RIFLEMAN:9"), b))
+                                .executes(c -> start(c, 0, 0, ArenaComposition.Mode.CUSTOM))))
                 .then(argument("players", IntegerArgumentType.integer(1, 64))
                         .executes(c -> start(c, getInteger(c, "players"), 0))
                         .then(argument("requestedSize", IntegerArgumentType.integer(1, SquadPlanner.MAX_SQUAD_SIZE))
@@ -84,13 +96,31 @@ final class SquadCommands {
     }
 
     private static int start(CommandContext<CommandSourceStack> c, int players, int requested) {
+        return start(c, players, requested, ArenaComposition.Mode.LEGACY);
+    }
+
+    private static int start(CommandContext<CommandSourceStack> c, int players, int requested, ArenaComposition.Mode mode) {
         CommandSourceStack source = c.getSource();
         var red = parse(c, "redDoctrine");
         var blue = parse(c, "blueDoctrine");
         if (red == null || blue == null) return invalidDoctrine(source);
         ServerLevel level = source.getLevel();
         SquadManager manager = SquadManager.get(level);
-        String error = manager.arena.start(level, manager, source.getPosition(), red, blue, players, requested);
+        String error;
+        if (mode == ArenaComposition.Mode.CUSTOM) {
+            ArenaComposition custom;
+            try {
+                custom = ArenaComposition.custom(getString(c, "rosters"));
+            } catch (IllegalArgumentException invalid) {
+                return arenaError(source, "failure", "无法启动竞技场：%s", invalid.getMessage() + "。" + ArenaComposition.USAGE);
+            }
+            error = manager.arena.start(level, manager, source.getPosition(), red, blue, random -> custom);
+        } else if (mode == ArenaComposition.Mode.LARGE) {
+            error = manager.arena.start(level, manager, source.getPosition(), red, blue,
+                    random -> ArenaComposition.large(red, blue, players, requested, random));
+        } else {
+            error = manager.arena.start(level, manager, source.getPosition(), red, blue, players, requested);
+        }
         if (error != null) return arenaError(source, "failure", "无法启动竞技场：%s", error);
         source.sendSuccess(() -> arenaText("start", "竞技场已部署：%s", manager.arena.status(level)), true);
         return 1;

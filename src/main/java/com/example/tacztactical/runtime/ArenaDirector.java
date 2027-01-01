@@ -8,7 +8,6 @@ import com.example.tacztactical.core.arena.ArenaRules;
 import com.example.tacztactical.core.doctrine.TacticalDoctrine;
 import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentTactics;
-import com.example.tacztactical.core.strategy.TacticalRoster;
 import com.example.tacztactical.core.terrain.BattlefieldPlanner;
 import com.example.tacztactical.core.terrain.TerrainMap;
 import com.mojang.logging.LogUtils;
@@ -44,7 +43,8 @@ final class ArenaDirector {
     // A survey may reach three chunks from the command chunk. Entity ticking needs two more levels.
     private static final int RADIUS = (TerrainSurvey.ARENA_RADIUS + 15) / 16 + 2;
     private record Match(Encounter red, Encounter blue, ChunkPos center, UUID ticket, TerrainMap terrain,
-                         BattleEnvironment environment, ArenaOpeningGate opening, ArenaPlayers players) {}
+                         BattleEnvironment environment, ArenaOpeningGate opening, ArenaPlayers players,
+                         String deploymentSummary) {}
     /** Target opening for controlled monster tests; narrower terrain degrades through two fallback tiers. */
     static final int ARENA_MIN_OPENING_BLOCKS = 48, ARENA_MAX_OPENING_BLOCKS = 54;
     static final double ARENA_PREFERRED_OPENING_BLOCKS = 50.0;
@@ -97,13 +97,21 @@ final class ArenaDirector {
     /** Null on success. Both sites are checked before committing either roster. */
     String start(ServerLevel level, SquadManager manager, Vec3 center, TacticalDoctrine redDoctrine,
                  TacticalDoctrine blueDoctrine, int players, int requested) {
+        return start(level, manager, center, redDoctrine, blueDoctrine,
+                random -> ArenaComposition.legacy(redDoctrine, blueDoctrine, players, requested, random));
+    }
+
+    String start(ServerLevel level, SquadManager manager, Vec3 center, TacticalDoctrine redDoctrine,
+                 TacticalDoctrine blueDoctrine, java.util.function.Function<Random, ArenaComposition> request) {
         if (active()) return "已有竞技场对局，请先使用 arena stop。";
         if (level.dimension() != Level.OVERWORLD || level.getDifficulty() == Difficulty.PEACEFUL
                 || SquadManager.limit() == 0) return "竞技场需要非和平主世界，并启用战术 AI。";
-        var random = new Random(level.random.nextLong());
-        var redTemplate = SquadDeployment.roles(redDoctrine, players, requested, null, random);
-        var blueTemplate = SquadDeployment.roles(blueDoctrine, players, requested, null, random);
-        if (redTemplate.isEmpty() || redTemplate.size() != blueTemplate.size()) return "竞技场需要两支人数相同的非空队伍。";
+        ArenaComposition composition;
+        try {
+            composition = request.apply(new Random(level.random.nextLong()));
+        } catch (IllegalArgumentException invalid) {
+            return invalid.getMessage();
+        }
         BlockPos origin = BlockPos.containing(center);
         ChunkPos chunk = new ChunkPos(origin);
         UUID ticket = UUID.randomUUID();
@@ -119,18 +127,19 @@ final class ArenaDirector {
             }
             TerrainMap map = TerrainSurvey.sample(level, center, r);
             BitSet excluded = playerExclusions(level, map);
-            var wide = BattlefieldPlanner.plan(map, redTemplate.size(), excluded,
+            var wide = BattlefieldPlanner.plan(map, composition.size, excluded,
                     ARENA_MIN_OPENING_BLOCKS, ARENA_MAX_OPENING_BLOCKS, ARENA_PREFERRED_OPENING_BLOCKS);
             String openingRange = wide.isPresent() ? "target_48_54" : "fallback";
-            var site = wide.or(() -> BattlefieldPlanner.plan(map, redTemplate.size(), excluded,
-                    24, 40, 32.0)).or(() -> BattlefieldPlanner.plan(map, redTemplate.size(), excluded)).orElse(null);
+            var site = wide.or(() -> BattlefieldPlanner.plan(map, composition.size, excluded,
+                    24, 40, 32.0)).or(() -> BattlefieldPlanner.plan(map, composition.size, excluded)).orElse(null);
             if (site != null && "fallback".equals(openingRange))
                 openingRange = site.separation() >= 24 ? "fallback_24_40" : "fallback_14_30";
             archive(level, map, excluded.cardinality());
             if (site == null) return "附近没有可供双方生成的安全地表位置。请换到有树干、缓坡或小山脊等自然掩体的地表，远离岩浆、陡崖和玩家。";
             var environment = BattleEnvironment.assess(map, site);
-            var redRoles = TacticalRoster.adaptForLargeBattle(redTemplate, environment);
-            var blueRoles = TacticalRoster.adaptForLargeBattle(blueTemplate, environment);
+            var plan = composition.resolve(environment);
+            var redRoles = plan.roles().red();
+            var blueRoles = plan.roles().blue();
             List<Vec3> redPositions = positions(map, site.red()), bluePositions = positions(map, site.blue());
             if (redRoles.size() != redPositions.size() || blueRoles.size() != bluePositions.size())
                 return "环境编制与部署点数量不匹配。";
@@ -144,8 +153,8 @@ final class ArenaDirector {
             if (blue == null) return second.error();
             red.rival = blue.id;
             blue.rival = red.id;
-            red.beginForceEstimate(blue.id, blueRoles.size());
-            blue.beginForceEstimate(red.id, redRoles.size());
+            red.beginForceEstimate(blue.id, blue.initialSize);
+            blue.beginForceEstimate(red.id, red.initialSize);
             red.environment = blue.environment = environment;
             long start = level.getGameTime() + TacticalConfig.ARENA_COUNTDOWN_TICKS.get();
             TacticalTrace.log(level, null, null, "TERRAIN_PLAN", "redId", red.code(), "blueId", blue.code(),
@@ -157,9 +166,11 @@ final class ArenaDirector {
                     "openingRange", openingRange, "preferredOpening", ARENA_PREFERRED_OPENING_BLOCKS,
                     "summary", environment.summary(), "cqbWeight", EnvironmentTactics.cqbWeight(environment));
             TacticalTrace.log(level, null, null, "STRATEGY_ROSTER", "environment", environment.kind(),
-                    "redId", red.code(), "redTemplate", redTemplate, "redRoles", redRoles,
-                    "blueId", blue.code(), "blueTemplate", blueTemplate, "blueRoles", blueRoles);
+                    "composition", composition.mode, "teamSize", composition.size, "warning", plan.warning(),
+                    "redId", red.code(), "redTemplate", plan.templates().red(), "redRoles", redRoles,
+                    "blueId", blue.code(), "blueTemplate", plan.templates().blue(), "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_START", "center", center,
+                    "composition", composition.mode, "teamSize", composition.size,
                     "redId", red.code(), "redFaction", red.faction, "redDoctrine", redDoctrine.id(), "redRoles", redRoles,
                     "blueId", blue.code(), "blueFaction", blue.faction, "blueDoctrine", blueDoctrine.id(), "blueRoles", blueRoles);
             TacticalTrace.log(level, null, null, "ARENA_COUNTDOWN_START", "redId", red.code(), "blueId", blue.code(), "fightAt", start);
@@ -167,8 +178,11 @@ final class ArenaDirector {
                 traceOpening(level, red, blue, "DEPLOYED", start,
                         openingRoster(level, manager, red), openingRoster(level, manager, blue));
             }
+            String summary = " composition=" + composition.mode + " teamSize=" + composition.size
+                    + " redRoster=" + ArenaComposition.summary(redRoles) + " blueRoster=" + ArenaComposition.summary(blueRoles)
+                    + (plan.warning().isEmpty() ? "" : " " + plan.warning());
             match = new Match(red, blue, chunk, ticket, map, environment, new ArenaOpeningGate(start),
-                    new ArenaPlayers(ticket, red, blue));
+                    new ArenaPlayers(ticket, red, blue), summary);
             cleanupAt = -1;
             decidedOutcome = null;
             contactAnnounced = false;
@@ -457,8 +471,9 @@ final class ArenaDirector {
                 : match.opening.stage() == ArenaOpeningGate.Stage.WAITING
                 ? "arena=waiting_for_roster waited=" + Math.max(0, now - match.opening.scheduledAt()) + " "
                 : "arena=countdown remaining=" + Math.max(0, match.opening.scheduledAt() - now) + " ";
-        if (cleanupAt >= 0) return state + lastResult;
-        return state + report(match.red, match.blue, snapshot(level, now), ArenaOutcome.ONGOING) + match.players.summary();
+        if (cleanupAt >= 0) return state + lastResult + match.deploymentSummary;
+        return state + report(match.red, match.blue, snapshot(level, now), ArenaOutcome.ONGOING)
+                + match.players.summary() + match.deploymentSummary;
     }
 
     static String report(Encounter red, Encounter blue, ArenaRules.Snapshot s, ArenaOutcome outcome) {
