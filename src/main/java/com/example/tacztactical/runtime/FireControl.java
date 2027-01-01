@@ -529,11 +529,13 @@ final class FireControl {
 
     static Outcome fireCovering(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                                 CoveringFire.Offer cover) {
-        if (cover == null || cover.tick() != now || !m.id.equals(cover.shooter()) || !cover.report().fresh(e.target, now)
-                || !CoveringFire.envelope(m.role, range(m.role, e.environment),
-                p.getEyePosition().distanceTo(cover.report().point()))) return Outcome.WAIT;
-        if (cover.walking() && (m.wounded.active() || now < m.hurtUntil || m.reloadStarted >= 0
-                || !stride(m, p).advancingTo(cover.report().point()))) return Outcome.WAIT;
+        if (cover == null || !m.id.equals(cover.shooter()) || !cover.current(e.target, now)
+                || m.wounded.active() || now < m.hurtUntil || m.reloadStarted >= 0) return Outcome.WAIT;
+        double distance = p.getEyePosition().distanceTo(cover.report().point());
+        int range = range(m.role, e.environment);
+        if (!(cover.walking() ? CoveringFire.envelope(m.role, range, distance)
+                : CoveringFire.stationaryRange(m.role, range, distance))) return Outcome.WAIT;
+        if (cover.walking() && !stride(m, p).advancingTo(cover.report().point())) return Outcome.WAIT;
         return fireSuppression(level, e, m, p, now, OrderType.SUPPRESS, cover.report().point(), cover.walking(), false, cover, false);
     }
 
@@ -544,10 +546,13 @@ final class FireControl {
 
     static Outcome walkingOutcome(CoveringFire.Offer offer, TaczGunAdapter.Shot result, String weapon,
                                   TaczGunAdapter.State after, int burst, int limit) {
-        if (result == TaczGunAdapter.Shot.SUCCESS && (after == null || after.gunId() == null
-                || !after.gunId().toString().equals(weapon) || after.loadedRounds() < 0
-                || after.loadedRounds() >= offer.loaded())) return Outcome.END;
+        if (result == TaczGunAdapter.Shot.SUCCESS && !consumed(offer.loaded(), weapon, after)) return Outcome.END;
         return outcome(result, burst, limit);
+    }
+
+    static boolean consumed(int before, String weapon, TaczGunAdapter.State after) {
+        return before > 0 && TeamPhaseDirector.ammo(after) && after.gunId() != null && after.gunId().toString().equals(weapon)
+                && after.loadedRounds() == before - 1;
     }
 
     static boolean clearDirection(Vec3 report, Vec3 sampled, java.util.function.Predicate<Vec3> lane) {
@@ -574,31 +579,27 @@ final class FireControl {
         if (!clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray))) return Outcome.WAIT;
         var ads = TaczGunAdapter.ads(p);
         if (wounded && !ads.ready()) return Outcome.WAIT;
+        boolean verify = wounded || cover != null;
+        var hand = p.getMainHandItem();
+        var before = verify ? TaczGunAdapter.snapshot(p).orElse(null) : null;
+        if (verify && (!TeamPhaseDirector.operable(m, before) || !before.canFire() || before.shootCooldownMs() != 0
+                || !before.aiming() || !before.gunId().toString().equals(m.weapon) || before.loadedRounds() <= 0
+                || cover != null && before.loadedRounds() != cover.loaded())) return Outcome.WAIT;
         p.setYRot(yaw);
         p.setYHeadRot(yaw);
         p.setXRot(pitch);
         var result = TaczGunAdapter.shoot(p, yaw, pitch);
         boolean suppress = true;
         int limit = burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment);
-        boolean paired = cover != null && cover.walking();
         int firedBurst = m.burst + 1;
-        var after = paired && result == TaczGunAdapter.Shot.SUCCESS ? TaczGunAdapter.snapshot(p).orElse(null) : null;
-        Outcome outcome;
-        if (paired) {
-            outcome = walkingOutcome(cover, result, m.weapon, after, firedBurst, limit);
-            if (result == TaczGunAdapter.Shot.SUCCESS && (outcome == Outcome.SHOT || outcome == Outcome.LAST_SHOT)) {
-                m.shots++;
-                m.burst++;
-                m.lastFailure = null;
-                if (outcome == Outcome.LAST_SHOT) {
-                    m.burst = 0;
-                    m.aimSince = -1;
-                    m.nextShot = Math.max(m.nextShot, now + 8);
-                }
-            }
-        } else {
-            outcome = accountArea(m, now, result, limit);
+        var after = verify && result == TaczGunAdapter.Shot.SUCCESS ? TaczGunAdapter.snapshot(p).orElse(null) : null;
+        if (verify && result == TaczGunAdapter.Shot.SUCCESS) {
+            boolean confirmed = hand == p.getMainHandItem() && consumed(before.loadedRounds(), m.weapon, after)
+                    && before.capacity() == after.capacity();
+            if (wounded) m.wounded.reserve.receipt(now, true, confirmed);
+            if (!confirmed) return Outcome.END;
         }
+        Outcome outcome = accountArea(m, now, result, limit);
         if (result == TaczGunAdapter.Shot.SUCCESS && (outcome == Outcome.SHOT || outcome == Outcome.LAST_SHOT)) {
             // Recheck after TaCZ callbacks; only a clear, current focus lane counts for local handoff.
             if (cover == null && !wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
@@ -614,6 +615,7 @@ final class FireControl {
                     "aimYawDegrees", aim.yawDegrees(), "aimPitchDegrees", aim.pitchDegrees(),
                     "result", result, "burst", firedBurst, "shots", m.shots, "movement", m.movement,
                     "walking", walking, "aimPoint", aimPoint, "pos", p.position(),
+                    "roundsBefore", before == null ? null : before.loadedRounds(),
                     "roundsAfter", after == null ? null : after.loadedRounds());
         }
         return outcome;

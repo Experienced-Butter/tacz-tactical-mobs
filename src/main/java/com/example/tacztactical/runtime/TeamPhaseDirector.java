@@ -2787,7 +2787,7 @@ final class TeamPhaseDirector {
                 "intent", intent, "sortie", m.id.equals(extra));
     }
 
-    private UUID advancingAlly(ServerLevel level, Encounter e, UUID shooter, Vec3 point) {
+    private UUID advancingAlly(ServerLevel level, Encounter e, UUID shooter, Vec3 point, long now) {
         for (var ally : e.members.values()) {
             if (ally.id.equals(shooter) || ally.wounded.active() || evading.contains(ally.id)
                     || openReloading(ally.id) || rejoining(ally.id) || ally.reloadStarted >= 0) continue;
@@ -2795,10 +2795,12 @@ final class TeamPhaseDirector {
             if (actor == null || !actor.isAlive() || actor.isNoAi() || !fit(actor)) continue;
             // Includes short-gun terrain runs (not always vanilla navigation), line formation,
             // no-plan transfers and support station legs. The order alone is never sufficient.
-            if (actor.getNavigation().isDone() && ally.movement != MovementState.RUN
-                    && !station.owns(ally.id) && !longGuns.active(ally.id)) continue;
-            if (CoveringFire.advancing(new Vec3(actor.xo, actor.yo, actor.zo), actor.position(), point))
-                return ally.id;
+            var step = FireControl.stride(ally, actor);
+            boolean owned = station.owns(ally.id) || longGuns.active(ally.id) || e.shortRange.forwardAssigned(ally, now)
+                    || order(ally.id) != null && order(ally.id).duty() == MOVE;
+            if (owned && !step.navigating() && step.gait() == MovementState.RUN)
+                step = new CoveringFire.Stride(step.gait(), step.sprint(), ally.runGaitActive, step.from(), step.feet());
+            if (CoveringFire.transferring(step, point, owned)) return ally.id;
         }
         return null;
     }
@@ -2813,7 +2815,8 @@ final class TeamPhaseDirector {
     // Only a route's backing check can inspect a stationary partner across a scan/plan gap.
     private CoveringFire.Gun supportGun(Encounter e, Encounter.Member m, Pillager p, TaczGunAdapter.State g,
                                         long now, boolean walking, boolean transit) {
-        if (!managed || emergency || plan != null || !e.arena || e.playerMode() || e.rival == null || !transit && e.target == null
+        if (!managed || emergency || plan != null && (walking || transit || !currentPlan(e) || order(m.id) != null)
+                || !e.arena || e.playerMode() || e.rival == null || !transit && e.target == null
                 || e.withdrawing() || e.paused() || e.waiting() || e.reactingToFirstContact(now) || now < e.threatUntil
                 || !operable(m, g) || m.role != Role.MACHINE_GUNNER && m.role != Role.RIFLEMAN
                 || !p.isAlive() || p.isNoAi() || m.local == null || m.prone || g.prone() || m.missingSince >= 0
@@ -2863,28 +2866,81 @@ final class TeamPhaseDirector {
         if (longGuns.active(m.id)) return longGuns.anchor(m.id);
         var gun = supportGun(e, m, p, g, now, true);
         if (gun == null || !gun.usable()) return null;
-        var seen = e.cover.observed(e.target, now, CoveringFire.FRESH);
-        if (seen == null) return null;
-        var point = new Vec3(seen.x(), seen.y(), seen.z());
+        var visual = transferVisual(e, now);
+        if (visual == null) return null;
+        var point = visual.point();
         return CoveringFire.envelope(m.role, range, p.getEyePosition().distanceTo(point))
                 && FireControl.lane(level, e, p, point) ? stationaryAlly(level, e, m, point, now) : null;
     }
 
-    private boolean coverAdvance(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                                 TaczGunAdapter.State g, long now, boolean walking) {
-        if (!coveringFire.due(m.id, now)) return false;
-        var gun = supportGun(e, m, p, g, now, walking);
-        if (gun == null || !gun.usable()) return false;
+    private CoveringFire.Report transferVisual(Encounter e, long now) {
         var seen = e.cover.observed(e.target, now, CoveringFire.FRESH);
-        if (seen == null) return false;
-        var point = new Vec3(seen.x(), seen.y(), seen.z());
-        var report = new CoveringFire.Report(e.target, point, e.cover.visualTick(e.target));
+        var team = seen == null ? null : new CoveringFire.Report(e.target,
+                new Vec3(seen.x(), seen.y(), seen.z()), e.cover.visualTick(e.target));
+        return coveringFire.primary(e.target, team, now);
+    }
+
+    private long nextTransferScan;
+
+    // One idle observer per four ticks. Read other actors only through the arena candidate and
+    // perception gates. No opponent orders, hidden velocity, target switch or named sight credit.
+    private void observeTransfers(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (now < nextTransferScan) return;
+        nextTransferScan = now + 4;
+        var eye = p.getEyePosition();
+        var look = p.getViewVector(1);
+        var range = Math.min(70, Perception.scanRange(e.arena, m.role, false));
+        for (var other : CombatTarget.candidates(level, e)) {
+            var id = other.getUUID();
+            var seen = e.cover.observed(id, now, 6);
+            long at = e.cover.visualTick(id);
+            if (seen != null && at >= 0)
+                coveringFire.observe(new CoveringFire.Report(id, new Vec3(seen.x(), seen.y(), seen.z()), at), now);
+            if (at != now && Perception.inView(look, other.getEyePosition().subtract(eye))
+                    && Perception.visible(level, e, p, other, range))
+                coveringFire.observe(new CoveringFire.Report(id, other.getEyePosition(), now), now);
+        }
+    }
+
+    boolean healthyBacking(ServerLevel level, Encounter e, Encounter.Member casualty, Vec3 point, long now) {
+        for (var ally : e.members.values()) {
+            if (ally == casualty || ally.wounded.active() || ally.role != Role.RIFLEMAN && ally.role != Role.MACHINE_GUNNER
+                    || ally.reloadStarted >= 0 || now < ally.hurtUntil || pinned(ally, now) || evading.contains(ally.id)
+                    || openReloading(ally.id) || rejoining(ally.id)) continue;
+            var actor = SquadManager.loaded(level, e, ally.id);
+            if (actor == null || !actor.isAlive() || actor.isNoAi() || !fit(actor) || !still(ally, actor)) continue;
+            var gun = TaczGunAdapter.snapshot(actor).orElse(null);
+            if (!operable(ally, gun) || !gun.gunId().toString().equals(ally.weapon)
+                    || !ready(ally, actor, gun, now) && !coveringFire.backing(ally.id, e.target, now)
+                    || !OverwatchOpportunity.usable(ally.role, Perception.classify(ally.weapon), gun.loadedRounds(), gun.capacity())) continue;
+            int range = FireControl.range(ally.role, e.environment);
+            double distance = actor.getEyePosition().distanceTo(point);
+            if ((distance <= range || CoveringFire.envelope(ally.role, range, distance))
+                    && !ally.terrain.front.exposed(level, e, ally, actor, now) && HazardSensor.cool(level, actor.blockPosition())
+                    && FireControl.lane(level, e, actor, point)) return true;
+        }
+        return false;
+    }
+
+    private boolean coverAdvance(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                  TaczGunAdapter.State g, long now, boolean walking) {
+        var gun = supportGun(e, m, p, g, now, walking);
+        if (gun == null || !gun.free() || !gun.fit() || !walking && !gun.stationary()) return false;
+        if (!walking) observeTransfers(level, e, m, p, now);
+        if (!gun.usable() || !coveringFire.due(m.id, now)) return false;
+        if (plan != null && !covered(level, e, null, now, m.id, FloorUse.LIVE)) return false;
+        var visual = transferVisual(e, now);
+        var primary = visual == null ? null : visual.point();
         int range = FireControl.range(m.role, e.environment);
         var offer = walking ? coveringFire.walking(gun, FireControl.stride(m, p), p.getEyePosition(), range, e.target,
-                report, now, () -> stationaryAlly(level, e, m, point, now), ray -> FireControl.lane(level, e, p, ray))
-                : coveringFire.offer(gun, p.getEyePosition(), range, e.target, report, now,
-                () -> advancingAlly(level, e, m.id, point), ray -> FireControl.lane(level, e, p, ray));
+                visual, now, () -> stationaryAlly(level, e, m, primary, now), ray -> FireControl.lane(level, e, p, ray))
+                : coveringFire.offer(gun, p.getEyePosition(), range, e.target, visual, now,
+                () -> advancingAlly(level, e, m.id, primary, now), ray -> FireControl.lane(level, e, p, ray), true);
+        if (offer == null && !walking) offer = coveringFire.counter(gun, p.getEyePosition(), range, e.target, now,
+                ray -> FireControl.lane(level, e, p, ray));
         if (offer == null || !HazardSensor.cool(level, p.blockPosition())) return false;
+        var report = offer.report();
+        var point = report.point();
         raise(m, p, g);
         p.getLookControl().setLookAt(point.x, point.y, point.z, 30, 25);
         m.aimSince = -1;
@@ -2901,7 +2957,9 @@ final class TeamPhaseDirector {
                 "focus", TacticalTrace.code(report.focus()), "mover", TacticalTrace.code(offer.mover()),
                 "anchor", TacticalTrace.code(walking ? offer.anchor() : m.id),
                 "reportAge", now - report.seenAt(), "directRange", offer.directRange(), "intent", offer.intent(),
-                "result", result, "roundsBefore", g.loadedRounds(), "aimPoint", point);
+                "result", result, "roundsBefore", g.loadedRounds(), "aimPoint", point,
+                "observedFrom", offer.origin() == null ? null : offer.origin().point(),
+                "observedDt", offer.origin() == null ? null : report.seenAt() - offer.origin().seenAt());
         return true;
     }
 
@@ -3326,6 +3384,12 @@ final class TeamPhaseDirector {
         else if (a != null && a.duty() == RELOAD) {
             lower(m, p);
             FireControl.service(level, e, m, p, now, true);
+        } else if (plan != null && a == null && !emergency && currentPlan(e) && still(m, p)
+                && (m.role == Role.RIFLEMAN || m.role == Role.MACHINE_GUNNER)
+                && !m.terrain.front.exposed(level, e, m, p, now) && !direct(level, e, m, p)
+                && coverAdvance(level, e, m, p, TaczGunAdapter.snapshot(p).orElse(null), now, false)) {
+            // An unassigned spare only; no plan receipt and no borrowing the minimum fire team.
+            return true;
         } else if (!emergency && fit(p) && (a == null && plan == null || m.role.needsWarningShot() && !m.warned)) {
             // Unlinked / recovery self-defence, or the original non-live warning. Never count these as support.
             shoot(level, e, m, p, now, false, false);

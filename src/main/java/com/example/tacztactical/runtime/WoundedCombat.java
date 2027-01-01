@@ -200,6 +200,8 @@ final class WoundedCombat {
                 && safeSteps(level, e, m, p, route, 2, null);
     }
 
+    final WoundedReserve reserve = new WoundedReserve();
+
     private void defend(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!Objects.equals(focus, e.target)) { focus = e.target; m.aimSince = -1; m.burst = 0; }
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
@@ -234,7 +236,13 @@ final class WoundedCombat {
                 && focus.equals(target.getUUID()) && Perception.inView(p.getViewVector(1), target.getEyePosition().subtract(p.getEyePosition()));
         Vec3 point = visible ? FireControl.visiblePoint(level, e, p, target.getBoundingBox(), envelope, null) : null;
         visible = point != null;
+        // Close personal defence remains a real named shot, not a way to refill the area allowance.
+        if (visible && point.distanceTo(p.getEyePosition()) <= Math.min(16, range)) suppress = false;
         Vec3 report = bearing.update(focus, now, point, incoming, e.seenAt);
+        // A team eye can orient a stranded defender without promoting a stale bearing to a shot.
+        var eye = suppress && !visible && focus != null ? e.cover.observed(focus, now, 6) : null;
+        boolean fresh = eye != null && e.cover.visualTick(focus) >= 0;
+        if (fresh) report = new Vec3(eye.x(), eye.y(), eye.z());
         if (!visible && (suppress || rear())) point = report;
         if (point != null) p.getLookControl().setLookAt(point.x, point.y, point.z, 30F, 25F);
         boolean aim = point != null && (suppress || visible && (!rear() || now - settled >= 20));
@@ -246,7 +254,14 @@ final class WoundedCombat {
         if (!WoundedPolicy.fire(intent, suppress, visible, report != null, point.distanceTo(p.getEyePosition()), range,
                 p.getNavigation().isDone() && p.getDeltaMovement().horizontalDistanceSqr() < .003,
                 FireControl.readyWounded(m, gun, p.isSprinting(), now))) return;
-        if (suppress) FireControl.fireWoundedSuppression(level, e, m, p, now, point);
+        if (suppress) {
+            var area = point;
+            if (e.reactingToFirstContact(now) || e.withdrawing()
+                    || !reserve.permits(now, visible, fresh, m.hurtUntil, area.distanceTo(p.getEyePosition()), range,
+                    gun.loadedRounds(), gun.capacity(), () -> FireControl.lane(level, e, p, area),
+                    () -> e.phase.healthyBacking(level, e, m, area, now))) return;
+            FireControl.fireWoundedSuppression(level, e, m, p, now, area);
+        }
         else {
             m.sight = point;
             m.sightAt = now;
