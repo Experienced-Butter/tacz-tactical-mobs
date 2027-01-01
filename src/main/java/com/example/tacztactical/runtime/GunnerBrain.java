@@ -311,6 +311,11 @@ final class GunnerBrain {
         // Advance is a separately authorized state. Without a current mover lease, only
         // PeekController's short cover exposure may move this member; no push, relay or drift.
         if (!m.advancePermit) {
+            if (m.role == Role.ASSAULTER || m.role == Role.SHOTGUNNER) {
+                // Do not drift off the protected shoulder while waiting for the next mover lease.
+                stop(m, p);
+                return;
+            }
             // A fire supporter without a dome is not allowed to remain a stationary open target:
             // take a short defensive side/rear step. move() then either runs it or keeps firing.
             if (sighted && distance > ContactManeuverPolicy.PISTOL_ADVANTAGE_BLOCKS)
@@ -324,6 +329,11 @@ final class GunnerBrain {
         var directive = e.directiveFor(now, linked);
         boolean bound = m.advancePermit && directive != null && directive.advance();
         int preferred = EnvironmentTactics.preferredRange(e.profile, m.role, e.environment, advice);
+        if (m.role == Role.ASSAULTER || m.role == Role.SHOTGUNNER) {
+            if (e.awaitingDirective(now, linked) || !open && directive != null && !bound) stop(m, p);
+            else e.shortRange.orderedAdvance(level, e, m, p, now);
+            return;
+        }
         if (e.awaitingDirective(now, linked) || !open && directive != null && !bound) {
             Vec3 step = supportStep(e, m, here, sighted, linked, now, preferred);
             var map = step == null ? null : SquadManager.get(level).arena.terrain();
@@ -355,34 +365,12 @@ final class GunnerBrain {
                 }
                 return;
             }
-            boolean scout = order == OrderType.SCOUT && m.role == Role.ASSAULTER && e.scoutPoint != null;
-            Vec3 goal = scout ? e.scoutPoint : contact.add(flank.scale(1 + m.slot % 4));
+            Vec3 goal = contact.add(flank.scale(1 + m.slot % 4));
             if (here.distanceToSqr(goal) < 4) goal = contact.add(flank.scale(-4));
-            move(level, e, m, p, goal, scout || distance > 24);
+            move(level, e, m, p, goal, distance > 24);
             return;
         }
         switch (m.role) {
-            case SHOTGUNNER -> {
-                int spacing = open ? 4 : preferred;
-                if (distance > spacing + (open ? 2 : 1)) move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(2)), distance > 11);
-                else if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
-                else move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(2)), false);
-            }
-            case ASSAULTER -> {
-                if (open) push = e.profile.aggression() >= .75 && !advice.keepDistance();
-                int spacing = open ? (push ? 5 : e.profile.caution() >= .8 ? 13 : 7) : preferred;
-                if (!open && (distance <= spacing + 1 || !push && distance <= FireControl.range(m.role, e.environment))) {
-                    if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
-                    else {
-                        int width = open ? 5 : e.environment.kind() == EnvironmentKind.CLOSE ? 2 : 4;
-                        move(level, e, m, p, contact.add(away.scale(spacing)).add(flank.scale(width)), false);
-                    }
-                    return;
-                }
-                int width = open ? (order == OrderType.FLANK || push ? 9 : 5) : e.environment.kind() == EnvironmentKind.CLOSE ? 2 : 4;
-                Vec3 goal = contact.add(away.scale(spacing)).add(flank.scale(width));
-                move(level, e, m, p, goal, distance > 15);
-            }
             case MACHINE_GUNNER -> {
                 if (ContactManeuverPolicy.mayStopMovementToFire(distance)) stop(m, p);
                 else shiftInsteadOfStanding(level, e, m, p, here, away, flank, now);

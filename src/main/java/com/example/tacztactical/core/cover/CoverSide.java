@@ -71,29 +71,48 @@ public final class CoverSide {
     }
 
     public static Foot foothold(Field field, Point feet, Point eye, Predicate<Foot> available, Predicate<Foot> lane, int radius) {
+        return foothold(field, feet, eye, available, lane, radius, false);
+    }
+
+    /** An authorised bound may look off axis, but must gain ground and finish behind a real wall.
+     * Keep the ordinary, narrow local parking query independent of advance policy. */
+    public static Foot nextStrongpoint(Field field, Point feet, Point eye, Predicate<Foot> available,
+                                      Predicate<Foot> lane, int radius) {
+        return foothold(field, feet, eye, available, lane, radius, true);
+    }
+
+    private static Foot foothold(Field field, Point feet, Point eye, Predicate<Foot> available,
+                                  Predicate<Foot> lane, int radius, boolean advance) {
         if (eye == null) return null;
         double dx = eye.x() - feet.x(), dz = eye.z() - feet.z(), length = Math.hypot(dx, dz);
-        if (!(length > radius)) return null;
+        if (!Double.isFinite(length) || !(length > (advance ? 2 : radius))) return null;
+        int width = advance ? 10 : 3;
         int cx = (int) Math.floor(feet.x()), cz = (int) Math.floor(feet.z()), y = (int) Math.floor(feet.y());
         Foot best = null;
         double score = Double.POSITIVE_INFINITY;
         for (int x = cx - radius; x <= cx + radius; x++) for (int z = cz - radius; z <= cz + radius; z++) {
             double rx = x + .5 - feet.x(), rz = z + .5 - feet.z();
             if (rx * rx + rz * rz > radius * radius || rx * dx + rz * dz < .35 * length
-                    || Math.abs(rx * dz - rz * dx) > 3 * length || !field.hard(x, y, z)) continue;
+                    || Math.abs(rx * dz - rz * dx) > width * length || !field.hard(x, y, z)) continue;
             for (var face : FACES) {
                 if (rx * face[0] + rz * face[1] < .5 || dx * face[0] + dz * face[1] < .5 * length) continue;
+                if (advance && ((dx - rx) * face[0] + (dz - rz) * face[1] <= .5
+                        || rx * face[0] + rz * face[1] < 2)) continue;
                 var tuck = new Foot(x - face[0], y, z - face[1]);
                 if (!masks(field, tuck, x, z, eye, radius)) continue;
                 for (int side = -1; side <= 1; side++) {
                     var goal = new Foot(tuck.x() + side * face[1], y, tuck.z() - side * face[0]);
                     double gx = goal.x() + .5 - feet.x(), gz = goal.z() + .5 - feet.z();
                     double distance = Math.hypot(gx, gz);
+                    if (advance && (gx * dx + gz * dz < Math.max(1.5, .5 * distance) * length
+                            || Math.hypot(dx - gx, dz - gz) >= length - 1)) continue;
                     if (distance > radius || gx * dx + gz * dz < -length || !field.walkable(goal)
-                            || !protectedAt(field, goal.at(0), eye, radius) || !available.test(goal)) continue;
+                            || !protectedAt(field, goal.at(0), eye, advance ? RADIUS : radius) || !available.test(goal)) continue;
                     boolean clear = lane.test(goal);
                     if (side != 0 && !clear) continue;
-                    double cost = distance + (clear ? side == 0 ? 0 : 7 : 14);
+                    // A good shot can win a nearby tie, not skip an entire line of cover.
+                    double penalty = advance ? 2 : 7;
+                    double cost = distance + (clear ? side == 0 ? 0 : penalty : 2 * penalty);
                     if (cost < score) { best = goal; score = cost; }
                 }
             }

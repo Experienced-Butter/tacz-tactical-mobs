@@ -1,6 +1,8 @@
 package com.example.tacztactical.runtime;
 
+import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.cover.CoverSide;
+import com.example.tacztactical.core.cover.CoverTactics.Field;
 import com.example.tacztactical.core.cover.CoverTactics.Foot;
 import com.example.tacztactical.core.team.ShortRangePolicy;
 import net.minecraft.core.BlockPos;
@@ -14,6 +16,9 @@ import java.util.function.Predicate;
 /** Per independent short gun. No team task, target, support receipt or navigation ownership of its own. */
 final class ForwardHold {
     static final int ACQUIRE_RADIUS = 12;
+    // Long enough to see the first wall from the rear line. Not a larger protection radius.
+    static final int BOUND_RADIUS = 28;
+    private boolean advancing;
     private UUID focus;
     private Vec3 station, occupied;
     private Risk sampled;
@@ -107,7 +112,52 @@ final class ForwardHold {
 
     void clear() {
         station = occupied = null;
+        advancing = false;
         arrived = crossedAt = invalidSince = blockedSince = -1;
+    }
+
+    /** Only an already authorised advance can start a bound. A cooldown is not a movement grant. */
+    Vec3 begin(Field field, UUID target, Vec3 here, ShortRangeCombat.Contact report, long now,
+               double outer, double speed, Predicate<Foot> available, Predicate<Foot> lane) {
+        if (target == null || report == null || !report.current(now) || assigned(now)) return null;
+        clear();
+        var point = report.point();
+        var foot = CoverSide.nextStrongpoint(field, CoverFront.point(here), CoverFront.point(point), f -> {
+            var goal = CoverField.center(f);
+            // Do not buy a good endpoint with an inevitable stop in open ground at the band edge.
+            return goal.subtract(point).horizontalDistance() > outer && ShortRangeCombat.safe(here, report, goal, speed, now)
+                    && available.test(f);
+        }, lane, BOUND_RADIUS);
+        if (foot == null) return null;
+        focus = target;
+        advancing = true;
+        station = CoverField.center(foot);
+        nextSurvey = now; // sample real danger before the first possible arrival
+        leaseUntil = now + 8;
+        approachUntil = now + 80 + 14L * (long) Math.ceil(here.distanceTo(station));
+        return station;
+    }
+
+    MovementState gait(Vec3 here) {
+        return advancing && station != null && !parked() && here.distanceToSqr(station) > 9
+                ? MovementState.RUN : MovementState.WALK;
+    }
+
+    static boolean available(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                             CoverField field, Foot f, long now) {
+        if (e.arena) {
+            var map = SquadManager.get(level).arena.terrain();
+            return map != null && CoverFront.available(level, e, m, p, map, field, f, now);
+        }
+        return field.walkable(f) && HazardSensor.cool(level, new BlockPos(f.x(), f.y(), f.z()))
+                && SquadManager.get(level).occupancy.free(e.id, m.id, null, f, now)
+                && level.noCollision(p, p.getBoundingBox().move(CoverField.center(f).subtract(p.position())));
+    }
+
+    static boolean lane(ServerLevel level, Encounter e, Pillager p, Foot f, Vec3 point, double range) {
+        var muzzle = CoverField.center(f).add(0, p.getEyeHeight(), 0);
+        return muzzle.distanceTo(point) <= range && Perception.loadedBetween(level, muzzle, point)
+                && FireControl.laneFrom(level, e, p, muzzle, point);
     }
 
     void failed(long now) {
@@ -127,28 +177,24 @@ final class ForwardHold {
                 ShortRangeCombat.Contact report, double outer, double areaRange, Predicate<Vec3> support,
                 Predicate<Vec3> free) {
         var here = p.position();
-        if (!e.arena || e.target == null || report == null || !report.current(now)) {
+        if ((!e.arena && !advancing) || e.target == null || report == null || !report.current(now)) {
             clear();
             return null;
         }
         if (station == null && (now < nextSurvey || now < e.threatUntil || !forward(e.anchor, here, report, now, outer)))
             return null;
-        var map = SquadManager.get(level).arena.terrain();
         var point = report.point();
         var field = CoverFront.field(level, e);
-        if (map == null || !HazardSensor.cool(level, p.blockPosition())) {
+        if ((e.arena && SquadManager.get(level).arena.terrain() == null) || !HazardSensor.cool(level, p.blockPosition())) {
             if (station != null) failed(now);
             return null;
         }
         Predicate<Foot> available = f -> free.test(CoverField.center(f))
-                && CoverFront.available(level, e, m, p, map, field, f, now);
+                && available(level, e, m, p, field, f, now);
         boolean selecting = station == null;
         long previousArrival = arrived;
-        var goal = update(field, e.target, here, report, now, e.threatUntil, m.slot, available, f -> {
-            var muzzle = CoverField.center(f).add(0, p.getEyeHeight(), 0);
-            return muzzle.distanceTo(point) <= areaRange && Perception.loadedBetween(level, muzzle, point)
-                    && FireControl.laneFrom(level, e, p, muzzle, point);
-        }, base -> {
+        var goal = update(field, e.target, here, report, now, e.threatUntil, m.slot, available,
+                f -> lane(level, e, p, f, point, areaRange), base -> {
             if (crossing(level, e, p, point)) crossedAt = now;
             var next = ShortRangeCombat.waypoint(base, point, outer, m.slot);
             boolean open = next.subtract(base).horizontalDistanceSqr() >= 4 && !CoverFront.protectedAt(field, next, point);
@@ -170,7 +216,10 @@ final class ForwardHold {
     Vec3 update(com.example.tacztactical.core.cover.CoverTactics.Field field, UUID target, Vec3 here,
                 ShortRangeCombat.Contact report, long now, long threatUntil, int slot, Predicate<Foot> available,
                 Predicate<Foot> lane, java.util.function.Function<Vec3, Risk> risk) {
-        if (target == null || report == null || !report.current(now)) return null;
+        if (target == null || report == null || !report.current(now) || advancing && !target.equals(focus)) {
+            if (advancing) failed(now);
+            return null;
+        }
         if (station != null && now > leaseUntil) clear();
         var point = report.point();
         boolean selecting = station == null;
@@ -191,13 +240,13 @@ final class ForwardHold {
             approachUntil = now + 80 + 14L * (long) Math.ceil(here.distanceTo(station));
         }
         leaseUntil = now + 8;
-        if (here.distanceTo(station) > ACQUIRE_RADIUS + 1 || arrived < 0 && now > approachUntil) {
+        if (here.distanceTo(station) > (advancing ? BOUND_RADIUS : ACQUIRE_RADIUS) + 1 || arrived < 0 && now > approachUntil) {
             failed(now);
             return null;
         }
         // Never move or publish through a bad ray. A momentary obstruction may recover in place.
         if (!CoverSide.protectedAt(field, CoverFront.point(station), CoverFront.point(point))
-                || (survey || invalidSince >= 0) && !available.test(foot(station))) {
+                || (advancing || survey || invalidSince >= 0) && !available.test(foot(station))) {
             if (invalidSince < 0) invalidSince = now;
             else if (now - invalidSince >= 8) failed(now);
             return null;
