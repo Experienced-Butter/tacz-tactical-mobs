@@ -100,3 +100,18 @@
 - `OPEN_RELOAD_REQUEST=0`，无GRANT/RETURN/SUCCESSOR；本局没有进入开放换弹请求。`TEAM_COMMAND_GAP=1000`：红`551dd5`有弹445；蓝`07fe1d`有弹334/空匣110/UNFIT111。
 - `TEAM_RECOVERY_SCAN=0`；P3 `OFFER_REJECTED=11`全`FIRING_POINT|NOT_SINGLE_STEP`，无OFFER_ACCEPTED/实弹出弹。P4 `PROXIMITY_SCAN=227`全远距（OPEN5/NO_CAPTAIN222），CQB全0。
 - 无新代码/强测变化；仅追加原始证据。目标active，继续真实窗口。
+
+## 12. 新目标Round 4（外部中止，仅部分证据）与Round 5
+
+### Round 4：监控工具调用被中止，仅抢救部分trace
+
+原始部分日志：[newgoal-r4-interrupted.log](../astra/newgoal-r4-interrupted.log)。尝试请求8人编成被命令校验拒绝（最大7），同服务器改用7人成功开赛；轮次记法仍为7人line_infantry镜像，红`dd7e92`蓝`aa99c5`，三开关/修订构建不变。长监控调用被外部中止后`java`进程与RCON端口均已退出，因此该局没有计划中的手动停服点或自然结果。从最后ARENA_START切至最后记录约7207tick（361833→369040）：`OPEN_RELOAD_REQUEST=0, GRANT=0`；部分战斗记录FIRE157/TEAM_SHOT106/DAMAGE54/DEATH2。**这是被外部中断的不完整样本，不计入完整回归、失败率或自然终局。**
+
+### Round 5：较短的7分钟完整手动停服局
+
+原始日志：[newgoal-r5-no-grant-8688.log](../astra/newgoal-r5-no-grant-8688.log)。同一dbe7467/JAR788104/4AC01DED…，三开关、7人line_infantry镜像，红`828934`蓝`25bcaf`，约425s到开战约8688tick手动停，无自然终局：红3蓝7、红21/168蓝90.83/168、红63发11中蓝113发26中；FIRE176/TEAM_SHOT116/DAMAGE71/DEATH4。
+
+- `OPEN_RELOAD_REQUEST=20, GRANT=0`：蓝`25bcaf` MG19次、RIFLEMAN1次，均`NO_COVERAGE cover=UNAVAILABLE safe=true`；无RETURN/SUCCESSOR。
+- `TEAM_COMMAND_GAP=264`全红`828934`：有弹96/空匣83/UNFIT85。`TEAM_RECOVERY_SCAN=71`：红`ENDPOINT_FILTERED=1`、蓝`NO_ADJACENT=70`；未证明到达或终局改善。
+- P3 `OFFER_ACCEPTED/OFFER_REJECTED=0`，无侧探实弹；P4 `PROXIMITY_SCAN=178`全远距（OPEN91/NO_CAPTAIN87），CQB全0。
+- 无代码变化，仅追加原始证据；未推送/未部署、无Java残留。新目标active。
