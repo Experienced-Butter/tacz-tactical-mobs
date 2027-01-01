@@ -40,3 +40,12 @@ R6真实链（[ASTRA_WAVE9_INTEGRATION.md](ASTRA_WAVE9_INTEGRATION.md)）：旧p
 3. 恢复时确认累计travelled延续、deadline仍为原started+60、没有新开预算；实际位置继续向原起点缩短、威胁距减少。到IN_RANGE/ARRIVED后交回正常planner；只有真实FIRE SUCCESS/TEAM_SHOT/DAMAGE才算复出实弹。
 4. 负例：等待中受伤/失去指挥/pinned/换枪/新计划换签/旧回执/旁队枪声/到期或总超时立即停；关闭开关、非arena、非WALK对照。
 5. 本修订仅提高有界策略可达性，未证明恢复率/复出实弹改善；目标保持active。
+
+## 5. 最新f1d1468构建新目标Round8真实试跑：仍无合法窗口
+
+原始日志：[newgoal-r9-finalwait-no-grant-8696.log](../astra/newgoal-r9-finalwait-no-grant-8696.log)。三开关、7人line_infantry镜像、同人工岛，约426s到开战约8696tick手动停，无自然终局：红`3f16a8`蓝`3fae67`；红4蓝6、红30.25/168蓝126.35/168、红37发6中蓝121发23中；FIRE158/TEAM_SHOT135/DAMAGE55/DEATH4。
+
+- `OPEN_RELOAD_REQUEST=28, GRANT=0`：蓝CAPTAIN `3fae67 NO_COVERAGE`6次、蓝MG22次。`RETURN_*`及`SUCCESSOR=0`；新等待窗口修订仍无实机执行样本。
+- `TEAM_COMMAND_GAP=345`全红`3f16a8`：有弹91/UNFIT254。`TEAM_RECOVERY_SCAN=81`：红`ENDPOINT_FILTERED=1`、蓝`NO_ADJACENT=80`。未证明到达或终局改善。
+- P3本局无offer事件，真实侧探出弹0；P4 `PROXIMITY_SCAN=178`全远距（OPEN92/NO_CAPTAIN86），CQB全0。
+- 无新代码，JAR789666/E7AB992E…不变；未推送/未部署、无Java残留。目标active继续等待真实窗口。
