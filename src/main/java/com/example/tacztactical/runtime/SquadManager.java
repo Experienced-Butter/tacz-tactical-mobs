@@ -236,6 +236,8 @@ final class SquadManager extends SavedData {
             return;
         }
         for (Encounter e : List.copyOf(squads.values())) {
+            // A human survivor keeps the side in play but never runs an empty AI formation.
+            if (e.arena && e.members.isEmpty()) continue;
             if (e.arena && !arena.fighting()) {
                 e.phase.cancelOpen(level, e, "arena_inactive");
                 for (var m : e.members.values()) {

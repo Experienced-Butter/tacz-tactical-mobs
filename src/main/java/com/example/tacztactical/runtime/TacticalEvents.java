@@ -188,6 +188,17 @@ public final class TacticalEvents {
                 stamp.putBoolean(ARENA, e.arena);
                 if (e.arena) SquadManager.get(level).arena.projectiles.add(projectile.getUUID());
             } else if (!(shooter instanceof ServerPlayer) || SquadManager.get(level).squads.isEmpty()) return;
+            else if (projectile instanceof EntityKineticBullet) {
+                // Only stamp disposable rounds. Do not turn a player's trident/pearl into arena cleanup.
+                var arena = SquadManager.get(level).arena;
+                var team = arena.playerTeam(shooter.getUUID());
+                if (team != null) {
+                    stamp.putUUID(FIRED_SQUAD, team.id);
+                    stamp.putUUID(FIRED_FACTION, team.faction);
+                    stamp.putBoolean(ARENA, true);
+                    arena.projectiles.add(projectile.getUUID());
+                }
+            }
             stamp.putLong(FIRED_AT, level.getGameTime());
             SquadManager.get(level).trackedProjectiles.add(projectile.getUUID());
             return;
@@ -263,7 +274,13 @@ public final class TacticalEvents {
         return allowDirectDamage(fighting, firedArena, firedSquad, firedFaction, victimArena, victimSquad, victimFaction);
     }
 
-    /** A rival lock controls targeting and scoring, not damage. Null identities include players and the environment. */
+    private static Encounter combatOwner(ServerLevel level, Entity entity) {
+        if (entity instanceof ServerPlayer player && player.level() == level)
+            return SquadManager.get(level).arena.playerTeam(player.getUUID());
+        return owner(level, entity);
+    }
+
+    /** A rival lock controls targeting and scoring, not damage. Null identities include bystanders and the environment. */
     static boolean allowDirectDamage(boolean fighting, boolean shooterArena, UUID shooterSquad, UUID shooterFaction,
                                      boolean victimArena, UUID victimSquad, UUID victimFaction) {
         if (!fighting && (victimArena || shooterArena)) return false;
@@ -274,7 +291,7 @@ public final class TacticalEvents {
     /** Do not treat all illagers as allies. A launch stamp outlives a shooter removed in flight. */
     @SubscribeEvent(priority = EventPriority.HIGHEST) public static void incoming(LivingIncomingDamageEvent event) {
         if (!(event.getEntity().level() instanceof ServerLevel level) || level.dimension() != Level.OVERWORLD) return;
-        Encounter victim = owner(level, event.getEntity());
+        Encounter victim = combatOwner(level, event.getEntity());
         boolean victimArena = victim != null && victim.arena;
         UUID victimId = victim == null ? null : victim.id;
         UUID victimFaction = victim == null ? null : victim.faction;
@@ -282,7 +299,15 @@ public final class TacticalEvents {
         if (source.getDirectEntity() instanceof Projectile bullet && (bullet.getPersistentData().hasUUID(FIRED_FACTION)
                 || bullet.getPersistentData().hasUUID(FIRED_SQUAD))) {
             var stamp = bullet.getPersistentData();
-            if (!allowStampedBullet(SquadManager.get(level).arena.fighting(), stamp.getBoolean(ARENA),
+            // A player may leave or switch sides while a round is airborne. Protect both the
+            // original side (stamp below) and the current side; never transfer a round to a new match.
+            var arena = SquadManager.get(level).arena;
+            UUID team = stamp.hasUUID(FIRED_SQUAD) ? stamp.getUUID(FIRED_SQUAD) : null;
+            boolean foreign = stamp.getBoolean(ARENA) && team != null
+                    && !team.equals(arena.redSquad()) && !team.equals(arena.blueSquad());
+            boolean nowFriendly = victim != null && bullet.getOwner() instanceof ServerPlayer player
+                    && arena.playerTeam(player.getUUID()) == victim;
+            if (foreign || nowFriendly || !allowStampedBullet(arena.fighting(), stamp.getBoolean(ARENA),
                     stamp.hasUUID(FIRED_SQUAD) ? stamp.getUUID(FIRED_SQUAD) : null,
                     stamp.hasUUID(FIRED_FACTION) ? stamp.getUUID(FIRED_FACTION) : null,
                     victimArena, victimId, victimFaction)) {
@@ -293,7 +318,7 @@ public final class TacticalEvents {
         // Unlike attacker(), permissions must retain ownership of TNT and other indirect damage.
         Entity raw = source.getEntity();
         if (source.getDirectEntity() instanceof Projectile shot && shot.getOwner() != null) raw = shot.getOwner();
-        Encounter shooter = owner(level, raw);
+        Encounter shooter = combatOwner(level, raw);
         if (shooter == null && !victimArena) return;
         if (!allowDirectDamage(SquadManager.get(level).arena.fighting(), shooter != null && shooter.arena,
                 shooter == null ? null : shooter.id, shooter == null ? null : shooter.faction,
@@ -366,6 +391,13 @@ public final class TacticalEvents {
                     && bullet.getPersistentData().hasUUID(FIRED_SQUAD) ? bullet.getPersistentData().getUUID(FIRED_SQUAD)
                     : shooter != null && shooter.arena ? shooter.id : null;
             manager.arena.playerUnderFire(level, player, arenaSquad);
+            Encounter defending = manager.arena.playerTeam(player.getUUID());
+            if (defending != null && defending.rival.equals(arenaSquad) && !environmental(event.getSource())
+                    && (attacker instanceof Pillager || direct instanceof EntityKineticBullet
+                        && direct.getPersistentData().hasUUID(FIRED_BY))) {
+                var attacking = manager.squads.get(arenaSquad);
+                if (creditable(defending, attacking)) attacking.confirmedHits++;
+            }
             if (shooter != null && shooter.playerMode() && attacker instanceof Pillager p && opponent(p, player)) {
                 creditDamage(shooter, null, player.getUUID(), event.getNewDamage());
                 if (shooter.participants.add(player.getUUID())) manager.setDirty();
@@ -388,7 +420,13 @@ public final class TacticalEvents {
         var gun = direct instanceof EntityKineticBullet bullet ? bullet.getGunId() : null;
         String gunId = gun == null ? null : gun.toString();
         var m = e.members.get(p.getUUID());
-        if (attacker instanceof ServerPlayer player && e.playerMode() && opponent(p, player)) {
+        if (e.arena && attacker instanceof ServerPlayer player && CombatTarget.valid(level, e, p, player)) {
+            Encounter attacking = manager.arena.playerTeam(player.getUUID());
+            oppose(level, e, attacking, player.getUUID(), now);
+            creditDamage(attacking, e, p.getUUID(), event.getNewDamage());
+            // Only the struck AI receives evidence. The player issues no contact report or orders.
+            Perception.hit(level, e, m, p, player, now, firedAt, gunId);
+        } else if (attacker instanceof ServerPlayer player && e.playerMode() && opponent(p, player)) {
             e.participants.add(player.getUUID());
             if (!e.waiting() && SquadManager.limit() > 0) {
                 // A new hostile player may take over an offline encounter; a bystander cannot.
@@ -417,6 +455,17 @@ public final class TacticalEvents {
     }
 
     @SubscribeEvent(priority = EventPriority.LOWEST) public static void death(LivingDeathEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player && player.level() instanceof ServerLevel home
+                && home.dimension() == Level.OVERWORLD) {
+            var arena = SquadManager.get(home).arena;
+            var victim = arena.playerTeam(player.getUUID());
+            if (victim != null) {
+                countPlayerKill(home, victim, attacker(event.getSource()));
+                victim.playerDeaths++;
+                arena.leave(player.getUUID());
+            }
+            return;
+        }
         if (!(event.getEntity() instanceof Pillager p) || !(p.level() instanceof ServerLevel level)
                 || !p.getPersistentData().hasUUID(SquadManager.MARKER)) return;
         SquadManager manager = SquadManager.get(level);
@@ -424,6 +473,7 @@ public final class TacticalEvents {
         if (e == null) return;
         traceDamage(level, e, p, event.getSource(), "DEATH", 0);
         Entity attacker = attacker(event.getSource());
+        if (e.arena) countPlayerKill(level, e, attacker);
         if (e.playerMode() && attacker instanceof ServerPlayer player && opponent(p, player)) e.participants.add(player.getUUID());
         Encounter shooter = owner(level, attacker);
         if (creditable(e, shooter) && !e.paused() && !e.waiting() && SquadManager.limit() > 0
@@ -431,13 +481,27 @@ public final class TacticalEvents {
         manager.lost(level, e, p.getUUID(), true);
     }
 
+    private static void countPlayerKill(ServerLevel level, Encounter victim, Entity attacker) {
+        if (!(attacker instanceof ServerPlayer player)) return;
+        var team = combatOwner(level, player);
+        if (creditable(victim, team)) team.playerKills++;
+    }
+
     @SubscribeEvent public static void logout(PlayerEvent.PlayerLoggedOutEvent event) { player(event, true); }
     @SubscribeEvent public static void login(PlayerEvent.PlayerLoggedInEvent event) { player(event, false); }
     @SubscribeEvent public static void dimension(PlayerEvent.PlayerChangedDimensionEvent event) { player(event, false); }
+    @SubscribeEvent public static void respawn(PlayerEvent.PlayerRespawnEvent event) {
+        if (event.getEntity() instanceof ServerPlayer player && player.level() instanceof ServerLevel level)
+            SquadManager.get(level.getServer().overworld()).arena.leave(player.getUUID());
+    }
 
     private static void player(PlayerEvent event, boolean logout) {
         if (!(event.getEntity() instanceof ServerPlayer player) || !(player.level() instanceof ServerLevel level)) return;
         ServerLevel home = level.getServer().overworld();
-        if (home != null) SquadManager.get(home).playerChanged(home, player, logout);
+        if (home != null) {
+            var manager = SquadManager.get(home);
+            manager.arena.leave(player.getUUID());
+            manager.playerChanged(home, player, logout);
+        }
     }
 }

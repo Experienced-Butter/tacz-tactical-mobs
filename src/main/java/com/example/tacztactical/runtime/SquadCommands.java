@@ -69,6 +69,10 @@ final class SquadCommands {
                 .then(literal("bounty").then(literal("spawn").executes(c -> spawn(c.getSource(), 1, 1, Role.BOUNTY_HUNTER, DEFAULT))))
                 .then(literal("arena")
                         .then(literal("start").then(doctrine("redDoctrine").then(blue)))
+                        .then(literal("join").then(argument("side", StringArgumentType.word())
+                                .suggests((c, b) -> SharedSuggestionProvider.suggest(List.of("red", "blue"), b))
+                                .executes(c -> membership(c.getSource(), getString(c, "side")))))
+                        .then(literal("leave").executes(c -> membership(c.getSource(), null)))
                         .then(literal("status").executes(c -> arenaInfo(c.getSource(), false)))
                         .then(literal("result").executes(c -> arenaInfo(c.getSource(), true)))
                         .then(literal("stop").executes(c -> stop(c.getSource()))))
@@ -92,12 +96,32 @@ final class SquadCommands {
         return 1;
     }
 
+    private static int membership(CommandSourceStack source, String word) {
+        if (!(source.getEntity() instanceof net.minecraft.server.level.ServerPlayer player))
+            return arenaError(source, "member_player", "该命令只能由玩家执行。");
+        ServerLevel level = source.getServer().overworld();
+        ArenaDirector arena = SquadManager.get(level).arena;
+        if (word == null) {
+            if (!arena.leave(player.getUUID())) return arenaError(source, "not_joined", "你不在当前竞技场队伍中。");
+            source.sendSuccess(() -> arenaText("left", "你已离开竞技场队伍。"), false);
+            return 1;
+        }
+        var side = ArenaPlayers.Side.parse(word);
+        if (side == null) return arenaError(source, "bad_side", "队伍必须是 red 或 blue。");
+        String error = arena.join(level, player, side);
+        if (error != null) return arenaError(source, "join_error", "%s", error);
+        source.sendSuccess(() -> arenaText("joined", "你已加入 %s 队，手动参战；死亡或出界将离队。", side.name()), false);
+        return 1;
+    }
+
     private static int arenaInfo(CommandSourceStack source, boolean result) {
         ServerLevel level = source.getServer().overworld();
         ArenaDirector arena = SquadManager.get(level).arena;
         String last = arena.lastResult();
         if (result && last == null) return arenaError(source, "no_result", "尚无已结算的竞技场对局。");
-        String text = result ? last : arena.status(level) + (!arena.active() && last != null ? " 最近结果：" + last : "");
+        var team = source.getEntity() == null ? null : arena.playerTeam(source.getEntity().getUUID());
+        String text = result ? last : arena.status(level) + (!arena.active() && last != null ? " 最近结果：" + last : "")
+                + (team == null ? "" : team.id.equals(arena.redSquad()) ? " yourTeam=red" : " yourTeam=blue");
         source.sendSuccess(() -> result ? arenaText("result", "最近战果：%s", text)
                 : arenaText("status", "竞技场状态：%s", text), false);
         return 1;

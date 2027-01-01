@@ -22,17 +22,29 @@ final class CombatTarget {
         if (e.target == null) return null;
         if (e.playerMode()) return player(level, e);
         Encounter enemy = SquadManager.get(level).squads.get(e.rival);
+        if (isOpponent(e, enemy, e.target)) return ArenaPlayers.loaded(level, e.target);
         return e.hostile(enemy) && enemy.members.containsKey(e.target) ? SquadManager.loaded(level, enemy, e.target) : null;
+    }
+
+    /** Joining the other side is necessary, not sufficient: sight and fire still verify the live entity. */
+    static boolean isOpponent(Encounter observer, Encounter owner, UUID player) {
+        return observer.arena && observer.hostile(owner) && owner.id.equals(observer.rival)
+                && owner.humans.contains(player) && !observer.humans.contains(player);
     }
 
     static List<? extends LivingEntity> candidates(ServerLevel level, Encounter e) {
         if (e.playerMode()) return level.players();
-        var result = new ArrayList<Pillager>();
+        var result = new ArrayList<LivingEntity>();
         for (Encounter enemy : SquadManager.get(level).squads.values()) {
             if (!e.hostile(enemy) || (e.rival != null && !e.rival.equals(enemy.id))) continue;
             for (UUID id : enemy.members.keySet()) {
                 Pillager p = SquadManager.loaded(level, enemy, id);
                 if (p != null) result.add(p);
+            }
+            for (UUID id : enemy.humans) {
+                if (!isOpponent(e, enemy, id)) continue;
+                var player = ArenaPlayers.loaded(level, id);
+                if (player != null) result.add(player);
             }
         }
         return result;
@@ -41,6 +53,11 @@ final class CombatTarget {
     static boolean valid(ServerLevel level, Encounter e, Pillager observer, LivingEntity enemy) {
         if (enemy == null || enemy.level() != level || !enemy.isAlive() || enemy.isRemoved()) return false;
         if (e.playerMode()) return enemy instanceof ServerPlayer p && Perception.valid(p) && !observer.isAlliedTo(p);
+        if (enemy instanceof ServerPlayer player) {
+            UUID id = player.getUUID();
+            return isOpponent(e, SquadManager.get(level).arena.playerTeam(id), id)
+                    && ArenaPlayers.loaded(level, id) == player && Perception.valid(player);
+        }
         // Vanilla considers unteamed illagers allied. Only the validated encounter roster decides here.
         if (!(enemy instanceof Pillager p)) return false;
         Encounter owner = SquadManager.get(level).owner(p);
@@ -58,14 +75,12 @@ final class CombatTarget {
         if (!canRefreshRoster(e) || resolve(level, e) != null) return;
         Encounter enemy = SquadManager.get(level).squads.get(e.rival);
         if (e.hostile(enemy)) {
-            for (UUID id : enemy.members.keySet()) {
-                if (SquadManager.loaded(level, enemy, id) != null) {
-                    var previous = e.target;
-                    var earlier = e.command;
-                    e.engage(id, now);
-                    TacticalTrace.target(level, e, previous, earlier, "roster_refresh");
-                    return;
-                }
+            for (var replacement : candidates(level, e)) {
+                var previous = e.target;
+                var earlier = e.command;
+                e.engage(replacement.getUUID(), now);
+                TacticalTrace.target(level, e, previous, earlier, "roster_refresh");
+                return;
             }
         }
         if (!e.arena) { // ArenaDirector arbitrates elimination before running the brains.

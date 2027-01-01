@@ -75,12 +75,18 @@ final class SquadTactics {
                 e.orderIndex, e.state == CombatState.SEARCH || e.lastSeen == null,
                 e.sinceContact(now, e.lastVisualAt), e.sinceContact(now, e.lastHitAt), now < e.threatUntil);
         boolean breach = e.lastSeen != null && now - e.seenAt < 20 && e.anchor.distanceToSqr(e.lastSeen) < 6 * 6;
+        // Reinforcements add one unit each to force only. Health, casualty thresholds and
+        // role-based planning remain those of the AI roster, not fictional extra riflemen.
+        int extra = e.humans.size();
+        if (extra > 0) own = new Own(own.alive() + extra, own.losses(), own.critical(), own.meanHealth(),
+                own.minHealth(), own.power() + extra, own.captainAlive());
         return new Review(snapshot, own, breach, e.withdrawing());
     }
 
     /** Only the target player's presence or the locked roster's loaded headcount, never hostile HP. */
     private static Enemy enemyForce(ServerLevel level, Encounter e) {
         int alive = 0;
+        int humans = 0;
         if (e.playerMode()) {
             var player = CombatTarget.player(level, e);
             if (player != null && player.level() == level && Perception.valid(player)) alive = 1;
@@ -89,9 +95,11 @@ final class SquadTactics {
             if (e.hostile(enemy)) {
                 e.beginForceEstimate(enemy.id, enemy.members.size()); // Rebuild after an ordinary save/load.
                 for (var id : enemy.members.keySet()) if (SquadManager.loaded(level, enemy, id) != null) alive++;
+                for (var id : enemy.humans) if (ArenaPlayers.loaded(level, id) != null) humans++;
             }
         }
-        return ForceBalancePolicy.estimate(e.enemyInitialSize, alive, e.inflictedDamage, e.playerMode());
+        var ai = ForceBalancePolicy.estimate(e.enemyInitialSize, alive, e.inflictedDamage, e.playerMode());
+        return humans == 0 ? ai : new Enemy(ai.alive() + humans, ai.power() + humans);
     }
 
     private static void traceForce(ServerLevel level, Encounter e, long now, Review review, Enemy enemy,

@@ -117,6 +117,14 @@ final class Encounter {
         return member;
     }
 
+    // Arena session only. Never an AI slot, a command recipient, or part of the saved participant ledger.
+    final java.util.Set<UUID> humans = new java.util.LinkedHashSet<>();
+    int playerKills, playerDeaths;
+
+    boolean combatant(UUID id) {
+        return id != null && (members.containsKey(id) || arena && humans.contains(id));
+    }
+
     boolean playerMode() { return targetKind == TargetKind.PLAYER && !arena; }
     boolean hostile(Encounter other) {
         return other != null && !id.equals(other.id) && !faction.equals(other.faction) && arena == other.arena;
@@ -188,10 +196,10 @@ final class Encounter {
     /** Lock to the opposing roster without exposing its members' positions. An impact by a
      * second shooter must not reset every gunner's aim or cancel an order every tick. */
     void oppose(Encounter enemy, UUID memberId, long now) {
-        if (!hostile(enemy) || !enemy.members.containsKey(memberId) || paused() || waiting()
+        if (!hostile(enemy) || !enemy.combatant(memberId) || paused() || waiting()
                 || state == CombatState.ENDED || (arena && rival != null && !rival.equals(enemy.id))) return;
         beginForceEstimate(enemy.id, enemy.members.size());
-        if (targetKind == TargetKind.SQUAD && enemy.id.equals(rival) && enemy.members.containsKey(target)) return;
+        if (targetKind == TargetKind.SQUAD && enemy.id.equals(rival) && enemy.combatant(target)) return;
         targetKind = TargetKind.SQUAD;
         rival = enemy.id;
         participants.clear();

@@ -298,6 +298,13 @@ final class FireControl {
                 return false;
             }
         }
+        for (var id : e.humans) {
+            var ally = ArenaPlayers.loaded(level, id);
+            if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) {
+                if (trace != null) trace.accept(P0Diagnostics.Lane.ALLY);
+                return false;
+            }
+        }
         if (trace != null) trace.accept(P0Diagnostics.Lane.PASS);
         return true;
     }
