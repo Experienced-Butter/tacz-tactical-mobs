@@ -21,6 +21,22 @@ import java.util.List;
 final class TerrainWalker {
     final CoverFront front = new CoverFront();
     private boolean exact;
+    private Vec3 searchOrder, dispatchedFrom;
+
+    boolean searching() { return owns(searchOrder) && parkedAt == null && failures < 3; }
+
+    boolean stepping() { return shortStep != null || searching(); }
+
+    boolean search(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 target, boolean strict) {
+        OpenProne.release(p);
+        boolean sent = move(level, e, m, p, target, MovementState.WALK, null, strict, true);
+        if (sent && searching() && route != null && issued > cursor && progressedAt == level.getGameTime() && cursor == 0) {
+            dispatchedFrom = p.position();
+            TacticalTrace.log(level, e, m, "SEARCH_DISPATCH", "pos", p.position(), "goal", target,
+                    "issued", issued, "short", shortStep != null);
+        }
+        return sent;
+    }
     private final TerrainFollow.Recovery recovery = new TerrainFollow.Recovery();
     private TerrainMap map;
     private TerrainRoute route;
@@ -61,6 +77,7 @@ final class TerrainWalker {
     }
 
     void reset() {
+        searchOrder = dispatchedFrom = null;
         map = null;
         route = null;
         goal = null;
@@ -108,6 +125,10 @@ final class TerrainWalker {
             stand(m, p);
         }
         seenAt = now;
+        if (searching() && dispatchedFrom != null && p.position().subtract(dispatchedFrom).horizontalDistanceSqr() >= 1) {
+            TacticalTrace.log(level, e, m, "SEARCH_PROGRESS", "from", dispatchedFrom, "pos", p.position(), "goal", goal);
+            dispatchedFrom = null;
+        }
         if (betweenOrders && goal != null && parkedAt == null && failures < 3) follow(level, e, m, p, now);
     }
 
@@ -131,6 +152,11 @@ final class TerrainWalker {
 
     private boolean move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination,
                          MovementState speed, LeaderlessAdvance.Leg owner, boolean requireExact) {
+        return move(level, e, m, p, destination, speed, owner, requireExact, false);
+    }
+
+    private boolean move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination,
+                         MovementState speed, LeaderlessAdvance.Leg owner, boolean requireExact, boolean search) {
         if (!e.arena) return false;
         ArenaDirector arena = SquadManager.get(level).arena;
         TerrainMap current = arena.terrain();
@@ -154,6 +180,8 @@ final class TerrainWalker {
             failures = 0; // A fresh tactical order after the cooldown can open another retry window.
         }
         goal = destination;
+        searchOrder = search ? destination : null;
+        if (!search) dispatchedFrom = null;
         exact = requireExact;
         transfer = owner;
         mode = speed;
@@ -295,6 +323,9 @@ final class TerrainWalker {
     private boolean dispatch(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int far) {
         var nav = p.getNavigation();
         nav.stop();
+        // The next scan can hand the actor back to managed recovery before vanilla
+        // even consumes its start node. Issue the validated first dry step now.
+        if (searching() && !escaping && cursor == 0 && tryNextStep(level, e, m, p, now)) return true;
         probeAt = now + 4;
         // Strictly descending. Never rewrite the loop counter or offer the start as a destination.
         for (int i = far; i > cursor; i--) {
@@ -320,9 +351,17 @@ final class TerrainWalker {
         if (from.kind() != TerrainMap.Kind.GROUND || next.kind() != TerrainMap.Kind.GROUND
                 || p.getBlockX() - map.originX() != from.x() || p.getBlockZ() - map.originZ() != from.z()) return false;
         BlockPos to = TerrainFollow.world(map, next);
-        if (!clearStep(level, p, to, false)) return false;
-        issued = cursor + 1;
-        beginStep(level, e, m, p, now, to);
+        return issueStep(p.blockPosition(), to, pos -> clearStep(level, p, pos, false), pos -> {
+            issued = cursor + 1;
+            beginStep(level, e, m, p, now, pos);
+        });
+    }
+
+    static boolean issueStep(BlockPos from, BlockPos to, java.util.function.Predicate<BlockPos> clear,
+                             java.util.function.Consumer<BlockPos> move) {
+        if (to == null || Math.max(Math.abs(from.getX() - to.getX()), Math.abs(from.getZ() - to.getZ())) != 1
+                || Math.abs(from.getY() - to.getY()) > 1 || !clear.test(to)) return false;
+        move.accept(to);
         return true;
     }
 

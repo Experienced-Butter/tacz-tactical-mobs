@@ -242,8 +242,7 @@ final class GunnerBrain {
         }
         if (now == m.searchSince) TacticalTrace.log(level, e, m, "SEARCH_ADVANCE", "leg", m.searchLeg, "goal", goal);
         m.nextMove = now + 10;
-        boolean sent = eye == null ? m.terrain.move(level, e, m, p, goal, MovementState.WALK)
-                : m.terrain.toStation(level, e, m, p, goal, MovementState.WALK);
+        boolean sent = m.terrain.search(level, e, m, p, goal, eye != null);
         if ((!sent || m.terrain.stalledStation(goal)) && !m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
     }
 
@@ -319,6 +318,8 @@ final class GunnerBrain {
             else stop(m, p);
             return;
         }
+        if (e.arena && e.target != null && now >= e.holdUntil && now >= e.threatUntil
+                && e.shortRange.forwardHold(level, e, m, p, now, true)) return;
         boolean open = e.environment.kind() == EnvironmentKind.OPEN;
         var directive = e.directiveFor(now, linked);
         boolean bound = m.advancePermit && directive != null && directive.advance();

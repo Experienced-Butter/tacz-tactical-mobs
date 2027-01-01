@@ -20,34 +20,46 @@ public final class CoverSide {
     // Test the actual body ray, including lower cover that masks the abdomen but permits a standing shot.
     // A distant building, the ground below the soldier or an unknown voxel is not local protection.
     private static VoxelRay.Hit shield(Field field, Point feet, Point eye) {
+        return shield(field, feet, eye, RADIUS);
+    }
+
+    private static VoxelRay.Hit shield(Field field, Point feet, Point eye, int radius) {
         var from = new Point(feet.x(), feet.y() + .68, feet.z());
         var hit = VoxelRay.trace(field, from, eye);
         if (hit.sight() != Sight.BLOCKED) return null;
         double dx = hit.x() + .5 - feet.x(), dz = hit.z() + .5 - feet.z();
         int y = (int) Math.floor(feet.y());
-        if (dx * dx + dz * dz > RADIUS * RADIUS || !field.hard(hit.x(), y, hit.z())) return null;
+        if (dx * dx + dz * dz > radius * radius || !field.hard(hit.x(), y, hit.z())) return null;
         return hit;
     }
 
     /** A real shoulder has a walkable one-step lateral tuck with a wall in front of that tuck. */
     public static boolean protectedAt(Field field, Point feet, Point eye) {
+        return protectedAt(field, feet, eye, RADIUS);
+    }
+
+    static boolean protectedAt(Field field, Point feet, Point eye, int radius) {
         if (eye == null) return false;
-        if (shield(field, feet, eye) != null) return true;
+        if (shield(field, feet, eye, radius) != null) return true;
         int x = (int) Math.floor(feet.x()), z = (int) Math.floor(feet.z());
         for (var face : FACES) {
             int wx = x + face[0], wz = z + face[1];
             if ((eye.x() - wx - .5) * face[0] + (eye.z() - wz - .5) * face[1] <= .5) continue;
             for (int sign = -1; sign <= 1; sign += 2) {
                 var tuck = new Foot(x + sign * face[1], (int) Math.floor(feet.y()), z - sign * face[0]);
-                if (masks(field, tuck, tuck.x() + face[0], tuck.z() + face[1], eye)) return true;
+                if (masks(field, tuck, tuck.x() + face[0], tuck.z() + face[1], eye, radius)) return true;
             }
         }
         return false;
     }
 
     private static boolean masks(Field field, Foot tuck, int x, int z, Point eye) {
+        return masks(field, tuck, x, z, eye, RADIUS);
+    }
+
+    private static boolean masks(Field field, Foot tuck, int x, int z, Point eye, int radius) {
         if (!field.hard(x, tuck.y(), z)) return false;
-        var hit = shield(field, tuck.at(0), eye);
+        var hit = shield(field, tuck.at(0), eye, radius);
         return hit != null && hit.x() == x && hit.z() == z && field.walkable(tuck);
     }
 
@@ -55,26 +67,30 @@ public final class CoverSide {
      * Prefer an abdominal shield with a clear standing shot, then a firing shoulder, then a tuck.
      * Runtime supplies dry travel, occupancy and actual weapon/lane checks, not just voxel visibility. */
     public static Foot foothold(Field field, Point feet, Point eye, Predicate<Foot> available, Predicate<Foot> lane) {
+        return foothold(field, feet, eye, available, lane, RADIUS);
+    }
+
+    public static Foot foothold(Field field, Point feet, Point eye, Predicate<Foot> available, Predicate<Foot> lane, int radius) {
         if (eye == null) return null;
         double dx = eye.x() - feet.x(), dz = eye.z() - feet.z(), length = Math.hypot(dx, dz);
-        if (!(length > RADIUS)) return null;
+        if (!(length > radius)) return null;
         int cx = (int) Math.floor(feet.x()), cz = (int) Math.floor(feet.z()), y = (int) Math.floor(feet.y());
         Foot best = null;
         double score = Double.POSITIVE_INFINITY;
-        for (int x = cx - RADIUS; x <= cx + RADIUS; x++) for (int z = cz - RADIUS; z <= cz + RADIUS; z++) {
+        for (int x = cx - radius; x <= cx + radius; x++) for (int z = cz - radius; z <= cz + radius; z++) {
             double rx = x + .5 - feet.x(), rz = z + .5 - feet.z();
-            if (rx * rx + rz * rz > RADIUS * RADIUS || rx * dx + rz * dz < .35 * length
+            if (rx * rx + rz * rz > radius * radius || rx * dx + rz * dz < .35 * length
                     || Math.abs(rx * dz - rz * dx) > 3 * length || !field.hard(x, y, z)) continue;
             for (var face : FACES) {
                 if (rx * face[0] + rz * face[1] < .5 || dx * face[0] + dz * face[1] < .5 * length) continue;
                 var tuck = new Foot(x - face[0], y, z - face[1]);
-                if (!masks(field, tuck, x, z, eye)) continue;
+                if (!masks(field, tuck, x, z, eye, radius)) continue;
                 for (int side = -1; side <= 1; side++) {
                     var goal = new Foot(tuck.x() + side * face[1], y, tuck.z() - side * face[0]);
                     double gx = goal.x() + .5 - feet.x(), gz = goal.z() + .5 - feet.z();
                     double distance = Math.hypot(gx, gz);
-                    if (distance > RADIUS || gx * dx + gz * dz < -length || !field.walkable(goal)
-                            || !protectedAt(field, goal.at(0), eye) || !available.test(goal)) continue;
+                    if (distance > radius || gx * dx + gz * dz < -length || !field.walkable(goal)
+                            || !protectedAt(field, goal.at(0), eye, radius) || !available.test(goal)) continue;
                     boolean clear = lane.test(goal);
                     if (side != 0 && !clear) continue;
                     double cost = distance + (clear ? side == 0 ? 0 : 7 : 14);

@@ -9,16 +9,25 @@ import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.UUID;
-import java.util.function.BooleanSupplier;
 import java.util.function.Predicate;
 
 /** Per independent short gun. No team task, target, support receipt or navigation ownership of its own. */
 final class ForwardHold {
+    static final int ACQUIRE_RADIUS = 12;
     private UUID focus;
     private Vec3 station;
     private long started, arrived = -1, nextSurvey, crossedAt = -1;
 
     record Risk(boolean crossed, boolean open, boolean hurt, boolean low, boolean support, boolean buddy) {
+        // A gun with a lane in the rear is not a replacement at this wall. Give it time
+        // to bound. Only a renewed hit/crossfire can extend the old danger veto.
+        boolean consolidate(long settled, int slot) {
+            if (waitForCover(settled, slot)) return true;
+            if (!open && !crossed && !hurt && !low) return false;
+            if (support && buddy && !low) return settled < 20;
+            return settled < (support ? 40 : 64) + Math.floorMod(slot, 4) * 4;
+        }
+
         boolean waitForCover(long settled, int slot) {
             // Renew danger only from a real hit or a fresh pair of diverging sight lines. A stale
             // support gap or a permanent health deficit cannot keep both sides here indefinitely.
@@ -81,6 +90,12 @@ final class ForwardHold {
         return station != null && now <= nextSurvey && station.distanceToSqr(goal) < 1;
     }
 
+    // Publish only the occupied, protected footprint; never advertise an approach as fire support.
+    Vec3 pivot(long now, UUID target, CoverField field, Vec3 feet, Vec3 point) {
+        return station != null && arrived >= 0 && now >= arrived && now <= nextSurvey && focus.equals(target)
+                && atPost(field, feet, station, point) ? station : null;
+    }
+
     void clear() {
         station = null;
         arrived = crossedAt = -1;
@@ -93,17 +108,19 @@ final class ForwardHold {
 
     /** Null leaves the normal approach untouched. While deployed, recheck actual protection every tick. */
     Vec3 choose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
-                ShortRangeCombat.Contact report, double outer, double areaRange, BooleanSupplier support,
+                ShortRangeCombat.Contact report, double outer, double areaRange, Predicate<Vec3> support,
                 Predicate<Vec3> free) {
         var here = p.position();
-        if (!e.arena || now < e.threatUntil || !forward(e.anchor, here, report, now, outer)) {
+        if (!e.arena || e.target == null || now < e.threatUntil || !forward(e.anchor, here, report, now, outer)) {
             clear();
             return null;
         }
         if (!e.target.equals(focus)) {
-            clear();
+            // A new visible rival on the same side does not erase physical possession.
+            // The geometry, occupancy and approach path below are checked against the new ray.
+            crossedAt = -1;
             focus = e.target;
-            nextSurvey = now;
+            if (station != null) nextSurvey = now;
         }
         if (station == null && now < nextSurvey) return null;
         var map = SquadManager.get(level).arena.terrain();
@@ -114,10 +131,16 @@ final class ForwardHold {
             return null;
         }
         if (station != null) {
-            if (!CoverFront.protectedAt(field, station, point) || here.distanceToSqr(station) > 49
-                    || arrived < 0 && now - started > 40) {
+            double reach = here.distanceTo(station);
+            long budget = 80 + 14L * (long) Math.ceil(reach);
+            if (!CoverFront.protectedAt(field, station, point) || reach > ACQUIRE_RADIUS + 1
+                    || arrived < 0 && now - started > budget) {
                 failed(now);
                 return null;
+            }
+            if (arrived >= 0 && !atPost(field, here, station, point)) {
+                arrived = -1;
+                started = now;
             }
             if (arrived < 0 && atPost(field, here, station, point)) {
                 arrived = now;
@@ -135,7 +158,7 @@ final class ForwardHold {
                 var muzzle = CoverField.center(f).add(0, p.getEyeHeight(), 0);
                 return muzzle.distanceTo(point) <= areaRange && Perception.loadedBetween(level, muzzle, point)
                         && FireControl.laneFrom(level, e, p, muzzle, point);
-            });
+            }, ACQUIRE_RADIUS);
             if (foot == null) return null;
             station = CoverField.center(foot);
             started = now;
@@ -148,11 +171,11 @@ final class ForwardHold {
         }
         if (crossing(level, e, p, point)) crossedAt = now;
         var next = ShortRangeCombat.waypoint(station, point, outer, m.slot);
-        boolean open = next.distanceToSqr(station) >= 36 && !CoverFront.protectedAt(field, next, point);
+        boolean open = next.subtract(station).horizontalDistanceSqr() >= 4 && !CoverFront.protectedAt(field, next, point);
         var risk = new Risk(ShortRangePolicy.fresh(now, crossedAt, 20), open, now < m.hurtUntil,
-                SquadTactics.health(p) <= .5, support.getAsBoolean(), accompanied(level, e, m, p, point));
+                SquadTactics.health(p) <= .5, support.test(station), accompanied(level, e, m, p, point));
         long settled = arrived < 0 ? 0 : now - arrived;
-        if (!risk.waitForCover(settled, m.slot)) {
+        if (!risk.consolidate(settled, m.slot)) {
             if (now > started) {
                 TacticalTrace.log(level, e, m, "ADVANCE_RESUME", "pos", here, "goal", station,
                         "settled", settled, "risk", risk);

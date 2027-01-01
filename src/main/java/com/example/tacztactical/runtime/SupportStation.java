@@ -27,10 +27,42 @@ import java.util.function.Predicate;
 /** One revocable movement lease, never a shooting duty or a floor receipt. */
 final class SupportStation {
     static final int SILENCE = 80, FOLLOW = 8, MAX_PATHS = 3, TIMEOUT = 110;
-    enum Mode { FOLLOW_SCREEN, STALEMATE, RELAY }
+    enum Mode { FOLLOW_SCREEN, STALEMATE, RELAY, RECONTACT }
 
-    // Contact is squad-wide: ordinary re-issues and switches between freshly reported rivals
-    // are not shots. A *route*, on the other hand, belongs to exactly one focus and order.
+    // Only movement may outlive a single visual scan. Never use this memory as an aim point.
+    static final class Gap {
+        private UUID captain, focus;
+        private Vec3 point;
+        private long seen = -1, last = -1, quiet;
+        private int shots;
+
+        Vec3 observe(long now, UUID issuer, UUID target, Vec3 visual, long visualAt, int fired, boolean incoming) {
+            if (issuer == null || !issuer.equals(captain) || last != now - 1 || incoming || fired != shots) quiet = now;
+            if (issuer == null || !issuer.equals(captain) || target == null || !target.equals(focus)
+                    || last != now - 1) point = null;
+            captain = issuer;
+            focus = target;
+            last = now;
+            shots = fired;
+            if (visual != null && visualAt >= 0 && visualAt <= now) { point = visual; seen = visualAt; }
+            return issuer != null && target != null && now - quiet >= 40 && now - seen <= 48 ? point : null;
+        }
+    }
+
+    static boolean distant(double distance, int range, boolean team, boolean assigned, boolean allowed) {
+        return allowed && team && !assigned && range > 2 && Double.isFinite(distance) && distance > range + 1;
+    }
+
+    // An order refresh cannot turn an old shot into a new one, nor extend a route's deadline.
+    static boolean renews(Mode mode, long elapsed, boolean sameIssuer, boolean permitted, boolean changed) {
+        return sameIssuer && permitted && elapsed >= 0 && elapsed < TIMEOUT
+                && (!changed || mode == Mode.RELAY || mode == Mode.RECONTACT || mode == Mode.STALEMATE);
+    }
+
+    static Vec3 lookPoint(Mode mode, Vec3 visual, Vec3 destination) {
+        return mode == Mode.RECONTACT ? destination : visual;
+    }
+
     static final class Contact {
         private UUID issuer;
         private long last = -1, since, quiet;
@@ -89,6 +121,12 @@ final class SupportStation {
     static <T> Route<T> find(Mode mode, Vec3 feet, Vec3 eye, Vec3 report, int range, LongGunStandoff limits,
                              Function<Vec3, Vec3> ground, Predicate<Vec3> cover, Predicate<Vec3> lane,
                              Function<Vec3, T> route) {
+        return find(mode, feet, eye, report, range, limits, ground, cover, lane, route, null);
+    }
+
+    static <T> Route<T> find(Mode mode, Vec3 feet, Vec3 eye, Vec3 report, int range, LongGunStandoff limits,
+                             Function<Vec3, Vec3> ground, Predicate<Vec3> cover, Predicate<Vec3> lane,
+                             Function<Vec3, T> route, Vec3 pivot) {
         if (mode == null || report == null || limits == null || range <= 2) return null;
         var delta = report.subtract(eye);
         double distance = delta.length();
@@ -101,7 +139,10 @@ final class SupportStation {
         var offset = eye.subtract(feet);
         var options = new ArrayList<Option>();
         double deficit = Math.max(0, distance - range);
-        for (int extra : relay ? new int[]{1, 3, 5, 8, 12, 16, 20} : new int[]{1, 3, 6, 9}) {
+        boolean bound = mode == Mode.RECONTACT;
+        int[] margins = relay ? new int[]{1, 3, 5, 8, 12, 16, 20}
+                : bound ? new int[]{2, 4, 6, 8, 10, 12, 14, 16} : new int[]{1, 3, 6, 9};
+        for (int extra : margins) {
             double forward = deficit + extra;
             if (forward > radius + .75) continue;
             for (int across : new int[]{0, 2, -2, 4, -4, 7, -7, 10, -10}) {
@@ -113,7 +154,11 @@ final class SupportStation {
                 // Prefer a real shoulder and a few blocks of range margin; an open
                 // field is a legal fallback but the enemy face of a wall never is.
                 double cost = relay ? travel + Math.max(0, 5 - extra) * 2 : travel;
-                options.add(new Option(goal, cost - (cover.test(goal) ? relay ? 14 : 4 : 0)));
+                if (pivot != null) {
+                    if (goal.distanceToSqr(pivot) < 4 || !ForwardHold.bounded(goal, pivot, report)) continue;
+                    cost += 2 * goal.distanceTo(pivot);
+                }
+                options.add(new Option(goal, cost - (cover.test(goal) ? bound ? 32 : relay ? 14 : 4 : 0)));
             }
         }
         options.sort(Comparator.comparingDouble(Option::cost));
@@ -130,18 +175,19 @@ final class SupportStation {
     private record Lease(UUID member, UUID issuer, UUID focus, CommandState order, String weapon,
                          Mode mode, long plan, long start, Foot dest, Path path) {}
     private final Contact contact = new Contact();
+    private final Gap gap = new Gap();
     private final java.util.Map<UUID, Long> probes = new java.util.HashMap<>();
     private Lease lease;
     private long enabledAt = -1, retryAt, settleUntil;
     private long phase = -1;
-    private boolean legacy;
+    private boolean legacy, regroup, normal;
     private Vec3 report;
 
     boolean owns(UUID id) { return lease != null && lease.member.equals(id); }
     boolean walking(UUID id) { return owns(id) && lease.mode == Mode.RELAY && lease.plan < 0; }
     boolean deploying(long now) { return lease != null || now < settleUntil; }
 
-    void update(ServerLevel level, Encounter e, long now, boolean free, boolean refused, boolean incoming, long plan) {
+    void update(ServerLevel level, Encounter e, long now, boolean free, boolean recovery, boolean refused, boolean incoming, long plan) {
         probes.keySet().retainAll(e.members.keySet());
         var observed = e.arena && e.rival != null && !e.playerMode() && e.captain != null && e.target != null
                 && e.lastSeen != null && e.seenAt >= 0 && now >= e.seenAt && now - e.seenAt <= 12
@@ -149,17 +195,31 @@ final class SupportStation {
         contact.tick(now, e.captain, observed != null, observed == null ? 0 : e.shots(), incoming);
         report = observed == null ? null : new Vec3(observed.x(), observed.y(), observed.z());
         var d = e.directiveFor(now, e.captain != null);
-        boolean permitted = free && report != null && authority(now, e.command, d == null ? null : d.tempo(),
+        normal = free && report != null && authority(now, e.command, d == null ? null : d.tempo(),
                 d != null && d.advance());
+        Vec3 last = gap.observe(now, e.captain, e.target, report,
+                observed == null ? -1 : e.cover.visualTick(e.target), e.shots(), incoming);
+        regroup = recovery && plan < 0 && last != null && e.rival != null && !e.playerMode() && !e.withdrawing();
+        if (regroup && report == null) report = last;
         phase = plan;
         legacy = plan < 0 && refused;
-        if (lease != null && (!permitted || lease.plan != plan || now - lease.start >= TIMEOUT || !lease.issuer.equals(e.captain)
-                || !lease.focus.equals(e.target) || !Objects.equals(lease.order, e.command)
-                || !e.members.containsKey(lease.member) || lease.mode == Mode.STALEMATE
-                && contact.mode(now, false, false, false) != Mode.STALEMATE)) {
-            release(level, e, now, "handoff");
+        if (lease != null) {
+            boolean allowed = lease.mode == Mode.RECONTACT ? regroup : normal;
+            boolean changed = lease.plan != plan || !lease.focus.equals(e.target) || !Objects.equals(lease.order, e.command);
+            String reason = !lease.issuer.equals(e.captain) || !e.members.containsKey(lease.member) ? "roster"
+                    : now - lease.start >= TIMEOUT ? "timeout" : !allowed ? "authority_or_report"
+                    : !renews(lease.mode, now - lease.start, lease.issuer.equals(e.captain), allowed, changed)
+                    || lease.mode == Mode.STALEMATE && plan >= 0 ? "handoff"
+                    : lease.mode == Mode.STALEMATE && contact.mode(now, false, false, false) != Mode.STALEMATE
+                    ? "fire_resumed" : null;
+            if (reason != null) release(level, e, now, reason);
+            // Rebind only the movement. tryRun rechecks the new duty, live floor/partner,
+            // screen, weapon, path, endpoint and lane before a single step or round.
+            else if (changed)
+                lease = new Lease(lease.member, lease.issuer, e.target, e.command, lease.weapon, lease.mode,
+                        plan, lease.start, lease.dest, lease.path);
         }
-        enabledAt = permitted ? now : -1;
+        enabledAt = normal || regroup ? now : -1;
     }
 
     void release(ServerLevel level, Encounter e, long now, String why) {
@@ -242,14 +302,19 @@ final class SupportStation {
     private boolean tryRun(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                            boolean free, boolean continuing, Predicate<Vec3> backed) {
         var d = e.directiveFor(now, true);
-        if (!free || m.id.equals(e.captain) || m.missingSince >= 0 || !p.isAlive() || p.isNoAi() || m.wounded.active() || m.prone
+        int range = FireControl.range(m.role, e.environment);
+        boolean bound = continuing ? lease.mode == Mode.RECONTACT : distant(p.getEyePosition().distanceTo(report),
+                range, e.members.size() >= 2, phase >= 0, regroup);
+        if (!free || m.id.equals(e.captain) && !bound || m.missingSince >= 0 || !p.isAlive() || p.isNoAi() || m.wounded.active() || m.prone
+                || m.peek != null || m.hurtUntil > now || TeamPhaseDirector.pinned(m, now)
                 || m.sight != null && m.sightAt >= 0 && now >= m.sightAt && now - m.sightAt <= 10
                 && p.position().distanceToSqr(m.sight) <= 12 * 12
-                || d != null && d.maneuverRoles().contains(m.role) || m.role.needsWarningShot() && !m.warned
-                || !continuing && !p.getNavigation().isDone()) return false;
+                || !bound && phase >= 0 && d != null && d.maneuverRoles().contains(m.role) || m.role.needsWarningShot() && !m.warned
+                || !continuing && !p.getNavigation().isDone() && !(bound && m.terrain.searching())) return false;
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (g == null || g.prone() || g.gunId() == null || !g.gunId().toString().equals(m.weapon)
-                || !eligible(m.role, Perception.classify(g.gunId().toString()), free, TeamPhaseDirector.fit(p),
+                || !eligible(bound && m.role == Role.CAPTAIN ? Role.RIFLEMAN : m.role,
+                Perception.classify(g.gunId().toString()), free, TeamPhaseDirector.fit(p),
                 TeamPhaseDirector.ready(m, p, g, now) || continuing && (walking(m.id)
                         ? TeamPhaseDirector.operable(m, g) && !p.isSprinting() && (now < m.nextShot || g.shootCooldownMs() > 0)
                         : LeaderlessAdvance.sprintLockOnly(m, g, now)),
@@ -261,7 +326,16 @@ final class SupportStation {
                 || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p))
                 || !map.ground(p.getBlockX() - map.originX(), p.getBlockZ() - map.originZ())
                 || !HazardSensor.cool(level, p.blockPosition())) return false;
-        int range = FireControl.range(m.role, e.environment);
+        if (bound && e.members.values().stream().noneMatch(a -> {
+            if (a == m || a.wounded.active() || a.missingSince >= 0 || a.reloadStarted >= 0 || a.needsDraw
+                    || a.hurtUntil > now || TeamPhaseDirector.pinned(a, now) || a.terrain.stepping()) return false;
+            var ally = SquadManager.loaded(level, e, a.id);
+            if (ally == null || !ally.isAlive() || ally.isNoAi() || !TeamPhaseDirector.fit(ally)
+                    || !ally.getNavigation().isDone() || ally.isSprinting() || !SquadCoordinationPolicy.inCommandRange(true, ally.distanceToSqr(p))) return false;
+            var gun = TaczGunAdapter.snapshot(ally).orElse(null);
+            return gun != null && gun.gunId() != null && gun.gunId().toString().equals(a.weapon)
+                    && TeamPhaseDirector.ready(a, ally, gun, now) && !gun.reloading() && gun.loadedRounds() > 0;
+        })) return false;
         var limits = LongGunStandoff.capture(level, e, m, feet, report, range);
         double lead = screenLead(level, e, captain, limits, now);
         if (continuing ? lease.mode == Mode.RELAY : lead >= 10) limits = screened(limits, lead);
@@ -269,7 +343,10 @@ final class SupportStation {
         var eye = p.getEyePosition();
         boolean outside = eye.distanceTo(report) > range;
         boolean useful = !outside && survey.lane(eye) && CoverFront.station(survey.field, feet, feet, report);
-        if (useful && (!continuing || lease.mode != Mode.RELAY || feet.distanceToSqr(CoverField.center(lease.dest)) <= .64)) {
+        Vec3 pivot = !continuing && normal && lead >= 10 ? pivot(level, e, survey, now) : null;
+        boolean follow = pivot != null && !survey.shoulder(feet) && feet.distanceToSqr(pivot) >= 144;
+        if (useful && !follow && (!continuing || lease.mode != Mode.RELAY && lease.mode != Mode.RECONTACT
+                || feet.distanceToSqr(CoverField.center(lease.dest)) <= .64)) {
             if (continuing) {
                 settleUntil = now + 24;
                 probes.put(m.id, settleUntil);
@@ -278,13 +355,16 @@ final class SupportStation {
         }
         var nav = p.getNavigation();
         if (!continuing) {
-            Mode mode = contact.relay(now, lead, useful) ? Mode.RELAY
-                    : legacy ? contact.mode(now, lead > 0, m.shots == 0, outside) : null;
-            if (mode == Mode.RELAY && !backed.test(report)) return false;
+            Mode mode = normal && !m.id.equals(e.captain) && contact.relay(now, lead, useful && !follow) && backed.test(report)
+                    ? Mode.RELAY : bound ? Mode.RECONTACT
+                    : !useful && normal && legacy ? contact.mode(now, lead > 0, m.shots == 0, outside) : null;
             if (mode == null || !survey.safe(p.blockPosition())) return false;
             retryAt = now + 4;
             probes.put(m.id, now + 16); // A blocked slot must not monopolise every four-tick survey.
-            var route = find(mode, feet, eye, report, range, limits, survey::ground, survey::shoulder, survey::lane, survey::path);
+            OpenProne.release(p);
+            eye = p.getEyePosition();
+            var route = find(mode, feet, eye, report, range, limits, survey::ground, survey::shoulder,
+                    survey::lane, survey::path, pivot);
             if (route == null) return false;
             var dest = foot(BlockPos.containing(route.goal));
             if (!CoverCoordinator.reserve(level, e, m, CoverOccupancy.STATION, dest, now)) return false;
@@ -298,7 +378,7 @@ final class SupportStation {
             lease = new Lease(m.id, e.captain, e.target, e.command, g.gunId().toString(), mode, phase, now, dest, nav.getPath());
             TacticalTrace.log(level, e, m, "SUPPORT_STATION_RUN", "mode", mode, "pos", feet, "goal", route.goal,
                     "focus", TacticalTrace.code(e.target), "range", range, "distance", eye.distanceTo(report),
-                    "plan", phase, "gait", gait, "lead", lead, "protected", survey.shoulder(route.goal));
+                    "plan", phase, "gait", gait, "lead", lead, "protected", survey.shoulder(route.goal), "pivot", pivot);
         } else {
             var goal = CoverField.center(lease.dest);
             if (lease.mode == Mode.FOLLOW_SCREEN && lead <= 0
@@ -309,10 +389,24 @@ final class SupportStation {
                     || !survey.lane(goal.add(eye.subtract(feet))) || !SquadManager.get(level).occupancy.owns(e.id, m.id, lease.dest, false, now)
                     || !CoverCoordinator.reserve(level, e, m, CoverOccupancy.STATION, lease.dest, now)) return false;
         }
-        TeamPhaseDirector.lower(m, p);
+        if (!walking(m.id)) TeamPhaseDirector.lower(m, p);
+        nav.setSpeedModifier((walking(m.id) ? MovementState.WALK : MovementState.RUN).speedMultiplier());
         GunnerBrain.movement(m, p, walking(m.id) ? MovementState.WALK : MovementState.RUN);
-        p.getLookControl().setLookAt(report.x, report.y, report.z, 30, 25);
+        var look = lookPoint(lease.mode, report, CoverField.center(lease.dest));
+        p.getLookControl().setLookAt(look.x, look.y, look.z, 30, 25);
         return true;
+    }
+
+    private static Vec3 pivot(ServerLevel level, Encounter e, Survey survey, long now) {
+        for (var a : e.members.values()) {
+            if (a.role != Role.ASSAULTER && a.role != Role.SHOTGUNNER || a.missingSince >= 0
+                    || a.hurtUntil > now || TeamPhaseDirector.pinned(a, now)) continue;
+            var ally = SquadManager.loaded(level, e, a.id);
+            if (ally == null || !ally.isAlive() || ally.isNoAi() || !TeamPhaseDirector.fit(ally)) continue;
+            var point = e.shortRange.pivot(e, a, ally, survey.field, survey.report, now);
+            if (point != null && point.subtract(survey.limits.origin()).dot(survey.limits.front()) >= 10) return point;
+        }
+        return null;
     }
 
     private static double screenLead(ServerLevel level, Encounter e, Pillager captain, LongGunStandoff limits, long now) {

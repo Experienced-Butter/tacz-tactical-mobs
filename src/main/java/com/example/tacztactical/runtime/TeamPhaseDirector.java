@@ -1352,10 +1352,18 @@ final class TeamPhaseDirector {
         boolean hold = currentPlan(e) && plan.phase() == HOLD_FIRE && e.arena && !emergency
                 && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
                 && now >= e.holdUntil && now >= e.threatUntil && preparation.order() == null && recoveryMove.active() == null;
-        station.update(level, e, now, (free || hold) && managed && prepareAborted != now && recoveryEnded != now
+        // A new distant sighting ends SEARCH, but is not necessarily a firing opportunity. A
+        // rejected fire plan can use one unassigned gun for a checked bound, also between scans.
+        boolean regroup = localRecovery() && e.arena && e.captain != null && e.target != null
+                && now >= e.holdUntil && now >= e.threatUntil && !e.waiting() && !e.paused()
+                && (e.command == null || e.command.type() != OrderType.WITHDRAW_TEAM
+                && e.command.type() != OrderType.WITHDRAW_REAR) && (directive == null || directive.tempo() != Tempo.DEFENSIVE);
+        boolean idle = managed && !cqb && prepareAborted != now && recoveryEnded != now
                         && extra == null && exposure == null && rejoin == null && understudy.order() == null
                         && (open == null || open.active() == null) && watches.isEmpty() && awaitingRearm.isEmpty()
-                        && evading.isEmpty() && !e.awaitingDirective(now, true),
+                        && evading.isEmpty() && preparation.order() == null && recoveryMove.active() == null;
+        station.update(level, e, now, (free || hold) && idle && !e.awaitingDirective(now, true),
+                regroup && idle && refusedAt >= 0 && now - refusedAt <= 80,
                 refusedAt >= 0 && now - refusedAt < NoPlanWindow.RETRY,
                 now < e.threatUntil || e.members.values().stream().anyMatch(m -> pinned(m, now) || now < m.hurtUntil),
                 plan == null ? -1 : plan.issuedAt());
@@ -2701,6 +2709,7 @@ final class TeamPhaseDirector {
             if (progress != null || now - plan.issuedAt() >= START_WAIT) end(level, e, "support_lost");
             return;
         }
+        if (e.shortRange.forwardHold(level, e, m, p, now, true)) return;
         var eye = e.cover.observed(e.target, now, FRESH);
         var manager = SquadManager.get(level);
         var field = new CoverField(level, manager.arena.terrain());
@@ -3174,7 +3183,8 @@ final class TeamPhaseDirector {
         boolean watch = post != null && post.duty() == OVERWATCH && currentPlan(e) && plan.phase() == HOLD_FIRE
                 && now >= plan.issuedAt() && now - plan.issuedAt() < plan.leaseTicks() && m.weapon != null
                 && m.weapon.equals(weapons.get(m.id));
-        boolean available = e.target != null && (m.role == Role.RIFLEMAN || m.role == Role.MACHINE_GUNNER)
+        boolean available = e.target != null && (m.role == Role.RIFLEMAN || m.role == Role.MACHINE_GUNNER
+                || m.role == Role.CAPTAIN && !watch)
                 && (watch || localRecovery() && post == null && plan == null)
                 && !longGuns.active(m.id) && !longGuns.anchoring(m.id, e.target, now)
                 && !busyRecovery(m, now) && !m.defence.checkingSide(now) && m.defence.aimSince < 0
@@ -3183,7 +3193,8 @@ final class TeamPhaseDirector {
                 ? SupportStation.spare(post.duty(), currentPlan(e) && plan.phase() == HOLD_FIRE,
                         covered(level, e, null, now, m.id, FloorUse.LIVE))
                 : stationaryAlly(level, e, m, point, now, station.walking(m.id)) != null)) {
-            if (station.walking(m.id)) coverAdvance(level, e, m, p, TaczGunAdapter.snapshot(p).orElse(null), now, true);
+            if (station.walking(m.id) && !m.terrain.front.exposed(level, e, m, p, now))
+                coverAdvance(level, e, m, p, TaczGunAdapter.snapshot(p).orElse(null), now, true);
             return true;
         }
         boolean anchoring = scope == LeaderlessAdvance.Scope.NO_PLAN && longGuns.anchoring(m.id, e.target, now);
