@@ -50,6 +50,12 @@ final class ShortRangeCombat {
         return e.clue == null ? null : new Contact(e.clue, false);
     }
 
+    // A replacement rifle must not inherit close-weapon movement or fire just because it has ammo.
+    static boolean validCloseGun(String id, int capacity, int magazine) {
+        return capacity > 0 && magazine >= 0 && magazine <= capacity
+                && Perception.classify(id) == com.example.tacztactical.core.WeaponCategory.CLOSE;
+    }
+
     // An accepted physical reload may outlive a contact. Never infer a START from stopping.
     static boolean reloadStep(Encounter.Member m, ShortRangePolicy.Authority owner, boolean arena,
                               boolean freshEmptyGun, Runnable stop, java.util.function.BooleanSupplier request) {
@@ -74,11 +80,10 @@ final class ShortRangeCombat {
                 || owner == ShortRangePolicy.Authority.SUPPORTED && m.shortMode != Mode.TEAM) return release(m, p);
         var report = contact(e, m, now);
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        boolean valid = g != null && g.capacity() > 0 && g.magazine() >= 0 && g.magazine() <= g.capacity()
-                && !g.reloading() && !m.needsDraw;
+        boolean valid = g != null && !g.reloading() && !m.needsDraw
+                && validCloseGun(g.gunId().toString(), g.capacity(), g.magazine());
         if (m.reloadStarted >= 0 || report == null || !valid || g.loadedRounds() <= 0) {
-            boolean empty = report != null && valid && g.loadedRounds() == 0
-                    && Perception.classify(g.gunId().toString()) == com.example.tacztactical.core.WeaponCategory.CLOSE;
+            boolean empty = report != null && valid && g.loadedRounds() == 0;
             if (reloadStep(m, owner, e.arena, empty, () -> GunnerBrain.stop(m, p), () -> {
                 FireControl.observeLoadout(level, e, m, g);
                 return FireControl.startIndependentFieldReload(level, e, m, p, now);
