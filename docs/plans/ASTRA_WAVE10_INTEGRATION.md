@@ -49,3 +49,12 @@ R6真实链（[ASTRA_WAVE9_INTEGRATION.md](ASTRA_WAVE9_INTEGRATION.md)）：旧p
 - `TEAM_COMMAND_GAP=345`全红`3f16a8`：有弹91/UNFIT254。`TEAM_RECOVERY_SCAN=81`：红`ENDPOINT_FILTERED=1`、蓝`NO_ADJACENT=80`。未证明到达或终局改善。
 - P3本局无offer事件，真实侧探出弹0；P4 `PROXIMITY_SCAN=178`全远距（OPEN92/NO_CAPTAIN86），CQB全0。
 - 无新代码，JAR789666/E7AB992E…不变；未推送/未部署、无Java残留。目标active继续等待真实窗口。
+
+## 6. 新目标Round9／256回归：仍无GRANT
+
+原始日志：[newgoal-r10-finalwait-no-grant-8715.log](../astra/newgoal-r10-finalwait-no-grant-8715.log)。同一f1d1468/JAR789666/E7AB992E…，三开关、line_infantry镜像，红`084f32`蓝`504f10`，约426s到开战约8715tick手动停，无自然终局：红6蓝4、红99.72/168蓝43.50/168、红114发21中蓝111发11中；FIRE225/TEAM_SHOT154/DAMAGE61/DEATH4。
+
+- `OPEN_RELOAD_REQUEST=8, GRANT=0`：全红CAPTAIN `084f32 UNSAFE_ROUTE cover=UNAVAILABLE safe=false`；无GRANT/RETURN/SUCCESSOR，新等待修订仍未实机执行。
+- `TEAM_COMMAND_GAP=348`全蓝`504f10`：有弹97/空匣85/UNFIT166。`TEAM_RECOVERY_SCAN=79`全红`NO_ADJACENT`，未证明到达或终局改善。
+- P3 `OFFER_REJECTED=14`：7次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`、7次`PINNED`；无接受/实弹出弹。P4 `PROXIMITY_SCAN=177`全远距（OPEN91/NO_CAPTAIN86），CQB全0。
+- 无新代码，仅追加证据；未推送/未部署、无Java残留。新目标active，继续等待真实合法窗口。
