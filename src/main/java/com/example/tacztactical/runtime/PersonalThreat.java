@@ -73,6 +73,8 @@ final class PersonalThreat {
         var contacts = new ArrayList<ThreatPriority.Contact>();
         var samples = new ArrayList<Sight>();
         int checked = 0, visible = 0, inView = 0, peripheral = 0, detectable = 0, confirmed = 0;
+        // One scan only. Never feed diagnostic counts into history, targeting or fire control.
+        var rejects = watch >= 0 && scan ? new OverwatchOpportunity.PeripheralRejects() : null;
         if (scan) history.values().removeIf(s -> !s.fresh(now));
         // Four rotating roster slots per scan, plus the existing aim every tick, even between scans.
         for (int i = 0; i < roster.size(); i++) {
@@ -86,7 +88,7 @@ final class PersonalThreat {
             Vec3 delta = enemy.getEyePosition().subtract(p.getEyePosition());
             boolean side = !Perception.inView(look, delta);
             if (side) {
-                if (!OverwatchOpportunity.peripheral(watch, look, delta, p.distanceToSqr(enemy))) continue;
+                if (!OverwatchOpportunity.peripheral(watch, look, delta, p.distanceToSqr(enemy), rejects)) continue;
                 peripheral++;
             } else inView++;
             double visibility = Perception.visibility(level, enemy);
@@ -119,7 +121,9 @@ final class PersonalThreat {
                 nextScanTrace = now + 16;
                 TacticalTrace.log(level, e, m, "TEAM_WATCH_NO_PICK", "plan", watch, "fullRange", fullRange,
                         "range", range, "checked", checked, "visible", visible, "inView", inView,
-                        "detectable", detectable, "clear", contacts.size(), "confirmed", confirmed, "peripheral", peripheral);
+                        "detectable", detectable, "clear", contacts.size(), "confirmed", confirmed, "peripheral", peripheral,
+                        "sideFar", rejects.tooFar, "sideBack", rejects.behind,
+                        "sideVert", rejects.vertical, "sideDeg", rejects.degenerate);
             }
             if (held != null) TacticalTrace.log(level, e, m, "PERSONAL_RELEASE", "previous", TacticalTrace.code(held));
             held = null;

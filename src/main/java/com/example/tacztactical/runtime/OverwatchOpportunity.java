@@ -70,12 +70,48 @@ final class OverwatchOpportunity {
         return capacity > 0 && loaded > 6 && 3L * (loaded - 1) >= capacity;
     }
 
-    /** Only after visible() succeeds. Extend the old cone to the sides, never behind the head.
-     * Check horizontal facing separately so looking up/down cannot expose the rear hemisphere. */
+    enum Peripheral { ALLOW, NON_WATCH, TOO_FAR, DEGENERATE, BEHIND, VERTICAL }
+
+    /** First failed gate after visible() and outside the normal cone. Preserve short-circuit order
+     * and the original positive comparisons (including rejection of unordered values). */
+    static Peripheral classifyPeripheral(long watch, Vec3 look, Vec3 delta, double distanceSquared) {
+        if (watch < 0) return Peripheral.NON_WATCH;
+        if (!(distanceSquared > 0)) return Peripheral.DEGENERATE;
+        if (distanceSquared > PERIPHERAL_RANGE * PERIPHERAL_RANGE) return Peripheral.TOO_FAR;
+        if (!(look.horizontalDistanceSqr() > 1.e-6 && delta.horizontalDistanceSqr() > 1.e-6)) {
+            return Peripheral.DEGENERATE;
+        }
+        // Pitch must not expose the rear hemisphere, even with a positive 3D dot.
+        double horizontal = look.x * delta.x + look.z * delta.z;
+        if (!(horizontal >= 0)) return horizontal < 0 ? Peripheral.BEHIND : Peripheral.DEGENERATE;
+        double dot = look.dot(delta);
+        if (!(dot >= 0)) return dot < 0 ? Peripheral.VERTICAL : Peripheral.DEGENERATE;
+        return Peripheral.ALLOW;
+    }
+
+    /** Observation only: a watch scan counts rejections, never contacts or shot receipts. */
+    static final class PeripheralRejects {
+        int tooFar, behind, vertical, degenerate;
+
+        private void observe(Peripheral result) {
+            switch (result) {
+                case TOO_FAR -> tooFar++;
+                case BEHIND -> behind++;
+                case VERTICAL -> vertical++;
+                case DEGENERATE -> degenerate++;
+                case ALLOW, NON_WATCH -> { } // Admission already has a counter; non-watch never logs.
+            }
+        }
+    }
+
     static boolean peripheral(long watch, Vec3 look, Vec3 delta, double distanceSquared) {
-        return watch >= 0 && distanceSquared > 0 && distanceSquared <= PERIPHERAL_RANGE * PERIPHERAL_RANGE
-                && look.horizontalDistanceSqr() > 1.e-6 && delta.horizontalDistanceSqr() > 1.e-6
-                && look.x * delta.x + look.z * delta.z >= 0 && look.dot(delta) >= 0;
+        return peripheral(watch, look, delta, distanceSquared, null);
+    }
+
+    static boolean peripheral(long watch, Vec3 look, Vec3 delta, double distanceSquared, PeripheralRejects rejects) {
+        var result = classifyPeripheral(watch, look, delta, distanceSquared);
+        if (rejects != null) rejects.observe(result);
+        return result == Peripheral.ALLOW;
     }
 
     private static boolean peripheralSample(ThreatPriority.Contact c) {
