@@ -6,6 +6,7 @@ import com.example.tacztactical.integration.animation.GunnerAnimation.Intent;
 import com.example.tacztactical.integration.animation.GunnerAnimation.Side;
 import com.example.tacztactical.integration.animation.GunnerAnimation.Snapshot;
 import com.example.tacztactical.network.GunnerAnimationPayload;
+import com.example.tacztactical.runtime.OpenProne;
 import com.tacz.guns.api.entity.IGunOperator;
 import com.tacz.guns.api.event.common.GunFirePostEvent;
 import com.tacz.guns.api.item.IGun;
@@ -56,6 +57,7 @@ public final class GunnerAnimationServer {
     }
 
     public static void register(IEventBus bus) {
+        OpenProne.register(bus);
         bus.addListener(GunnerAnimationServer::firePost);
         bus.addListener(GunnerAnimationServer::start);
         bus.addListener(GunnerAnimationServer::stop);
@@ -105,7 +107,7 @@ public final class GunnerAnimationServer {
         }
         Side leaning = side == null || phase == null ? Side.CENTER
                 : side == CoverTactics.Side.LEFT ? Side.LEFT : Side.RIGHT;
-        boolean prone = gun.isCrawling && !mob.isSwimming();
+        boolean prone = OpenProne.active(mob) || gun.isCrawling && !mob.isSwimming();
         Snapshot state = track.timeline.update(now, intent, prone, leaning, gun.reloadStateType.isReloading());
         publish(level, mob, track, state);
     }

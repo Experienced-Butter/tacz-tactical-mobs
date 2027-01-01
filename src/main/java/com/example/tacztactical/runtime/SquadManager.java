@@ -311,7 +311,10 @@ final class SquadManager extends SavedData {
                     if (member.perceptionTask != 0) unloaded(member);
                     if (p != null) {
                         if (budget > 0 && (e.waiting() || e.paused())) {
-                            if (!member.hazards.avoid(level, e, member, p, now)) GunnerBrain.guard(level, e, member, p, now);
+                            if (!member.hazards.avoid(level, e, member, p, now)) {
+                                GunnerBrain.guard(level, e, member, p, now);
+                                OpenProne.prepare(level, e, member, p, now);
+                            } else OpenProne.release(p);
                         }
                         else GunnerBrain.halt(member, p);
                         member.missingSince = -1;
@@ -333,6 +336,7 @@ final class SquadManager extends SavedData {
                         member.nextGuard = 0;
                     }
                     if (member.hazards.avoid(level, e, member, p, now)) {
+                        OpenProne.release(p);
                         if (e.arena) {
                             e.conflict.interrupt(level, e, member, now);
                             e.phase.interrupt(level, e, member);
@@ -344,6 +348,7 @@ final class SquadManager extends SavedData {
                         continue;
                     }
                     if (member.needsDraw && !e.conflict.evacuating(member.id) && !e.phase.exposing(member.id)) {
+                        OpenProne.release(p);
                         if (member.peek != null) member.peek.cancel(level, e, member, p, now, "draw", false);
                         if (now < member.nextDraw) {
                             GunnerAnimationServer.tick(level, e.id, member.id, p, now, null, null);
@@ -370,7 +375,9 @@ final class SquadManager extends SavedData {
                             }
                         });
                     }
+                    OpenProne.prepare(level, e, member, p, now);
                     GunnerBrain.tick(level, e, member, p, now, index);
+                    OpenProne.finish(e, member, p);
                 }
                 if (p != null) {
                     PeekController peek = active && e.arena ? member.peek : null;

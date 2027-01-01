@@ -2,6 +2,7 @@ package com.example.tacztactical.client.animation;
 
 import com.example.tacztactical.integration.animation.GunnerAnimation;
 import com.example.tacztactical.network.GunnerAnimationPayload;
+import com.example.tacztactical.runtime.OpenProne;
 import com.mojang.logging.LogUtils;
 import com.tacz.guns.api.item.IGun;
 import net.minecraft.client.Minecraft;
@@ -26,7 +27,6 @@ import java.util.UUID;
 public final class ClientAnimationStore {
     private record Entry(GunnerAnimationPayload packet, long received) {}
     private static final Map<UUID, Entry> ENTRIES = new HashMap<>();
-    private static boolean enabled;
 
     private ClientAnimationStore() {}
 
@@ -54,11 +54,9 @@ public final class ClientAnimationStore {
                 return new PillagerRenderer(context);
             }
         });
-        enabled = true;
     }
 
     public static void receive(GunnerAnimationPayload packet) {
-        if (!enabled) return;
         ClientLevel level = Minecraft.getInstance().level;
         if (level == null || !packet.dimension().equals(level.dimension().location())
                 || !(level.getEntity(packet.entityId()) instanceof Pillager mob)
@@ -67,6 +65,7 @@ public final class ClientAnimationStore {
         if (old != null && packet.version() <= old.packet.version()) return;
         // Retain a short-lived version tombstone on removal, never the entity or a player reference.
         ENTRIES.put(packet.entityUuid(), new Entry(packet, level.getGameTime()));
+        OpenProne.mirror(mob, packet.snapshot() != null && packet.snapshot().prone());
     }
 
     private static GunnerAnimation.Pose pose(Pillager mob, float partial) {

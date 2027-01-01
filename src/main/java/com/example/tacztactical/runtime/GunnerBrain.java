@@ -52,9 +52,9 @@ final class GunnerBrain {
             if (sighted && m.role == Role.SNIPER) {
                 stop(m, p);
                 look(p, m.sight);
-                stance(m, p, true, true);
+                stance(m, p, true, e.environment.kind() != EnvironmentKind.OPEN);
             } else {
-                stance(m, p, false, m.role == Role.BOUNTY_HUNTER);
+                stance(m, p, false, m.role == Role.BOUNTY_HUNTER && e.environment.kind() != EnvironmentKind.OPEN);
                 if (m.role != Role.BOUNTY_HUNTER && now >= m.nextMove) {
                     m.nextMove = now + 70 + p.getRandom().nextInt(50);
                     move(level, e, m, p, e.anchor.add(p.getRandom().nextInt(11) - 5, 0, p.getRandom().nextInt(11) - 5), false);
@@ -125,7 +125,8 @@ final class GunnerBrain {
         boolean movingFire = !stationary && m.movement == MovementState.WALK && now >= m.relocateUntil
                 && m.role != Role.MACHINE_GUNNER && !m.role.needsWarningShot();
         boolean aim = sighted && (directFire || movingFire);
-        stance(m, p, aim, m.role.needsWarningShot() && stationary && contact.distanceToSqr(p.position()) > 12 * 12);
+        stance(m, p, aim, e.environment.kind() != EnvironmentKind.OPEN && m.role.needsWarningShot()
+                && stationary && contact.distanceToSqr(p.position()) > 12 * 12);
         if (!aim) {
             m.aimSince = -1;
             m.burst = 0;
@@ -598,6 +599,7 @@ final class GunnerBrain {
     }
 
     static void halt(Encounter.Member m, Pillager p) {
+        OpenProne.release(p);
         stop(m, p);
         stance(m, p, false, false);
         m.forgetContact();
