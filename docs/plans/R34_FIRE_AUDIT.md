@@ -35,3 +35,13 @@ r34 467 tick，蓝余血 143.35。按事件字段精确计数，FIRE 226，TEAM_
 `TEAM_WATCH_BLOCKED`：私有 HOLD 在前置结构守卫之后的 RECENT_HIT（hurtRemaining）、NO_REPORT 或 LIVE_FLOOR（组合失败，非必然缺回执）。`TEAM_WATCH_NO_PICK`：实际扫描但无选择，报告本次 checked → visible → inView → detectable → clear → confirmed 的计数及 fullRange、range；visible 同时含射程和 LOS 等，clear 减少也不能直接认定是哪种阻挡。两类各自每成员最多每 16 tick 一条，不读额外坐标，不多发射线，不代表尝试或实弹。早于观测点的拒绝及限频期间可以无日志。
 
 独立工作树执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`，首轮 exit 0，BUILD SUCCESSFUL 36s，7 tasks executed；JUnit XML 141 套件 867 测试，失败/错误/跳过均 0，含新增 2 项。`build/libs/tacztactical-0.1.0-alpha.1.jar` 876004 字节。保留原有 Gradle/API 弃用警告。未启动游戏；测试验证时序上界与候选安全边界，不模拟原场景或预测胜率。
+
+## 第二轮反证审查
+
+对首轮 5d5c1c2 的两个运行时改点复核：受击、报告与 LIVE 保底仍以原条件短路；扫描仍只在通过原有 visible 后才做 inView，使用已有射线结果计数，不读取被拒绝者的新坐标或加入候选。新增时钟仅影响日志，未改变扫描、持有、心跳、预算、最低火力、权威、轮换、短枪支援、防穿越或换弹。没有发现应放宽 HEALTH、EMPTY、超距、不可见或友军挡线的依据。不能把 416e07 在正式计划中的受击结论外推到无计划时段或整场败因。
+
+补测 12 tick 的历史样本：当先前距离为 32 的下一可表示浮点数而当前射程为 32 时，时间确认仍真，但 close 和全程候选都拒绝新选；恰为 32 可以入选，13 tick 则再拒绝。这里用合成样本验证边界，不声称 r34 环境曾切换。因此 `confirmed` 只表示时间上存在第二样本，不是选中，更不是实弹。
+
+主线复测建议：按 squad/member/plan/tick 联查 TEAM_ASSIGN、TEAM_MEMBER_READINESS、DAMAGE、其他保底枪的 TEAM_SHOT 与两个新事件。RECENT_HIT 对照 hurtRemaining；LIVE_FLOOR 即使有回执也须复核该枪的姿态与当前射线。NO_PICK 中 checked>visible 不一定是墙，visible>inView 才表示视角筛除；detectable>clear 表示没有合格瞄准点，需更多射线证据才可归因友军。持续 clear>0、confirmed=0 再核验同一候选能否在 2–12 tick 内复见；confirmed>0 还须核验历史距离与相对优先级。PERSONAL_RETARGET / TEAM_WATCH_CONTACT 仅代表选择和举枪；只按同成员实际 FIRE 统计射击，私射不能补正式 TEAM_SHOT。限频采样未出现不能作反证。
+
+同一命令第二轮 exitCode=0，BUILD SUCCESSFUL 31s，7 tasks executed；JUnit XML 141 套件 868 测试（本类 3 项），失败/错误/跳过均 0；同名 JAR 876004 字节。本轮未启动游戏，新增日志仍待主线实机验证。

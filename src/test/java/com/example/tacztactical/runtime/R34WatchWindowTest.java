@@ -35,4 +35,21 @@ class R34WatchWindowTest {
                 List.of(new ThreatPriority.Contact(enemy, second, first, false))));
         assertNull(OverwatchOpportunity.choose(648025, 32, enemy, List.of(valid)));
     }
+
+    @Test void temporalConfirmationDoesNotAuthorizeAFirstSampleOutsideTheCurrentEnvelope() {
+        UUID enemy = new UUID(0, 2);
+        var focus = new ThreatPriority.Sample(45, 112);
+        var sight = new ThreatPriority.Sample(19, 112);
+        // An earlier observation made under a longer envelope can still be temporally fresh.
+        var outside = new ThreatPriority.Contact(enemy, sight, new ThreatPriority.Sample(Math.nextUp(32d), 100), true);
+        assertTrue(outside.confirmed(112));
+        assertNull(OverwatchOpportunity.close(112, 32, focus, null, -1, List.of(outside)));
+        assertNull(OverwatchOpportunity.choose(112, 32, null, List.of(outside)));
+        var edge = new ThreatPriority.Contact(enemy, sight, new ThreatPriority.Sample(32, 100), true);
+        assertEquals(enemy, OverwatchOpportunity.close(112, 32, focus, null, -1, List.of(edge)));
+        assertEquals(enemy, OverwatchOpportunity.choose(112, 32, null, List.of(edge)));
+        var stale = new ThreatPriority.Contact(enemy, sight, new ThreatPriority.Sample(32, 99), true);
+        assertNull(OverwatchOpportunity.close(112, 32, focus, null, -1, List.of(stale)));
+        assertNull(OverwatchOpportunity.choose(112, 32, null, List.of(stale)));
+    }
 }
