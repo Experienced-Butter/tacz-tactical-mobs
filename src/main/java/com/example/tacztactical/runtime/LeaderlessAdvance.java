@@ -103,7 +103,7 @@ final class LeaderlessAdvance {
         p.getLookControl().setLookAt(report.x, report.y, report.z, 30, 25);
         if (step == Step.RESURVEY) {
             GunnerBrain.stop(m, p);
-            if (!m.terrain.move(level, e, m, p, goal, MovementState.WALK)) return false;
+            if (!m.terrain.move(level, e, m, p, goal, transferMode())) return false;
             legs.put(m.id, new Leg(e.target, goal, now));
             TacticalTrace.log(level, e, m, e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
                     "focus", TacticalTrace.code(e.target),
@@ -111,4 +111,7 @@ final class LeaderlessAdvance {
         } else m.terrain.tick(level, e, m, p, now, true);
         return m.terrain.owns(goal); // tick can revoke the route on a map change or a skipped tick.
     }
+
+    /** A long gun out of range transfers by RUN; WALK without a real moving shot is never a transfer. */
+    static MovementState transferMode() { return MovementState.RUN; }
 }

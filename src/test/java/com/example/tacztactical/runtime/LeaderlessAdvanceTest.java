@@ -1,6 +1,7 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.WeaponCategory;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
@@ -99,5 +100,11 @@ class LeaderlessAdvanceTest {
         assertFalse(emptyReload(RIFLEMAN, null, 0));
         assertFalse(emptyReload(RIFLEMAN, WeaponCategory.CLOSE, 0));
         assertFalse(emptyReload(ASSAULTER, ASSAULTER.defaultWeapon(), 0));
+    }
+
+    @Test void outOfRangeLongGunTransferUsesRealRunRatherThanWalkingWithoutFire() {
+        assertEquals(MovementState.RUN, transferMode());
+        assertTrue(transferMode().speedMultiplier() > MovementState.WALK.speedMultiplier());
+        assertFalse(transferMode().canShoot());
     }
 }
