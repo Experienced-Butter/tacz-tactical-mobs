@@ -146,7 +146,15 @@ final class LeaderlessAdvance {
         var leg = legs.get(m.id);
         var step = leg == null ? Step.RESURVEY : leg.step(e.target, now, m.terrain.transferring(leg));
         if (step == Step.RELEASE) return false;
+        // Only the verified lone captain can reach this method without a support role.
+        var limits = m.role == Role.CAPTAIN ? LongGunStandoff.FREE
+                : LongGunStandoff.capture(level, e, m, feet, report, range);
         var goal = step == Step.RESURVEY ? GunnerBrain.searchGoal(map, p.blockPosition(), waypoint) : leg.goal();
+        if (goal != null && !limits.permits(goal)) {
+            if (TacticalTrace.enabled()) TacticalTrace.log(level, e, m, "LONG_GUN_HOLD", "stage", step,
+                    "pos", feet, "goal", goal, "buffer", limits.radius(), "reports", limits.reports().size());
+            return false;
+        }
         if (!validGoal(feet, goal, report) || !arena.terrainCovers(goal) || !Perception.loadedBetween(level, feet, goal)
                 || !HazardSensor.cool(level, BlockPos.containing(goal))) return false;
 
@@ -164,6 +172,7 @@ final class LeaderlessAdvance {
                     "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
         } else m.terrain.tick(level, e, m, p, now, true);
         if (!m.terrain.transferring(leg)) return false;
+        if (!m.terrain.within(limits, p.getNavigation().getPath())) return false;
         if (now - leg.started() == 8 && TacticalTrace.enabled())
             TacticalTrace.log(level, e, m, "TRANSFER_GAIT", "movement", m.movement, "sprint", p.isSprinting(),
                     "turning", m.runTurning, "navDone", p.getNavigation().isDone(), "pos", feet, "goal", goal);

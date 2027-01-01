@@ -202,8 +202,9 @@ final class OpenLineDirector {
         var captain = e.captain == null ? null : SquadManager.loaded(level, e, e.captain);
         var nav = p.getNavigation();
         var old = issued.remove(m.id);
+        var gun = TaczGunAdapter.snapshot(p).orElse(null);
         if (goal == null || !free(m, p, now) || !commanded(e, now) || captain == null || !captain.isAlive()
-                || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p)) || !armed(p)
+                || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p)) || gun == null || gun.loadedRounds() <= 0
                 || e.lastSeen == null || p.getBlockY() != goal.getY()
                 || p.position().distanceToSqr(Vec3.atBottomCenterOf(goal)) > 16 * 16) {
             if (old != null && old == nav.getPath()) nav.stop();
@@ -215,7 +216,14 @@ final class OpenLineDirector {
             if (old != null && old == nav.getPath()) GunnerBrain.stop(m, p);
             return !e.arena; // Preserve a natural HOLD; the arena owner still runs self-defence.
         }
-        if (old != null && old == nav.getPath() && !old.isDone() && goal.equals(old.getTarget())
+        var limits = LongGunStandoff.support(m.role, Perception.classify(gun.gunId().toString()))
+                ? LongGunStandoff.capture(level, e, m, p.position(), e.lastSeen, FireControl.range(m.role, e.environment))
+                : LongGunStandoff.FREE;
+        if (!limits.permits(Vec3.atBottomCenterOf(goal))) {
+            if (old != null && old == nav.getPath()) nav.stop();
+            return blocked(m.id);
+        }
+        if (old != null && old == nav.getPath() && !old.isDone() && goal.equals(old.getTarget()) && limits.permitsPath(old)
                 && flat(level, old.getNextNodePos(), 1)) {
             issued.put(m.id, old);
             return true;
@@ -224,7 +232,7 @@ final class OpenLineDirector {
         if (!flat(level, p.blockPosition(), 1) || !clear(level, p, p.blockPosition(), e.lastSeen)) return blocked(m.id);
         var path = nav.createPath(goal, 0);
         if (path == null || !path.canReach() || path.isDone() || path.getNodeCount() > 24
-                || !goal.equals(path.getNodePos(path.getNodeCount() - 1))) return blocked(m.id);
+                || !goal.equals(path.getNodePos(path.getNodeCount() - 1)) || !limits.permitsPath(path)) return blocked(m.id);
         for (int i = 0; i < path.getNodeCount(); i++) {
             var node = path.getNodePos(i);
             if (node.getY() != goal.getY() || !flat(level, node, 1)) return blocked(m.id);

@@ -47,6 +47,11 @@ final class TerrainWalker {
         return transferring(transfer) && route != null && !escaping && failures == 0;
     }
 
+    /** The transfer owner also checks a short recovery step, which has no vanilla path. */
+    boolean within(LongGunStandoff limits, Path path) {
+        return (shortStep == null || limits.permits(Vec3.atBottomCenterOf(shortStep.to()))) && limits.permitsPath(path);
+    }
+
     void reset() {
         map = null;
         route = null;
