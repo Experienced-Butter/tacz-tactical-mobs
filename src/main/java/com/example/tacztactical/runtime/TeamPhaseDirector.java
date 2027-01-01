@@ -2757,7 +2757,7 @@ final class TeamPhaseDirector {
         else if (m.aimSince < 0) m.aimSince = now;
     }
 
-    private boolean spareWatch(Encounter e, Encounter.Member m, Pillager p, long now) {
+    private boolean spareWatch(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!opportunity.available(plan, m.id, m.role, now) || emergency || !currentPlan(e) || m.id.equals(issuer)
                 || extra != null || exposure != null || rejoin != null || open != null && open.active() != null
                 || preparation.order() != null || recoveryMove.active() != null || prepareAborted == now || recoveryEnded == now
@@ -2765,12 +2765,12 @@ final class TeamPhaseDirector {
         // Use only a fresh reported point for the range test, never a hidden enemy's coordinates.
         var seen = e.cover.observed(e.target, now, FRESH);
         return seen != null && p.getEyePosition().distanceTo(new Vec3(seen.x(), seen.y(), seen.z()))
-                > FireControl.range(m.role, e.environment);
+                > FireControl.range(m.role, e.environment) && covered(level, e, null, now);
     }
 
     /** Idle self-defence or a single spare watch rifle. Neither can fulfil a plan's floor. */
-    boolean mayDefend(Encounter e, Encounter.Member m, Pillager p, long now) {
-        return managed && (localRecovery() && plan == null && order(m.id) == null || spareWatch(e, m, p, now))
+    boolean mayDefend(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        return managed && (localRecovery() && plan == null && order(m.id) == null || spareWatch(level, e, m, p, now))
                 && understudy.order() == null
                 && !openReloading(m.id) && !rejoining(m.id) && !exposing(m.id) && !m.id.equals(extra)
                 && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id) && !longGuns.active(m.id)
@@ -2783,12 +2783,14 @@ final class TeamPhaseDirector {
     }
 
     private boolean defend(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
-        if (!mayDefend(e, m, p, now)) return false;
+        if (plan != null && !m.defence.watchDue(plan.issuedAt(), now, m.slot)) return false;
+        if (!mayDefend(level, e, m, p, now)) return false;
         var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!operable(m, g) || g.loadedRounds() <= 0) return false;
         if (plan != null && (!OverwatchOpportunity.spare(g.loadedRounds(), g.capacity())
-                || !g.gunId().toString().equals(weapons.get(m.id)) || !ready(m, p, g, now)
-                || direct(level, e, m, p) || !covered(level, e, null, now))) return false;
+                || !g.gunId().toString().equals(weapons.get(m.id))
+                || !ready(m, p, g, now) && !m.defence.tracking(plan.issuedAt(), now)
+                || direct(level, e, m, p))) return false;
         var sight = m.defence.select(level, e, m, p, now, plan == null ? -1 : plan.issuedAt());
         if (sight == null) return false;
         if (plan != null && opportunity.claim(plan, m.id)) TacticalTrace.log(level, e, m, "TEAM_WATCH_CONTACT",

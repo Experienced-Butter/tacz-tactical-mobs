@@ -20,6 +20,16 @@ final class PersonalThreat {
     private long watchPlan = -1;
     long aimSince = -1;
 
+    // A cooling rifle may keep looking at a continuously verified contact, not acquire a new aim
+    // from scratch. The trigger still requires canFire, native cooldown and the scheduled nextShot.
+    boolean tracking(long plan, long now) {
+        return watchPlan == plan && held != null && lastTick == now - 1;
+    }
+
+    boolean watchDue(long plan, long now, int slot) {
+        return tracking(plan, now) || Math.floorMod(now + slot, 4) == 0;
+    }
+
     boolean owns(Sight sight, long now) {
         return lastTick == now && held != null && held.equals(sight.target().getUUID())
                 && aimSince >= since && aimSince <= now;

@@ -91,4 +91,22 @@ class OverwatchOpportunityTest {
         assertFalse(OverwatchOpportunity.spare(11, 31));
         assertFalse(OverwatchOpportunity.spare(11, 0));
     }
+
+    @Test void formalFloorAndPhysicalGatesRemainInFrontOfPrivateWatch() throws Exception {
+        var plan = hold(100, 48, order(CLOSE_FIRE, 0));
+        assertFalse(watch.available(plan, a, Role.RIFLEMAN, 110));
+        String director = java.nio.file.Files.readString(java.nio.file.Path.of(
+                "src/main/java/com/example/tacztactical/runtime/TeamPhaseDirector.java"));
+        int privateGate = director.indexOf("private boolean spareWatch(");
+        int defend = director.indexOf("private boolean defend(", privateGate);
+        int execute = director.indexOf("boolean execute(ServerLevel", defend);
+        assertTrue(privateGate >= 0 && defend > privateGate && execute > defend);
+        String gate = director.substring(privateGate, defend);
+        for (String required : new String[]{"currentPlan(e)", "still(m, p)", "covered(level, e, null, now)",
+                "FireControl.range(m.role, e.environment)"}) assertTrue(gate.contains(required), required);
+        String fire = director.substring(defend, execute);
+        for (String required : new String[]{"operable(m, g)", "g.loadedRounds() <= 0", "ready(m, p, g, now)",
+                "direct(level, e, m, p)", "FireControl.firePersonal("}) assertTrue(fire.contains(required), required);
+        assertFalse(fire.contains("recordShot("));
+    }
 }
