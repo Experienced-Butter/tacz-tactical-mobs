@@ -5,16 +5,16 @@ import com.example.tacztactical.core.cover.CoverTactics.Point;
 import com.example.tacztactical.core.cover.CoverTactics.Sight;
 
 /** Bounded Amanatides-Woo traversal. Crossing an edge/corner advances all tied axes at once. */
-final class VoxelRay {
+public final class VoxelRay {
     private static final int MAX_CROSSINGS = 512;
     private static final double INF = Double.POSITIVE_INFINITY;
     private static final Hit UNKNOWN = new Hit(Sight.UNKNOWN, 0, 0);
     private static final Hit CLEAR = new Hit(Sight.CLEAR, 0, 0);
 
     private VoxelRay() {}
-    record Hit(Sight sight, int x, int z) {}
+    public record Hit(Sight sight, int x, int z) {}
 
-    static Hit trace(Field field, Point from, Point to) {
+    public static Hit trace(Field field, Point from, Point to) {
         int x = floor(from.x()), y = floor(from.y()), z = floor(from.z());
         int ex = floor(to.x()), ey = floor(to.y()), ez = floor(to.z());
         long crossings = Math.abs((long) ex - x) + Math.abs((long) ey - y) + Math.abs((long) ez - z);
