@@ -158,6 +158,8 @@ final class TeamPhaseDirector {
             && recoveryMove.active() == null; }
     private final StalledFocusRecovery stalledFocus = new StalledFocusRecovery();
     private final LeaderlessAdvance longGuns = new LeaderlessAdvance();
+    private final NoPlanWindow noPlan = new NoPlanWindow();
+    private long refusedAt = -1;
 
     boolean canSearchAlternate(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         boolean free = localRecovery() && (e.captain == null || e.target != null && e.target.equals(noFireFocus))
@@ -1311,6 +1313,25 @@ final class TeamPhaseDirector {
 
     /** Return true only when the old allocator may offer a peek from the current station. */
     boolean update(ServerLevel level, Encounter e, TerrainMap map, long now, boolean cqb) {
+        boolean offerPeek = updatePlan(level, e, map, now, cqb);
+        var directive = e.directiveFor(now, e.captain != null);
+        noPlan.tick(now, e.captain, e.target, e.command, directive == null ? null : directive.tempo(),
+                offerPeek && e.arena && localRecovery() && e.target != null && e.target.equals(noFireFocus)
+                        && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
+                        && now >= e.holdUntil && now >= e.threatUntil && !e.waiting() && !e.paused(),
+                refusedAt == now);
+        longGuns.retain(e);
+        // CQB can consume the member tick before execute(). Revoke our route before that handoff.
+        if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
+            for (var m : e.members.values()) if (longGuns.active(m.id)) {
+                var p = SquadManager.loaded(level, e, m.id);
+                if (p != null) longGuns.release(m, p, evading.contains(m.id));
+            }
+        }
+        return offerPeek;
+    }
+
+    private boolean updatePlan(ServerLevel level, Encounter e, TerrainMap map, long now, boolean cqb) {
         emergency = cqb;
         recovering = false;
         recoveryReload = false;
@@ -1448,7 +1469,7 @@ final class TeamPhaseDirector {
             recovering = recoveryReload = e.target.equals(noFireFocus);
             return recovering;
         }
-        retryAt = now + 5;
+        retryAt = now + NoPlanWindow.RETRY;
         var field = new CoverField(level, map);
         var choices = new HashMap<UUID, Candidate>();
         var samples = new ArrayList<Member>();
@@ -1523,6 +1544,7 @@ final class TeamPhaseDirector {
             if (rejoin != null) return false;
             if (repeatedSilence && !inspectArrival && tryRecovery(level, e, team, map, field, seen, samples, result, defensive, now))
                 return false;
+            if (result.status() == TeamPhasePlanner.Status.NO_ACTIVE_FIRE) refusedAt = now;
             recovering = recoveryReload = true;
             TacticalTrace.log(level, e, e.members.get(e.captain), "TEAM_RECOVERY", "reason", result.reason(),
                     "members", team.size(), "attempts", attempts);
@@ -1592,6 +1614,17 @@ final class TeamPhaseDirector {
                     "feet", a.destination().map(Destination::feet).orElse(null), "eta", a.destination().map(Destination::etaTicks).orElse(0));
         }
         return false;
+    }
+
+    private boolean baseGunFree(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (!noPlan.allows(now, e.captain, e.target, e.command) || !longGuns.hasRoom(m.id)
+                || m.role.needsWarningShot() && !m.warned || m.defence.aimSince >= 0) return false;
+        var captain = SquadManager.loaded(level, e, e.captain);
+        if (captain == null || !captain.isAlive() || !SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p)))
+            return false;
+        var directive = e.directiveFor(now, true);
+        return directive == null || directive.baseOfFireRoles().contains(m.role)
+                && !directive.maneuverRoles().contains(m.role);
     }
 
     private boolean offer(ServerLevel level, Encounter e, Map<UUID, Pillager> team, TerrainMap map, CoverField field,
@@ -2851,33 +2884,36 @@ final class TeamPhaseDirector {
             GunnerBrain.stop(m, p);
             return true;
         }
-        // Only an idle, disbanded arena member can own this walk. Release before handing back
-        // to an order, a hazard response, normal search, or the existing stationary shoot path.
-        if (longGuns.active(m.id) || e.captain == null && LeaderlessAdvance.wave(m.role, now, m.slot)) {
+        // A local walk never creates a duty. Recheck active legs between staggered surveys too.
+        if (longGuns.active(m.id) || LeaderlessAdvance.wave(m.role, now, m.slot)) {
             boolean free = managed && localRecovery() && e.arena && e.target != null && !e.paused() && !e.waiting()
                     && !e.withdrawing() && !e.reactingToFirstContact(now) && prepareAborted != now && recoveryEnded != now
                     && extra == null && exposure == null && rejoin == null && understudy.order() == null
                     && (open == null || open.active() == null) && !openReloading(m.id) && !rejoining(m.id)
                     && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id);
-            if (free && e.captain == null && !evading.contains(m.id) && !busyRecovery(m, now)) {
+            boolean independent = e.captain == null;
+            if (free && !evading.contains(m.id) && !busyRecovery(m, now)
+                    && (independent || baseGunFree(level, e, m, p, now))) {
                 var seen = e.cover.observed(e.target, now, FRESH);
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
-                if (g != null && p.isAlive() && !p.isNoAi() && fit(p)
+                if (independent && g != null && p.isAlive() && !p.isNoAi() && fit(p)
                         && LeaderlessAdvance.emptyReload(m.role, Perception.classify(g.gunId().toString()), g.loadedRounds())) {
                     GunnerBrain.stop(m, p);
                     FireControl.startIndependentFieldReload(level, e, m, p, now);
                     return true;
                 }
-                if (seen != null && e.lastSeen != null && g != null && LeaderlessAdvance.eligible(m.role,
-                        Perception.classify(g.gunId().toString()), e.captain, p.isAlive() && !p.isNoAi() && fit(p),
+                if (seen != null && e.lastSeen != null && g != null && LeaderlessAdvance.equipped(m.role,
+                        Perception.classify(g.gunId().toString()), p.isAlive() && !p.isNoAi() && fit(p),
                         ready(m, p, g, now), g.loadedRounds(),
                         now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition()), now, e.seenAt, FRESH)) {
                     var point = new Vec3(seen.x(), seen.y(), seen.z());
                     int range = FireControl.range(m.role, e.environment);
                     if (direct(level, e, m, p)) {
-                        if (longGuns.active(m.id)) TacticalTrace.log(level, e, m, "LEADER_GUN_ENGAGE",
+                        if (longGuns.active(m.id)) TacticalTrace.log(level, e, m, independent ? "LEADER_GUN_ENGAGE" : "NO_PLAN_IN_RANGE",
                                 "focus", TacticalTrace.code(e.target), "range", range, "pos", p.position());
-                    } else if (longGuns.walk(level, e, m, p, point, range, now)) return true;
+                    } else if ((independent || p.getEyePosition().distanceTo(point) > range
+                            && FireControl.laneFrom(level, e, p, p.getEyePosition(), point))
+                            && longGuns.walk(level, e, m, p, point, range, now)) return true;
                 }
             }
             longGuns.release(m, p, evading.contains(m.id));

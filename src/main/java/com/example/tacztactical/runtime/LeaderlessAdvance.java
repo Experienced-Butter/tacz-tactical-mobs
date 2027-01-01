@@ -42,8 +42,13 @@ final class LeaderlessAdvance {
 
     static boolean eligible(Role role, WeaponCategory weapon, UUID captain, boolean fit, boolean ready,
                             int rounds, boolean danger, long now, long observed, int freshness) {
+        return captain == null && equipped(role, weapon, fit, ready, rounds, danger, now, observed, freshness);
+    }
+
+    static boolean equipped(Role role, WeaponCategory weapon, boolean fit, boolean ready,
+                            int rounds, boolean danger, long now, long observed, int freshness) {
         return longGun(role) && weapon != null && weapon != WeaponCategory.CLOSE
-                && captain == null && fit && ready && rounds > 0 && !danger
+                && fit && ready && rounds > 0 && !danger
                 && ShortRangePolicy.fresh(now, observed, freshness);
     }
 
@@ -68,6 +73,10 @@ final class LeaderlessAdvance {
     }
 
     boolean active(UUID member) { return legs.containsKey(member); }
+
+    boolean hasRoom(UUID member) { return active(member) || legs.size() < 2; }
+
+    void retain(Encounter e) { legs.keySet().retainAll(e.members.keySet()); }
 
     void release(Encounter.Member m, Pillager p, boolean evading) {
         var leg = legs.remove(m.id);
@@ -96,7 +105,8 @@ final class LeaderlessAdvance {
             GunnerBrain.stop(m, p);
             if (!m.terrain.move(level, e, m, p, goal, MovementState.WALK)) return false;
             legs.put(m.id, new Leg(e.target, goal, now));
-            TacticalTrace.log(level, e, m, "LEADER_GUN_ADVANCE", "focus", TacticalTrace.code(e.target),
+            TacticalTrace.log(level, e, m, e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
+                    "focus", TacticalTrace.code(e.target),
                     "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
         } else m.terrain.tick(level, e, m, p, now, true);
         return m.terrain.owns(goal); // tick can revoke the route on a map change or a skipped tick.
