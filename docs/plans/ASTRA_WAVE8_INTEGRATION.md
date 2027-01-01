@@ -63,3 +63,14 @@
 - 第1局红`5fed7d`蓝`f13a7a`，约11051tick：红5蓝4、红89.91/168蓝76/168、红87发15中蓝120发14中；FIRE207/TEAM_SHOT189/DAMAGE53/DEATH5。日志[live-successor-v2-no-grant-11051.log](../astra/live-successor-v2-no-grant-11051.log)。`OPEN_RELOAD_REQUEST=41`：蓝MG `f13a7a NO_COVERAGE cover=UNAVAILABLE safe=true`12次、红RIFLEMAN `5fed7d UNSAFE_ROUTE cover=UNAVAILABLE safe=false`29次。`TEAM_COMMAND_GAP=434`全蓝`f13a7a`：有弹325/空匣107/UNFIT2。P2 `TEAM_RECOVERY_SCAN=103`全红`NO_ADJACENT`。P3 `OFFER_REJECTED=3`全`PINNED`，无接受/出弹。P4 `PROXIMITY_SCAN=225`全远距（OPEN117/NO_CAPTAIN108），CQB全0。
 - 第2局红`33a15e`蓝`c834c2`，约11058tick：红7蓝3、红121.47/168蓝46.25/168、红105发21中蓝93发8中；FIRE198/TEAM_SHOT156/DAMAGE55/DEATH4。日志[live-successor-v2-no-grant-11058.log](../astra/live-successor-v2-no-grant-11058.log)。`OPEN_RELOAD_REQUEST=38`：红`33a15e` MG36次、CAPTAIN2次，全`UNSAFE_ROUTE cover=UNAVAILABLE safe=false`。`TEAM_COMMAND_GAP=333`全蓝`c834c2`：有弹116/空匣108/UNFIT109。P2 `TEAM_RECOVERY_SCAN=102`全红`NO_ADJACENT`。P3 `OFFER_REJECTED=8`：2次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`+6次`PINNED`，无接受/出弹。P4 `PROXIMITY_SCAN=225`全远距（OPEN115/NO_CAPTAIN110），CQB全0。
 - 修订版dbe7467累计六局真实回归均无合法GRANT；前版a600b83显式启用五局中仅一局GRANT但队友/队长受伤导致租约在物理装填完成前撤销，未产生RETURN_START。因此两版共十一局显式successor启用没有可执行跨计划续行样本。自然窗口在当前固定实验场景中过稀，不能靠继续放宽门槛解决；不得声称任何实机改善。仍保留全套离线构建/测试、原始日志和限制作为交付，不推送/不部署。目标active，等待最后轮次处置。
+
+## 8. 用户重新授权继续后的新目标首局
+
+旧目标在24轮后blocked且无法resume；用户要求继续并手动删除旧目标后，新目标`goal-74f3d774-adfb-45eb-953c-ddf3de61f2cb`已active创建，验收标准保持不变。
+
+最新修订构建dbe7467/JAR788104/4AC01DED…，三开关显式启用，红`28ced6`蓝`7f73e7`，人工岛line_infantry镜像约546.5s到开战约11310tick手动停，无自然终局：红2蓝5、红48/168蓝69.25/168、红66发16中蓝141发19中；FIRE207/TEAM_SHOT170/DAMAGE65/DEATH7。日志[live-successor-v2-no-grant-11310.log](../astra/live-successor-v2-no-grant-11310.log)。
+
+- `OPEN_RELOAD_REQUEST=28, GRANT=0`：蓝步枪`7f73e7 HARD_COVER_FIRST cover=REACHABLE safe=false`25次、蓝MG同类3次。旧硬掩体可达优先仍正确生效；无GRANT/RETURN_SUCCESSOR。
+- `TEAM_COMMAND_GAP=763`：红`28ced6`有弹116/空匣107；蓝`7f73e7`有弹324/空匣108/UNFIT108。
+- `TEAM_RECOVERY_SCAN=4`：红`28ced6 PROBES=1, ENDPOINT_FILTERED=1`；蓝`7f73e7 NO_ADJACENT=2`。至少红队一采样attempt产生探路候选，但未据此声称到达/终局改善。
+- P3本局无offer接受/拒绝；P4 `PROXIMITY_SCAN=231`（OPEN12/NO_CAPTAIN219），CQB全0。无新Astra代码，修订版仍未获得可执行successor实机证据。
