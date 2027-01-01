@@ -1342,12 +1342,16 @@ final class TeamPhaseDirector {
             noFireFocus = null;
             return recovering;
         }
-        // A return may borrow only a live stationary plan. Never leave the member fire-blocked
-        // behind a recovery/preparation early return, or move while a sortie owns the floor.
-        boolean awaitingPlan = rejoin != null && rejoin.successor != null && plan == null
-                && now - rejoin.successor.expired() == 1 && now >= retryAt;
+        // A teammate may prepare a gun between HOLDs, but the returner remains stopped and unarmed.
+        boolean awaitingPlan = SUCCESSOR && e.arena && plan == null && rejoin != null && !rejoin.resumed
+                && rejoin.successor != null && rejoin.successor.canInspect(now, e.captain, team.keySet(), pinned)
+                && rejoin.focus.equals(e.target) && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
+                && rejoin.command.equals(e.squadCommand.id());
+        if (plan == null && rejoin != null && rejoin.successor != null && !awaitingPlan)
+            endRejoin(level, e, rejoin, rejoin.successor.waitExpired(now) ? "no_successor" : "successor_invalid", now);
         if (rejoin != null && ((plan == null ? !awaitingPlan : plan.phase() != HOLD_FIRE) || extra != null || exposure != null
-                || recoveryMove.active() != null || recoveryEnded == now || preparation.order() != null
+                || recoveryMove.active() != null || recoveryEnded == now
+                || preparation.order() != null && (!awaitingPlan || preparation.order().guns().containsKey(rejoin.member))
                 || prepareAborted == now || understudy.order() != null || open == null || open.active() != null))
             endRejoin(level, e, rejoin, "phase_unavailable", now);
         if (recoveryMove.active() != null) {
@@ -1400,10 +1404,15 @@ final class TeamPhaseDirector {
         var pending = preparation.order();
         if (pending != null && (!pending.valid(e.captain, e.target, now) || !pending.linked().equals(team.keySet())
                 || pinned)) {
+            if (rejoin != null) endRejoin(level, e, rejoin, "preparation_invalid", now);
             finishPreparation(level, e, now, pinned ? "pressure" : "deadline_roster_or_focus", false);
             return false;
         }
         if (now < retryAt) {
+            if (rejoin != null) {
+                updateRejoin(level, e, team, map, now);
+                return false;
+            }
             recovering = recoveryReload = e.target.equals(noFireFocus);
             return recovering;
         }
@@ -1458,16 +1467,19 @@ final class TeamPhaseDirector {
         boolean repeatedSilence = e.target.equals(noFireFocus);
         noFireFocus = plan == null ? e.target : null;
         if (plan == null) {
-            if (rejoin != null) endRejoin(level, e, rejoin, "no_successor", now);
+            if (rejoin != null) updateRejoin(level, e, team, map, now);
             if (pending != null) {
-                if (!candidates.entrySet().containsAll(pending.guns().entrySet()))
+                if (!candidates.entrySet().containsAll(pending.guns().entrySet())) {
+                    if (rejoin != null) endRejoin(level, e, rejoin, "preparation_invalid", now);
                     finishPreparation(level, e, now, "gun_pose_or_lane_lost", false);
-                else retryAt = now + 1;
+                } else retryAt = now + 1;
                 return false;
             }
             if (preparation.grant(result.status(), e.captain, e.target, team.keySet(), candidates, seen,
                     e.cover.visualTick(e.target), now)) {
                 var granted = preparation.order();
+                if (rejoin != null && granted.guns().containsKey(rejoin.member))
+                    endRejoin(level, e, rejoin, "preparation_conflict", now);
                 retryAt = now + 1;
                 for (var id : granted.guns().keySet()) e.members.get(id).aimSince = -1;
                 TacticalTrace.log(level, e, e.members.get(e.captain), "TEAM_PREPARE_GRANT", "focus", granted.focus(),
@@ -1475,6 +1487,8 @@ final class TeamPhaseDirector {
                         "area", granted.area(), "members", granted.guns().keySet());
                 return false;
             }
+            // Keep the normal planner's retry cadence; never launch local recovery during a paused return.
+            if (rejoin != null) return false;
             if (repeatedSilence && !inspectArrival && tryRecovery(level, e, team, map, field, seen, samples, result, defensive, now))
                 return false;
             recovering = recoveryReload = true;
@@ -1524,7 +1538,7 @@ final class TeamPhaseDirector {
         // Do not steer the planner or manufacture a suppressor. The freshly published duty
         // must already be non-fire, and the other members must own the entire floor.
         if (rejoin != null && rejoin.successor != null) {
-            if (!waiting || !acceptsSuccessor(e, team, pinned)
+            if (!waiting || plan.issuedAt() != now || !acceptsSuccessor(e, team, pinned)
                     || !current(plan, now, issuer, e.captain, focus, e.target, team.keySet())
                     || invalid(level, e, team, now) != null)
                 endRejoin(level, e, rejoin, "successor_ineligible", now);
@@ -2011,7 +2025,7 @@ final class TeamPhaseDirector {
             var duty = order(id);
             var shooter = entry.getValue();
             var receipt = coverShots.get(id);
-            if (receipt == null || openReloading(id) || id.equals(extra)
+            if (plan == null || receipt == null || openReloading(id) || id.equals(extra)
                     || !receipt.covers(next, c.resumed, c.member, id, duty, c.focus, plan.issuedAt(), now)
                     || !shooter.isAlive() || shotHands.get(id) != shooter.getMainHandItem()) continue;
             var ally = e.members.get(id);
@@ -2044,7 +2058,8 @@ final class TeamPhaseDirector {
         if (c.successor != null && now > c.successor.expired()
                 && c.successor.mayWait(c.resumed, c.started, now, c.travelled, gate, route)) {
             stopRejoin(level, e, c);
-            traceSuccessor(level, e, c, "WAIT_NEW_COVER", now);
+            if (plan == null) c.successor = c.successor.afterEmpty(now);
+            traceSuccessor(level, e, c, plan == null ? "WAIT_NEW_PLAN" : "WAIT_NEW_COVER", now);
             return;
         }
         if (decision != OpenReloadRejoinPolicy.Decision.MOVING) {
