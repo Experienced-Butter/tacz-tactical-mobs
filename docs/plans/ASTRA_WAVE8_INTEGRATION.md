@@ -83,3 +83,12 @@
 - `TEAM_COMMAND_GAP=442`全蓝`f763c5`：有弹330/空匣112。`TEAM_RECOVERY_SCAN=105`：红`4b16bc PROBES=1, NO_ADJACENT=104`；仅证明一次采样产生探路候选，未证明到达或终局改善。
 - P3 `OFFER_REJECTED=3`全`PINNED`，无接受/实弹；P4 `PROXIMITY_SCAN=229`全远距（OPEN119/NO_CAPTAIN110），CQB全0。
 - 无新代码提交，仅追加真实原始证据；无Java残留、未推送/未部署。新目标active，继续等待健康且无硬掩体优先、有独立新真实回执的合法窗口。
+
+## 10. 新目标Round 2／256回归
+
+原始日志：[newgoal-r2-no-grant-11096.log](../astra/newgoal-r2-no-grant-11096.log)。同一修订构建dbe7467/JAR788104/4AC01DED…，三开关、line_infantry镜像，红`f4c736`蓝`2aad7e`，约546s到开战约11096tick手动停，无自然终局：红4蓝5、红68.50/168蓝90.50/168、红91发14中蓝112发16中；FIRE203/TEAM_SHOT165/DAMAGE55/DEATH5。
+
+- `OPEN_RELOAD_REQUEST=22, GRANT=0`：全为蓝MG `2aad7e NO_COVERAGE cover=UNAVAILABLE safe=true`；`RETURN_*`及`OPEN_RELOAD_RETURN_SUCCESSOR=0`，修订直射支撑仍未实机执行。
+- `TEAM_COMMAND_GAP=976`：红`f4c736`有弹330/空匣106；蓝`2aad7e`有弹432/空匣108。`TEAM_RECOVERY_SCAN=2`：蓝`ENDPOINT_FILTERED=1, NO_ADJACENT=1`；未证明到达或自然终局改善。
+- P3 `OFFER_REJECTED=9`：6次`PINNED`、3次`APPROACH_RIGHT_HEAD_CLEAR|NOT_SINGLE_STEP`；无OFFER_ACCEPTED/TEAM_EXPOSURE射击，真实出弹仍0。P4 `PROXIMITY_SCAN=227`全远距（OPEN10/NO_CAPTAIN217），CQB全0。
+- 无新代码，仅原始证据与文档；未推送/未部署、无Java进程。新目标继续active。
