@@ -74,4 +74,29 @@ class ThreatPriorityTest {
         assertNull(pick(FAR, enemy(A, Double.NaN, 12), enemy(B, 0, 7)));
         assertNull(pick(new Sample(11, 100), enemy(A, 11, 12)));
     }
+
+    @Test void pointBlankFirstFrameStillRequiresRealSeparationAndACurrentSafeLane() {
+        var first = new Contact(A, new Sample(2, 100), null, true);
+        assertEquals(A, pick(new Sample(6, 100), first));
+        assertNull(pick(new Sample(3.99, 100), first));
+        assertNull(pick(new Sample(2, 100), first));
+        assertNull(pick(new Sample(1, 100), first));
+        assertNull(pick(FAR, new Contact(A, first.sight(), null, false)));
+        assertNull(pick(FAR, new Contact(A, new Sample(2, 99), new Sample(5, 95), true)));
+    }
+
+    @Test void fortyTicksOfCrowdedRerankingDoNotStealALiveAimButABlockerDoes() {
+        for (int tick = 100; tick < 140; tick++) {
+            var contacts = new java.util.ArrayList<Contact>();
+            for (int i = 2; i <= 16; i++) {
+                contacts.add(new Contact(new UUID(0, i), new Sample(8 + (tick + i) % 4, tick), null, true));
+            }
+            contacts.add(new Contact(A, new Sample(11, tick), null, true));
+            java.util.Collections.rotate(contacts, tick % 16);
+            assertEquals(A, ThreatPriority.choose(tick, 52, new Sample(40, tick), A, 100, contacts));
+        }
+        var blocked = new Contact(A, new Sample(11, 140), new Sample(12, 136), false);
+        var clear = new Contact(B, new Sample(12, 140), null, true);
+        assertEquals(B, ThreatPriority.choose(140, 52, new Sample(40, 140), A, 100, List.of(blocked, clear)));
+    }
 }

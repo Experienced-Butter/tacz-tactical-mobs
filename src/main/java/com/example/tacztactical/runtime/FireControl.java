@@ -320,7 +320,8 @@ final class FireControl {
 
     static Outcome firePersonal(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                                 PersonalThreat.Sight sight) {
-        if (sight == null || sight.tick() != now || !e.phase.mayDefend(e, m, p, now)) return Outcome.WAIT;
+        if (sight == null || sight.tick() != now || !e.phase.mayDefend(e, m, p, now)
+                || !m.defence.owns(sight, now) || sight.target().getUUID().equals(e.target)) return Outcome.WAIT;
         return fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD,
                 false, Integer.MAX_VALUE, sight);
     }

@@ -47,7 +47,9 @@ final class ThreatPriority {
             double distance = c.sight.distance;
             boolean closing = c.closing(now);
             if (distance > 12 && (!c.confirmed(now) || distance > (closing ? 24 : 20))) continue;
-            if (distance + (closing ? 3 : 5) > baseline) continue;
+            // At point blank a first sight at 2 vs 6 blocks must not need motion history.
+            // Keep the usual margin against similarly close targets and the existing hold below.
+            if (distance + (distance <= 3 ? 2 : closing ? 3 : 5) > baseline) continue;
             if (current != null && (distance + 4 > current.sight.distance
                     || now - since < HOLD && !(distance <= 6 && current.sight.distance >= 12))) continue;
             double rank = distance - (closing ? 2 : 0);

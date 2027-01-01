@@ -19,6 +19,11 @@ final class PersonalThreat {
     private long since, lastTick = -1;
     long aimSince = -1;
 
+    boolean owns(Sight sight, long now) {
+        return lastTick == now && held != null && held.equals(sight.target().getUUID())
+                && aimSince >= since && aimSince <= now;
+    }
+
     private static ThreatPriority.Sample original(ServerLevel level, Encounter e, Pillager p, long now, int range) {
         LivingEntity target = CombatTarget.resolve(level, e);
         if (Perception.visible(level, e, p, target, range)
