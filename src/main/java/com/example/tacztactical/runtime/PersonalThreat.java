@@ -20,6 +20,24 @@ final class PersonalThreat {
     private long since, lastTick = -1;
     private long watchPlan = -1;
     private long checkingSide = -1;
+    final RearAmbush rear = new RearAmbush();
+
+    /** Only called after this tick's own in-cone LOS and safe body lane. */
+    Sight closeSight(LivingEntity enemy, Vec3 point, double visibility, long now) {
+        UUID id = enemy.getUUID();
+        boolean continuous = watchPlan == -1 && id.equals(held) && lastTick == now - 1;
+        if (!continuous) {
+            aimSince = -1;
+            since = now;
+        }
+        watchPlan = -1;
+        held = id;
+        lastTick = now;
+        Vec3 center = enemy.getBoundingBox().getCenter();
+        double speed = continuous ? center.distanceTo(lastCenter) : 0;
+        lastCenter = center;
+        return new Sight(enemy, point, now, visibility, speed, false);
+    }
 
     boolean checkingSide(long now) { return checkingSide == now; }
     long aimSince = -1;

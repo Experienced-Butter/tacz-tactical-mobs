@@ -2911,6 +2911,11 @@ final class TeamPhaseDirector {
         var sight = m.defence.select(level, e, m, p, now, plan == null ? -1 : plan.issuedAt(), fullRange, acquire,
                 scope == WatchScope.NEAR_ONLY);
         if (sight == null) return false;
+        return engagePersonal(level, e, m, p, now, sight, acquire, fullRange);
+    }
+
+    boolean engagePersonal(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                           PersonalThreat.Sight sight, boolean acquire, boolean fullRange) {
         m.aimSince = -1;
         GunnerBrain.stop(m, p);
         GunnerBrain.stance(m, p, true, m.prone);
@@ -2921,7 +2926,7 @@ final class TeamPhaseDirector {
             m.defence.aimSince = -1;
             return true;
         }
-        g = TaczGunAdapter.snapshot(p).orElse(null);
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
         if (!raised(m, g) || !still(m, p)) {
             m.defence.aimSince = -1;
             return true;
@@ -2961,7 +2966,30 @@ final class TeamPhaseDirector {
         return report == null ? null : new Vec3(report.x(), report.y(), report.z());
     }
 
+    final RearAmbush.Board rearBoard = new RearAmbush.Board();
+
+    private boolean rearCheck(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        boolean free = managed && localRecovery() && plan == null && order(m.id) == null && !emergency
+                && e.arena && !e.playerMode() && e.rival != null && e.target != null && !e.withdrawing()
+                && !e.waiting() && !e.paused() && !e.reactingToFirstContact(now) && now >= e.threatUntil
+                && !station.owns(m.id) && !longGuns.active(m.id) && !evading.contains(m.id) && m.peek == null
+                && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id) && !m.id.equals(extra)
+                && !openReloading(m.id) && !rejoining(m.id) && !exposing(m.id) && understudy.order() == null
+                && recoveryMove.active() == null && prepareAborted != now && recoveryEnded != now
+                && !m.wounded.active() && m.local != null && p.isAlive() && !p.isNoAi()
+                && (!m.role.needsWarningShot() || m.warned);
+        var g = free ? TaczGunAdapter.snapshot(p).orElse(null) : null;
+        if (g == null || !RearAmbush.eligible(m.role, free, fit(p), ready(m, p, g, now), g.loadedRounds(),
+                m.reloadStarted >= 0 || g.reloading(), !m.movement.canShoot() || p.isSprinting(),
+                pinned(m, now) || !HazardSensor.cool(level, p.blockPosition()))) {
+            m.defence.rear.cancel(p);
+            return false;
+        }
+        return m.defence.rear.run(level, e, m, p, now, rearBoard);
+    }
+
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (rearCheck(level, e, m, p, now)) return true;
         var scope = LeaderlessAdvance.reliefScope(transferScope(e, m, p), m.role, m.id.equals(e.captain),
                 !m.wounded.active() && m.missingSince < 0 && m.reloadStarted < 0,
                 noPlan.relieving(now, e.captain, e.target, e.command));
