@@ -52,6 +52,44 @@ class PeripheralReasonsTest {
         check(ALLOW, 1, PITCHED, new Vec3(5, -1, 1), 27);
     }
 
+    @Test void horizontalCutoffIsStrictOnEitherVectorAndEarlierGatesShortCircuit() {
+        var edge = new Vec3(.001, 0, 0);
+        var above = new Vec3(Math.nextUp(.001), 0, 0);
+        assertEquals(1.e-6, edge.horizontalDistanceSqr());
+        check(DEGENERATE, 0, edge, FORWARD, 1);
+        check(DEGENERATE, 0, FORWARD, edge, 1);
+        check(ALLOW, 0, above, FORWARD, 1);
+        check(ALLOW, 0, FORWARD, above, 1);
+        // Null sentinels expose any extra vector reads on branches the old chain never reached.
+        check(NON_WATCH, -1, null, null, 1);
+        check(DEGENERATE, 0, null, null, Double.NaN);
+        check(TOO_FAR, 0, null, null, Double.POSITIVE_INFINITY);
+        check(DEGENERATE, 0, edge, null, 1);
+    }
+
+    @Test void bothEntryPointsMatchThePreDiagnosticExpressionAcrossFloatingPointEdges() {
+        var vectors = new Vec3[]{FORWARD, SIDE, PITCHED, Vec3.ZERO, new Vec3(.001, 0, 0),
+                new Vec3(Math.nextUp(.001), 0, 0), new Vec3(1, -2, -1),
+                new Vec3(0, Double.NaN, 1), new Vec3(Double.POSITIVE_INFINITY, 0, 1)};
+        var distances = new double[]{Double.NaN, Double.NEGATIVE_INFINITY, -0.0, 0.0, Double.MIN_VALUE,
+                1, Math.nextDown(144.0), 144, Math.nextUp(144.0), Double.POSITIVE_INFINITY};
+        for (long watch : new long[]{-1, 0, Long.MAX_VALUE}) {
+            for (double d : distances) {
+                for (var look : vectors) for (var delta : vectors) {
+                    // Frozen c6ffcb1 predicate, independent of the implementation's constants and enum.
+                    boolean baseline = watch >= 0 && d > 0 && d <= 144
+                            && look.horizontalDistanceSqr() > 1.e-6 && delta.horizontalDistanceSqr() > 1.e-6
+                            && look.x * delta.x + look.z * delta.z >= 0 && look.dot(delta) >= 0;
+                    assertEquals(baseline, peripheral(watch, look, delta, d));
+                    var counts = new PeripheralRejects();
+                    assertEquals(baseline, peripheral(watch, look, delta, d, counts));
+                    assertEquals(!baseline && watch >= 0 ? 1 : 0,
+                            counts.tooFar + counts.behind + counts.vertical + counts.degenerate);
+                }
+            }
+        }
+    }
+
     @Test void scanAccumulatesRejectionsOnlyAndDoesNotCarryThemForward() {
         var counts = new PeripheralRejects();
         assertFalse(peripheral(1, FORWARD, SIDE, 145, counts));
