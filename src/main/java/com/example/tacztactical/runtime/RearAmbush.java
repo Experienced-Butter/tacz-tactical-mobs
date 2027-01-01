@@ -13,11 +13,13 @@ import net.minecraft.world.phys.Vec3;
 
 /** A local indication is permission to look, never permission to shoot. No live target is retained. */
 final class RearAmbush {
-    static final int RANGE = 16;
+    static final int RANGE = ThreatPriority.EXIT;
+    // Do not expand the radius of shared clues, side steps or the old unpressured patrol.
+    private static final int LOCAL = 16;
     record Cue(UUID enemy, Vec3 point, long tick, boolean visual) {
         boolean near(Vec3 eye, long now) {
             return tick >= 0 && now >= tick && now - tick <= (visual ? 24 : 10)
-                    && eye.distanceToSqr(point) <= RANGE * RANGE;
+                    && eye.distanceToSqr(point) <= LOCAL * LOCAL;
         }
     }
 
@@ -32,6 +34,7 @@ final class RearAmbush {
     }
 
     private Cue impact, contact;
+    private CloseThreat.Lock priority;
     private long nextStep, endStep, lastLook = -1, checkSince, retryAfter;
     private Path leg;
     private Vec3 origin;
@@ -111,11 +114,76 @@ final class RearAmbush {
         leg = null;
     }
 
-    private static boolean see(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, LivingEntity enemy) {
+    private static boolean see(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, LivingEntity enemy, int radius) {
         double envelope = Perception.scanRange(true, m.role, false);
-        return Perception.visible(level, e, p, enemy, Math.min(RANGE, FireControl.range(m.role, e.environment)))
+        return Perception.visible(level, e, p, enemy, Math.min(radius, FireControl.range(m.role, e.environment)))
                 && Perception.inView(p.getViewVector(1F), enemy.getEyePosition().subtract(p.getEyePosition()))
                 && p.distanceToSqr(enemy) <= envelope * envelope * Perception.visibility(level, enemy);
+    }
+
+    boolean owns(UUID target, UUID focus, long now) {
+        return priority != null && priority.matches(target, focus, now);
+    }
+
+    boolean tracking(UUID focus, long now) {
+        return priority != null && owns(priority.enemy(), focus, now - 1);
+    }
+
+    // A bearing is useful for ten ticks. Longer victim priority requires uninterrupted sight
+    // of that very attacker, not another enemy near the bearing.
+    boolean victimOf(UUID target, UUID focus, long now) {
+        return impact != null && impact.enemy.equals(target) && impact.tick >= 0 && now >= impact.tick
+                && (now - impact.tick <= 10 || now - impact.tick < 40 && owns(target, focus, now - 1));
+    }
+
+    /** Private, stationary response. No publication to Board.report, movement or focus change. */
+    boolean intercept(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                      Board board, boolean ready) {
+        boolean tracking = tracking(e.target, now);
+        boolean scan = ready && Math.floorMod(now + m.slot, 4) == 0 && board.available(m.id, now);
+        boolean hit = ready && impact != null && !impact.enemy.equals(e.target) && victimOf(impact.enemy, e.target, now);
+        if (!tracking && !scan && !hit) return false;
+        int range = FireControl.range(m.role, e.environment);
+        var focus = PersonalThreat.original(level, e, p, now, range);
+        LivingEntity best = null;
+        Vec3 point = null;
+        double bestScore = Double.POSITIVE_INFINITY;
+        for (var enemy : CombatTarget.candidates(level, e)) {
+            UUID id = enemy.getUUID();
+            boolean held = tracking && priority.enemy().equals(id);
+            boolean victim = victimOf(id, e.target, now);
+            if (id.equals(e.target) || !held && !scan && !(hit && victim)
+                    || !victim && !board.available(m.id, now) || !see(level, e, m, p, enemy, RANGE)) continue;
+            double distance = p.distanceTo(enemy);
+            double score = distance - (held ? 3 : 0);
+            if (score >= bestScore) continue;
+            var lane = FireControl.visiblePoint(level, e, p, enemy.getBoundingBox(), range, null);
+            var sample = new ThreatPriority.Contact(id, new ThreatPriority.Sample(distance, now), null, lane != null);
+            if (!CloseThreat.outranks(now, range, focus, sample)) continue;
+            best = enemy;
+            point = lane;
+            bestScore = score;
+        }
+        if (best == null) {
+            // Do not track the unseen attacker's position. Only the frozen impact cue can turn us.
+            if (!hit || now - impact.tick > 10 || impact.point.distanceToSqr(p.getEyePosition()) > RANGE * RANGE
+                    || focus != null && focus.fresh(now) && focus.distance() <= RANGE) return false;
+            m.defence.aimSince = m.aimSince = -1;
+            p.getLookControl().setLookAt(impact.point.x, impact.point.y, impact.point.z, 30, 25);
+            if (lastLook != now - 1) TacticalTrace.log(level, e, m, "REAR_CHECK", "visual", impact.visual, "victim", true);
+            lastLook = now;
+            return true;
+        }
+        UUID id = best.getUUID();
+        boolean victim = victimOf(id, e.target, now);
+        if (!victim) board.reserve(m.id, now);
+        if (!owns(id, e.target, now - 1)) TacticalTrace.log(level, e, m, "CLOSE_THREAT",
+                "alternate", TacticalTrace.code(id), "distance", p.distanceTo(best), "victim", victim,
+                "focus", TacticalTrace.code(e.target), "focusDistance", focus == null ? null : focus.distance(),
+                "pinned", TeamPhaseDirector.pinned(m, now), "pressure", now < e.threatUntil);
+        priority = new CloseThreat.Lock(id, e.target, now);
+        var sight = m.defence.closeSight(best, point, Perception.visibility(level, best), now);
+        return e.phase.engagePersonal(level, e, m, p, now, sight, ready, false);
     }
 
     /** An owned path cannot outlive its evidence, its time budget or a change of duty. */
@@ -141,14 +209,14 @@ final class RearAmbush {
                 var primary = new Cue(e.target, new Vec3(report.x(), report.y(), report.z()), e.cover.visualTick(e.target), true);
                 if (primary.near(eye, now)) cue = primary;
             }
-            for (var other : level.getEntitiesOfClass(Pillager.class, p.getBoundingBox().inflate(RANGE))) {
-                if (other == p || other.getUUID().equals(e.target) || !see(level, e, m, p, other)) continue;
+            for (var other : level.getEntitiesOfClass(Pillager.class, p.getBoundingBox().inflate(LOCAL))) {
+                if (other == p || other.getUUID().equals(e.target) || !see(level, e, m, p, other, LOCAL)) continue;
                 if (cue == null || eye.distanceToSqr(other.getEyePosition()) < eye.distanceToSqr(cue.point))
                     cue = new Cue(other.getUUID(), other.getEyePosition(), now, true);
             }
         }
         if (cue == null) return false;
-        LivingEntity enemy = level.getEntity(cue.enemy) instanceof LivingEntity other && see(level, e, m, p, other) ? other : null;
+        LivingEntity enemy = level.getEntity(cue.enemy) instanceof LivingEntity other && see(level, e, m, p, other, LOCAL) ? other : null;
         if (enemy != null) {
             contact = new Cue(enemy.getUUID(), enemy.getEyePosition(), now, true);
             board.report = cue = contact;

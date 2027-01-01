@@ -24,7 +24,11 @@ final class PersonalThreat {
 
     /** Only called after this tick's own in-cone LOS and safe body lane. */
     Sight closeSight(LivingEntity enemy, Vec3 point, double visibility, long now) {
-        UUID id = enemy.getUUID();
+        double speed = trackClose(enemy.getUUID(), enemy.getBoundingBox().getCenter(), now);
+        return new Sight(enemy, point, now, visibility, speed, false);
+    }
+
+    double trackClose(UUID id, Vec3 center, long now) {
         boolean continuous = watchPlan == -1 && id.equals(held) && lastTick == now - 1;
         if (!continuous) {
             aimSince = -1;
@@ -33,10 +37,9 @@ final class PersonalThreat {
         watchPlan = -1;
         held = id;
         lastTick = now;
-        Vec3 center = enemy.getBoundingBox().getCenter();
         double speed = continuous ? center.distanceTo(lastCenter) : 0;
         lastCenter = center;
-        return new Sight(enemy, point, now, visibility, speed, false);
+        return speed;
     }
 
     boolean checkingSide(long now) { return checkingSide == now; }
@@ -61,12 +64,20 @@ final class PersonalThreat {
         return tracking(plan, now) || Math.floorMod(now + slot, 4) == 0;
     }
 
-    boolean owns(Sight sight, long now) {
-        return lastTick == now && held != null && held.equals(sight.target().getUUID())
+    void raised(long now) {
+        if (aimSince < 0 && lastTick == now) aimSince = now;
+    }
+
+    boolean owns(UUID target, long now) {
+        return lastTick == now && held != null && held.equals(target)
                 && aimSince >= since && aimSince <= now;
     }
 
-    private static ThreatPriority.Sample original(ServerLevel level, Encounter e, Pillager p, long now, int range) {
+    boolean owns(Sight sight, long now) {
+        return owns(sight.target().getUUID(), now);
+    }
+
+    static ThreatPriority.Sample original(ServerLevel level, Encounter e, Pillager p, long now, int range) {
         LivingEntity target = CombatTarget.resolve(level, e);
         if (Perception.visible(level, e, p, target, range)
                 && Perception.inView(p.getViewVector(1F), target.getEyePosition().subtract(p.getEyePosition()))) {

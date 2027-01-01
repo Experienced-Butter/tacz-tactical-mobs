@@ -195,10 +195,10 @@ final class Perception {
         if (counted && e.arena && !e.playerMode() && e.rival != null) {
             Vec3 delta = attacker.position().subtract(mob.position());
             int sector = ImpactBearing.sector(Math.atan2(delta.z, delta.x));
-            boolean los = visible(level, e, mob, attacker, RearAmbush.RANGE);
+            boolean los = visible(level, e, mob, attacker, Math.min(RearAmbush.RANGE, FireControl.range(m.role, e.environment)));
             boolean seen = los && inView(mob.getViewVector(1F), attacker.getEyePosition().subtract(mob.getEyePosition()));
             m.defence.rear.hit(e.phase.rearBoard, attacker.getUUID(), impactClue(mob.getEyePosition(), sector, null, -1, now),
-                    seen ? attacker.getEyePosition() : null, los, now);
+                    seen ? attacker.getEyePosition() : null, los && mob.distanceToSqr(attacker) <= 16 * 16, now);
         }
         if (!counted || !attacker.getUUID().equals(e.target)) return counted;
         if (inView(mob.getViewVector(1F), attacker.getEyePosition().subtract(mob.getEyePosition()))

@@ -2876,6 +2876,15 @@ final class TeamPhaseDirector {
 
     /** Idle self-defence or a single spare watch gun. Neither can fulfil a plan's floor. */
     boolean mayDefend(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, PersonalThreat.Sight sight) {
+        // Only the exact alternate selected on this tick gets the pressure exception. A hit,
+        // another member's report, an earlier frame or an ordinary watch sight cannot grant it.
+        var response = CloseThreat.response(m.defence.rear.owns(sight.target().getUUID(), e.target, now),
+                now, e.threatUntil, pinned(m, now));
+        if (response == CloseThreat.Response.BLOCKED) return false;
+        if (response == CloseThreat.Response.PRIVATE) {
+            return !sight.peripheral() && sight.tick() == now && closePost(level, e, m, p, now)
+                    && closeGun(e, m, p, TaczGunAdapter.snapshot(p).orElse(null), now, false);
+        }
         var scope = watchScope(level, e, m, p, now);
         return !sight.peripheral() && (scope != WatchScope.NEAR_ONLY || p.distanceToSqr(sight.target()) <= NearDefence.NEAR * NearDefence.NEAR)
                 && mayDefend(e, m, p, now, scope);
@@ -2916,9 +2925,10 @@ final class TeamPhaseDirector {
 
     boolean engagePersonal(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                            PersonalThreat.Sight sight, boolean acquire, boolean fullRange) {
+        boolean close = m.defence.rear.owns(sight.target().getUUID(), e.target, now);
         m.aimSince = -1;
         GunnerBrain.stop(m, p);
-        GunnerBrain.stance(m, p, true, m.prone);
+        GunnerBrain.stance(m, p, true, !close && m.prone);
         var point = sight.point();
         p.getLookControl().setLookAt(point.x, point.y, point.z, 30, 25);
         // A side contact only requests a turn. Start the normal aim delay on a new in-cone sight.
@@ -2932,7 +2942,7 @@ final class TeamPhaseDirector {
             return true;
         }
         if (m.defence.aimSince < 0) m.defence.aimSince = now;
-        if (plan != null && acquire && ready(m, p, g, now)) {
+        if (!close && plan != null && acquire && ready(m, p, g, now)) {
             if (m.defence.aimSince == now) TacticalTrace.log(level, e, m, "TEAM_WATCH_CONTACT",
                     "plan", plan.issuedAt(), "until", plan.issuedAt() + plan.leaseTicks(), "focus", TacticalTrace.code(focus),
                     "alternate", TacticalTrace.code(sight.target().getUUID()), "rounds", g.loadedRounds(),
@@ -2940,12 +2950,14 @@ final class TeamPhaseDirector {
             opportunity.aiming(plan, m.id, now);
         }
         if (acquire && g.canFire() && g.shootCooldownMs() <= 0 && now >= m.nextShot
-                && (plan == null || ready(m, p, g, now) && g.gunId().toString().equals(weapons.get(m.id))
+                && (close || plan == null || ready(m, p, g, now) && g.gunId().toString().equals(weapons.get(m.id))
                 && OverwatchOpportunity.spare(g.loadedRounds(), g.capacity()))) {
             var result = FireControl.firePersonal(level, e, m, p, now, sight);
             if (plan != null && fired(result)) {
-                opportunity.claim(plan, m.id);
-                opportunity.fired(result == FireControl.Outcome.LAST_SHOT);
+                if (!close) {
+                    opportunity.claim(plan, m.id);
+                    opportunity.fired(result == FireControl.Outcome.LAST_SHOT);
+                }
             }
             if (result == FireControl.Outcome.LAST_SHOT || result == FireControl.Outcome.END) m.defence.aimSince = -1;
         }
@@ -2968,7 +2980,37 @@ final class TeamPhaseDirector {
 
     final RearAmbush.Board rearBoard = new RearAmbush.Board();
 
+    /** A stationary gun may react under pressure, not take over a movement or fire lease.
+     * Keep this separate from recovery: neither a hit nor a near miss authorises movement. */
+    private boolean closePost(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        return managed && !emergency && e.arena && !e.playerMode() && e.rival != null && e.target != null
+                && !e.withdrawing() && !e.waiting() && !e.paused() && !e.reactingToFirstContact(now)
+                && CloseThreat.idle(plan != null, currentPlan(e) && now >= plan.issuedAt()
+                && now - plan.issuedAt() < plan.leaseTicks(), order(m.id))
+                && !station.owns(m.id) && !longGuns.active(m.id) && !evading.contains(m.id) && m.peek == null
+                && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id) && !m.id.equals(extra)
+                && !openReloading(m.id) && !rejoining(m.id) && !exposing(m.id) && understudy.order() == null
+                && preparation.order() == null && recoveryMove.active() == null && prepareAborted != now && recoveryEnded != now
+                && !m.wounded.active() && m.local != null && p.isAlive() && !p.isNoAi() && m.reloadStarted < 0
+                && (!m.role.needsWarningShot() || m.warned) && m.movement.canShoot() && !p.isSprinting()
+                && now >= m.relocateUntil && p.getNavigation().isDone() && still(m, p) && fit(p)
+                && HazardSensor.cool(level, p.blockPosition());
+    }
+
+    private boolean closeGun(Encounter e, Encounter.Member m, Pillager p, TaczGunAdapter.State gun,
+                             long now, boolean follow) {
+        return operable(m, gun) && gun.gunId() != null && (plan == null || gun.gunId().toString().equals(weapons.get(m.id)))
+                && RearAmbush.eligible(m.role, true, fit(p), ready(m, p, gun, now)
+                        || follow && m.defence.rear.tracking(e.target, now), gun.loadedRounds(),
+                        gun.reloading(), !m.movement.canShoot() || p.isSprinting(), false);
+    }
+
     private boolean rearCheck(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (closePost(level, e, m, p, now)) {
+            var gun = TaczGunAdapter.snapshot(p).orElse(null);
+            if (closeGun(e, m, p, gun, now, true)
+                    && m.defence.rear.intercept(level, e, m, p, now, rearBoard, ready(m, p, gun, now))) return true;
+        }
         boolean free = managed && localRecovery() && plan == null && order(m.id) == null && !emergency
                 && e.arena && !e.playerMode() && e.rival != null && e.target != null && !e.withdrawing()
                 && !e.waiting() && !e.paused() && !e.reactingToFirstContact(now) && now >= e.threatUntil
