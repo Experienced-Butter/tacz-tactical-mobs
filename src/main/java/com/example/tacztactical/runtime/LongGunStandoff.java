@@ -21,18 +21,33 @@ record LongGunStandoff(Vec3 origin, Vec3 front, double lead, double radius, Vec3
 
     // Friendly roster only. Never resolve a rival from an id or infer one from a damage sector.
     static LongGunStandoff capture(ServerLevel level, Encounter e, Encounter.Member m, Vec3 feet, Vec3 focus, int range) {
+        return capture(level, e, m, feet, focus, range, false);
+    }
+
+    static LongGunStandoff capture(ServerLevel level, Encounter e, Encounter.Member m, Vec3 feet, Vec3 focus, int range,
+                                     boolean relief) {
         var screens = new ArrayList<Vec3>();
-        Vec3 captain = null;
+        Vec3 captain = relief && m.id.equals(e.captain) ? feet : null;
         for (var ally : e.members.values()) {
-            if (ally == m || ally.wounded.active() || ally.missingSince >= 0) continue;
+            if (ally == m || ally.missingSince >= 0) continue;
             boolean command = ally.id.equals(e.captain);
             if (!command && ally.role != Role.ASSAULTER && ally.role != Role.SHOTGUNNER) continue;
             var p = SquadManager.loaded(level, e, ally.id);
-            if (p == null || !p.isAlive() || p.isNoAi() || !TeamPhaseDirector.fit(p)) continue;
+            if (p == null || !p.isAlive() || p.isNoAi()) continue;
+            // Only the inherited bound uses the physical line of the disabled assault group.
+            // Never stretch a fit group's normal line by including a wounded outlier.
+            if ((command || !relief) && (ally.wounded.active() || !TeamPhaseDirector.fit(p))) continue;
             if (command) captain = p.position();
             else screens.add(p.position());
         }
-        return limits(feet, focus, range, captain, screens, e.cover.threats);
+        return relief ? reliefLimits(feet, focus, range, captain, screens, e.cover.threats)
+                : limits(feet, focus, range, captain, screens, e.cover.threats);
+    }
+
+    static LongGunStandoff reliefLimits(Vec3 feet, Vec3 focus, int range, Vec3 captain, List<Vec3> screens, List<Point> reports) {
+        if (captain == null || screens.isEmpty() || reports.isEmpty()) return null;
+        var line = limits(feet, focus, range, captain, screens, reports);
+        return line.lead() > 0 && line.front().lengthSqr() > 0 ? line : null;
     }
 
     static LongGunStandoff limits(Vec3 feet, Vec3 focus, int range, Vec3 captain, List<Vec3> screens, List<Point> reports) {
@@ -41,7 +56,7 @@ record LongGunStandoff(Vec3 origin, Vec3 front, double lead, double radius, Vec3
         double radius = Math.min(30, .75 * range);
         double lead = Double.POSITIVE_INFINITY;
         if (!screens.isEmpty()) {
-            // The foremost fit assault element defines the screen, not a rear straggler or its destination.
+            // The foremost actual position defines the screen, not a rear straggler or its destination.
             lead = Double.NEGATIVE_INFINITY;
             for (var screen : screens) lead = Math.max(lead, screen.subtract(feet).dot(axis) - 2);
         } else if (captain != null) {

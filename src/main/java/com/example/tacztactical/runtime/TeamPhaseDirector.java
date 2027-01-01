@@ -1318,15 +1318,31 @@ final class TeamPhaseDirector {
                 || rejoin != null && rejoin.successor != null) end(level, e, "hazard");
     }
 
+    // Never treat an unloaded or merely out-of-command teammate as a casualty. This is a
+    // movement fallback only; the actual recovery gate still requires the entire roster.
+    private static boolean disabledElement(ServerLevel level, Encounter e, long now) {
+        var d = e.directiveFor(now, true);
+        if (d == null || d.tempo() != Tempo.PRESSURE || !d.advance() || e.rival == null || e.playerMode()) return false;
+        boolean found = false;
+        for (var ally : e.members.values()) {
+            if (!d.maneuverRoles().contains(ally.role)) continue;
+            if (ally.missingSince >= 0 || ally.role != Role.ASSAULTER && ally.role != Role.SHOTGUNNER) return false;
+            var p = SquadManager.loaded(level, e, ally.id);
+            if (p == null || !p.isAlive() || p.isNoAi() || !ally.wounded.active() && fit(p)) return false;
+            found = true;
+        }
+        return found;
+    }
+
     /** Return true only when the old allocator may offer a peek from the current station. */
     boolean update(ServerLevel level, Encounter e, TerrainMap map, long now, boolean cqb) {
         boolean offerPeek = updatePlan(level, e, map, now, cqb);
         var directive = e.directiveFor(now, e.captain != null);
-        noPlan.tick(now, e.captain, e.target, e.command, directive == null ? null : directive.tempo(),
-                offerPeek && e.arena && localRecovery() && e.target != null && e.target.equals(noFireFocus)
-                        && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
-                        && now >= e.holdUntil && now >= e.threatUntil && !e.waiting() && !e.paused(),
-                refusedAt == now);
+        boolean free = offerPeek && e.arena && localRecovery() && e.target != null && e.target.equals(noFireFocus)
+                && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
+                && now >= e.holdUntil && now >= e.threatUntil && !e.waiting() && !e.paused();
+        noPlan.update(now, e.captain, e.target, e.command, directive, free, refusedAt == now,
+                free && evading.isEmpty() && disabledElement(level, e, now));
         longGuns.retain(e);
         // CQB can consume the member tick before execute(). Revoke our route before that handoff.
         if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
@@ -2936,7 +2952,9 @@ final class TeamPhaseDirector {
     }
 
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
-        var scope = transferScope(e, m, p);
+        var scope = LeaderlessAdvance.reliefScope(transferScope(e, m, p), m.role, m.id.equals(e.captain),
+                !m.wounded.active() && m.missingSince < 0 && m.reloadStarted < 0,
+                noPlan.relieving(now, e.captain, e.target, e.command));
         if (e.arena && scope.independent() && m.reloadStarted >= 0 && p.isAlive()) {
             longGuns.release(m, p, evading.contains(m.id));
             GunnerBrain.stop(m, p);
@@ -2954,7 +2972,8 @@ final class TeamPhaseDirector {
                     && (open == null || open.active() == null) && !openReloading(m.id) && !rejoining(m.id)
                     && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id);
             if (free && !m.defence.checkingSide(now) && !evading.contains(m.id) && !busyRecovery(m, now)
-                    && (scope.independent() || scope == LeaderlessAdvance.Scope.NO_PLAN && baseGunFree(level, e, m, p, now))) {
+                    && (scope.independent() || (scope == LeaderlessAdvance.Scope.NO_PLAN || scope == LeaderlessAdvance.Scope.RELIEF)
+                    && baseGunFree(level, e, m, p, now))) {
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
                 if (g != null && p.isAlive() && !p.isNoAi() && fit(p)
                         && scope.emptyReload(Perception.classify(g.gunId().toString()), g.loadedRounds())) {
@@ -2977,7 +2996,7 @@ final class TeamPhaseDirector {
                             () -> FireControl.laneFrom(level, e, p, p.getEyePosition(), point))
                             && (scope != LeaderlessAdvance.Scope.LONE_CAPTAIN
                             || CombatTarget.valid(level, e, p, CombatTarget.resolve(level, e)))
-                            && longGuns.walk(level, e, m, p, point, range, now)) return true;
+                            && longGuns.walk(level, e, m, p, point, range, now, scope)) return true;
                 }
             }
             longGuns.release(m, p, evading.contains(m.id));

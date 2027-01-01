@@ -2,6 +2,7 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.CommandState;
 import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Tempo;
 
 import java.util.Objects;
@@ -12,6 +13,7 @@ final class NoPlanWindow {
     static final int RETRY = 5, GRACE = 3 * RETRY;
     private UUID captain, focus;
     private CommandState order;
+    private boolean relief;
     private long since, lastDecision, lastTick = -1;
 
     // A new ORDER always takes the route back, including during delivery. A routine rotation
@@ -28,17 +30,35 @@ final class NoPlanWindow {
     /** Run once after the phase/prepare/recovery/open-line owners have had first refusal. */
     void tick(long now, UUID issuer, UUID target, CommandState current, Tempo tempo,
               boolean free, boolean refused) {
-        if (!free || issuer == null || target == null || !rotation(now, current, tempo)) {
+        track(now, issuer, target, current, free && rotation(now, current, tempo), refused, false);
+    }
+
+    // PRESSURE is not a routine rotation. Only the delivered bound (never its consolidation
+    // beat) can be inherited by base guns after the entire maneuver element is incapacitated.
+    void update(long now, UUID issuer, UUID target, CommandState current, Directive directive,
+                boolean free, boolean refused, boolean disabledElement) {
+        boolean bound = disabledElement && directive != null && directive.tempo() == Tempo.PRESSURE
+                && directive.coordinated() && directive.advance() && directive.order() == OrderType.FLANK
+                && current != null && current.type() == directive.order() && now > current.deliveryTick()
+                && current.canStart(now, true, true) && "stalled_bound".equals(directive.reason());
+        if (bound) track(now, issuer, target, current, free, refused, true);
+        else tick(now, issuer, target, current, directive == null ? null : directive.tempo(), free, refused);
+    }
+
+    private void track(long now, UUID issuer, UUID target, CommandState current,
+                       boolean enabled, boolean refused, boolean inherit) {
+        if (!enabled || issuer == null || target == null) {
             captain = null;
             return;
         }
         if (lastTick != now - 1 || !issuer.equals(captain) || !target.equals(focus)
-                || !Objects.equals(current, order) || now - lastDecision > RETRY) {
+                || relief != inherit || !Objects.equals(current, order) || now - lastDecision > RETRY) {
             captain = null;
             if (!refused) return;
             captain = issuer;
             focus = target;
             order = current;
+            relief = inherit;
             since = now;
         }
         lastTick = now;
@@ -48,6 +68,10 @@ final class NoPlanWindow {
 
     boolean allows(long now, UUID issuer, UUID target, CommandState current) {
         return matches(now, issuer, target, current) && now - since >= GRACE;
+    }
+
+    boolean relieving(long now, UUID issuer, UUID target, CommandState current) {
+        return relief && matches(now, issuer, target, current) && lastDecision - since >= 2 * RETRY;
     }
 
     // Three actual refusals at t, t+5, t+10 suffice only with independent range evidence.

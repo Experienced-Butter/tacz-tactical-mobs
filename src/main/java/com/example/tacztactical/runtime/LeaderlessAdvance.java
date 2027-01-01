@@ -36,7 +36,7 @@ final class LeaderlessAdvance {
 
     /** Personal movement and empty-mag service only. Never substitute a role or a commander. */
     enum Scope {
-        NONE, NO_PLAN, LEADERLESS, LONE_CAPTAIN;
+        NONE, NO_PLAN, LEADERLESS, LONE_CAPTAIN, RELIEF;
 
         boolean independent() { return this == LEADERLESS || this == LONE_CAPTAIN; }
 
@@ -56,11 +56,18 @@ final class LeaderlessAdvance {
                     && ShortRangePolicy.fresh(now, observed, freshness);
         }
 
-        // Unlike the existing leaderless search, a captain still requires a clear reported lane.
+        // A relief bound can leave a blocked hide; walk checks the projected firing cell.
         boolean approach(double distance, int range, BooleanSupplier clearLane) {
             return this != NONE && Double.isFinite(distance) && distance > range
-                    && (this == LEADERLESS || clearLane.getAsBoolean());
+                    && (this == LEADERLESS || this == RELIEF || clearLane.getAsBoolean());
         }
+    }
+
+    static Scope reliefScope(Scope ordinary, Role role, boolean issuer, boolean available, boolean relieving) {
+        if (!relieving || ordinary.independent()) return ordinary;
+        if (!available) return Scope.NONE;
+        return ordinary == Scope.NO_PLAN && (role == Role.RIFLEMAN || role == Role.MACHINE_GUNNER)
+                || issuer && role == Role.CAPTAIN ? Scope.RELIEF : Scope.NONE;
     }
 
     static Scope scope(Encounter e, Encounter.Member m, UUID liveMember) {
@@ -153,7 +160,24 @@ final class LeaderlessAdvance {
         else GunnerBrain.stop(m, p);
     }
 
-    boolean walk(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 report, int range, long now) {
+    // No shooting authority here: the last leg must offer a lane from a real surveyed cell,
+    // not necessarily from the blocked hide we are trying to leave. Never trim a danger veto.
+    static Vec3 reliefGoal(Vec3 feet, Vec3 eye, Vec3 report, int range, Vec3 goal, LongGunStandoff limits,
+                           UnaryOperator<Vec3> survey, java.util.function.Predicate<Vec3> clearLane) {
+        if (!validGoal(feet, goal, report) || !limits.permits(goal)) return null;
+        var offset = eye.subtract(feet);
+        if (goal.add(offset).distanceTo(report) > range || clearLane.test(goal.add(offset))) return goal;
+        var delta = report.subtract(feet);
+        var side = new Vec3(-delta.z, 0, delta.x).normalize().scale(2);
+        for (int sign : new int[]{1, -1}) {
+            var other = survey.apply(goal.add(side.scale(sign)));
+            if (validGoal(feet, other, report) && limits.permits(other)
+                    && other.add(offset).distanceTo(report) <= range && clearLane.test(other.add(offset))) return other;
+        }
+        return null;
+    }
+
+    boolean walk(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 report, int range, long now, Scope scope) {
         var arena = SquadManager.get(level).arena;
         var map = arena.terrain();
         var feet = p.position();
@@ -162,9 +186,9 @@ final class LeaderlessAdvance {
         var leg = legs.get(m.id);
         var step = leg == null ? Step.RESURVEY : leg.step(e.target, now, m.terrain.transferring(leg));
         if (step == Step.RELEASE) return false;
-        // Only the verified lone captain can reach this method without a support role.
-        var limits = m.role == Role.CAPTAIN ? LongGunStandoff.FREE
-                : LongGunStandoff.capture(level, e, m, feet, report, range);
+        var limits = scope == Scope.LONE_CAPTAIN ? LongGunStandoff.FREE
+                : LongGunStandoff.capture(level, e, m, feet, report, range, scope == Scope.RELIEF);
+        if (limits == null) return false;
         var goal = step == Step.RESURVEY ? GunnerBrain.searchGoal(map, p.blockPosition(), waypoint) : leg.goal();
         if (goal != null && !limits.permits(goal)) {
             var edge = step == Step.RESURVEY ? rangeEdge(feet, p.getEyePosition(), report, range, waypoint, limits,
@@ -175,6 +199,11 @@ final class LeaderlessAdvance {
                 return false;
             }
             goal = edge;
+        }
+        if (scope == Scope.RELIEF && step == Step.RESURVEY) {
+            goal = reliefGoal(feet, p.getEyePosition(), report, range, goal, limits,
+                    candidate -> arena.terrainCovers(candidate) ? GunnerBrain.searchGoal(map, p.blockPosition(), candidate) : null,
+                    eye -> Perception.loadedBetween(level, eye, report) && FireControl.laneFrom(level, e, p, eye, report));
         }
         if (!validGoal(feet, goal, report) || !arena.terrainCovers(goal) || !Perception.loadedBetween(level, feet, goal)
                 || !HazardSensor.cool(level, BlockPos.containing(goal))) return false;
@@ -195,7 +224,8 @@ final class LeaderlessAdvance {
             return false;
         }
         if (step == Step.RESURVEY) {
-            TacticalTrace.log(level, e, m, m.role == Role.CAPTAIN ? "LAST_SURVIVOR_ADVANCE"
+            TacticalTrace.log(level, e, m, scope == Scope.RELIEF ? "REAR_RELIEF_ADVANCE"
+                    : scope == Scope.LONE_CAPTAIN ? "LAST_SURVIVOR_ADVANCE"
                     : e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
                     "focus", TacticalTrace.code(e.target),
                     "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
