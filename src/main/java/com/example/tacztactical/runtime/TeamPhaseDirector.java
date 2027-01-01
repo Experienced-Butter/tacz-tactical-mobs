@@ -2767,8 +2767,9 @@ final class TeamPhaseDirector {
             if (free && e.captain == null && !evading.contains(m.id) && !busyRecovery(m, now)) {
                 var seen = e.cover.observed(e.target, now, FRESH);
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
-                if (seen != null && e.lastSeen != null && LeaderlessAdvance.eligible(m.role, e.captain,
-                        p.isAlive() && !p.isNoAi() && fit(p), ready(m, p, g, now), g == null ? 0 : g.loadedRounds(),
+                if (seen != null && e.lastSeen != null && g != null && LeaderlessAdvance.eligible(m.role,
+                        Perception.classify(g.gunId().toString()), e.captain, p.isAlive() && !p.isNoAi() && fit(p),
+                        ready(m, p, g, now), g.loadedRounds(),
                         now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition()), now, e.seenAt, FRESH)) {
                     var point = new Vec3(seen.x(), seen.y(), seen.z());
                     int range = FireControl.range(m.role, e.environment);
