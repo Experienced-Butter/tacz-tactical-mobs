@@ -11,6 +11,7 @@ import java.util.UUID;
 /** Server-thread arena reservations. Never persist these or treat them as sight reports. */
 final class CoverOccupancy {
     static final int TTL = 20;
+    static final String STATION = "support_station"; // One mobile support gun per squad.
     record Lease(UUID squad, UUID member, String cover, Foot feet, boolean exit, long until) {}
     private final Map<UUID, Lease> leases = new HashMap<>();
 
@@ -43,6 +44,12 @@ final class CoverOccupancy {
     Lease release(UUID member, boolean exit) {
         Lease l = leases.get(member);
         return l != null && l.exit == exit ? leases.remove(member) : null;
+    }
+
+    void releaseStation(UUID squad, UUID member, Foot feet) {
+        var old = leases.get(member);
+        if (old != null && old.squad.equals(squad) && STATION.equals(old.cover) && old.feet.equals(feet))
+            leases.remove(member);
     }
 
     Lease remove(UUID member) { return leases.remove(member); }

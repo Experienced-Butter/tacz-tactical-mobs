@@ -158,6 +158,7 @@ final class TeamPhaseDirector {
             && recoveryMove.active() == null; }
     private final StalledFocusRecovery stalledFocus = new StalledFocusRecovery();
     private final LeaderlessAdvance longGuns = new LeaderlessAdvance();
+    private final SupportStation station = new SupportStation();
     private final NoPlanWindow noPlan = new NoPlanWindow();
     private long refusedAt = -1;
 
@@ -180,7 +181,7 @@ final class TeamPhaseDirector {
                 "search", search, "rounds", g.loadedRounds(), "range", FireControl.range(m.role, e.environment));
         return search;
     }
-    boolean canPeek(UUID id) { return localRecovery() && !evading.contains(id) && !exposing(id); }
+    boolean canPeek(UUID id) { return localRecovery() && !station.owns(id) && !evading.contains(id) && !exposing(id); }
     boolean currentPlan(Encounter e) { return plan != null && issuer.equals(e.captain) && focus.equals(e.target); }
     private Assignment order(UUID id) { return plan == null ? null : plan.assignments().get(id.toString()); }
     boolean aimed(UUID id) { var a = order(id); return !openReloading(id) && !rejoining(id) && a != null
@@ -256,6 +257,7 @@ final class TeamPhaseDirector {
     static boolean fit(Pillager p) { return SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH; }
 
     void detachWounded(ServerLevel level, Encounter e, Encounter.Member m, Pillager p) {
+        if (station.owns(m.id)) station.release(level, e, level.getGameTime(), "wounded");
         longGuns.release(m, p, false);
         if (exposing(m.id)) handOff(level, e, "wounded");
         if (order(m.id) != null || openReloading(m.id) || rejoining(m.id)) end(level, e, "wounded");
@@ -1344,6 +1346,14 @@ final class TeamPhaseDirector {
         noPlan.update(now, e.captain, e.target, e.command, directive, free, refusedAt == now,
                 free && evading.isEmpty() && disabledElement(level, e, now));
         longGuns.retain(e);
+        // Keep contact time across ordinary order rotations but never borrow a live duty,
+        // including stationary OVERWATCH. Failed planning is evidence, not fire authority.
+        station.update(level, e, now, free && managed && prepareAborted != now && recoveryEnded != now
+                        && extra == null && exposure == null && rejoin == null && understudy.order() == null
+                        && (open == null || open.active() == null) && watches.isEmpty() && awaitingRearm.isEmpty()
+                        && evading.isEmpty() && !e.awaitingDirective(now, true),
+                refusedAt >= 0 && now - refusedAt < NoPlanWindow.RETRY,
+                now < e.threatUntil || e.members.values().stream().anyMatch(m -> pinned(m, now) || now < m.hurtUntil));
         // CQB can consume the member tick before execute(). Revoke our route before that handoff.
         if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
             for (var m : e.members.values()) if (longGuns.active(m.id)) {
@@ -1487,7 +1497,7 @@ final class TeamPhaseDirector {
         if (plan == null && pending == null && understudy.order() == null && prepareAborted != now
                 && rejoin == null && recoveryEnded != now && reliefArrival == null && evading.isEmpty()
                 && (open == null || open.active() == null) && watches.isEmpty() && awaitingRearm.isEmpty()
-                && e.openLine.deploy(level, e, now)) return false;
+                && !station.deploying(now) && e.openLine.deploy(level, e, now)) return false;
         if (now < retryAt) {
             if (rejoin != null) {
                 updateRejoin(level, e, team, map, now);
@@ -2965,6 +2975,9 @@ final class TeamPhaseDirector {
         boolean survey = scope.wave(now, m.slot);
         boolean checkedDefence = managed && localRecovery() && !longGuns.active(m.id) && survey;
         if (checkedDefence && defend(level, e, m, p, now)) return true;
+        if (station.run(level, e, m, p, now, localRecovery() && order(m.id) == null && !longGuns.active(m.id)
+                && !busyRecovery(m, now) && !m.defence.checkingSide(now) && m.defence.aimSince < 0
+                && !evading.contains(m.id) && !pinned(m, now) && now >= m.hurtUntil)) return true;
         if (longGuns.active(m.id) || survey) {
             boolean free = managed && localRecovery() && e.arena && e.target != null && !e.paused() && !e.waiting()
                     && !e.withdrawing() && !e.reactingToFirstContact(now) && prepareAborted != now && recoveryEnded != now
@@ -2973,7 +2986,7 @@ final class TeamPhaseDirector {
                     && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id);
             if (free && !m.defence.checkingSide(now) && !evading.contains(m.id) && !busyRecovery(m, now)
                     && (scope.independent() || (scope == LeaderlessAdvance.Scope.NO_PLAN || scope == LeaderlessAdvance.Scope.RELIEF)
-                    && baseGunFree(level, e, m, p, now))) {
+                    && (!station.deploying(now) || longGuns.active(m.id)) && baseGunFree(level, e, m, p, now))) {
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
                 if (g != null && p.isAlive() && !p.isNoAi() && fit(p)
                         && scope.emptyReload(Perception.classify(g.gunId().toString()), g.loadedRounds())) {
