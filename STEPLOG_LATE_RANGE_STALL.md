@@ -1,0 +1,48 @@
+# r76 长枪残局步骤日志 · 2027-01-02 +08:00
+
+- 01｜读 D:/DSH/AGENTS.md 和 docs/plans/ASTRA_HANDOFF_PROTOCOL.md，限定单工具、隔离验证、分阶段交接；待查基线。
+- 02｜git status --porcelain=v2 --branch：astra/late-range-stall，97549b0，干净；下一步复核现场。
+- 03｜对局相对 tick 不是日志绝对 tick；读 visible-r76-range-stall-d677e0.log:5284–5305 确认两队目击仍新、无指挥、距离 47.34；待查授权。
+- 04｜LeaderlessAdvance:78–83 核对有队长 ID 的 MG 属 NO_PLAN，不能借 LEADERLESS/LONE_CAPTAIN；查正式规划。
+- 05｜TeamPhaseDirector:1367–1467,3263–3342 核对 NO_COMMANDER 先于正式恢复、清空 noFireFocus；待查其他路由。
+- 06｜SupportStation:235–456 核对 RECONTACT/RELAY、fit 队长、伙伴、6 发门与真实路径；复用单租约。
+- 07｜LongGunStandoff:27–87、CoverFront:41–47、CoverSide:69–110 核对安全半径和 nextStrongpoint；下一步做独立受限策略。
+- 08｜核对 CoverTactics.Field、CoverSide:111–151、FireControl:234–309：普通 station 允许开阔地，需另强制保护和投影射线；下一步写策略。
+- 09｜新增 LateRangeRecovery 与 02_POLICY：24 格、3 次路径、队内射程否决、无空地兜底；尚未构建，待接租约。
+- 10｜TeamPhaseDirector 和 SupportStation 接入 LATE_RANGE 单租约及续行重验；已写 02_STATION；下一步审核安全门和新增测试。
+
+## 续作 · astra/late-range-stall-b · 97549b0 · 2027-01-02 +08:00
+- B01｜复核全局隔离和交割规则。
+- B02｜复核项目里程碑、验证与交接字段。
+- B03｜分解审查、实现、独占验收任务。
+- B04｜git status 核准 -b 分支与三份源码草稿。
+- B05｜核对历史步骤记录，保留原分支来源。
+- B06｜审查 LateRangeRecovery：检查队内超距、目击与候选缓存。
+- B07｜审查站位 diff：发现静默即抢占普通模式、到达条件隐式依赖 lease。
+- B08｜核查视觉时效、地面/队长距离/占位与路径节点限制。
+- B09｜核查站位 RUN、续行、收枪、终点射线。
+- B10｜核查团队互斥 diff，旧转移与伤员路径不改。
+- B11｜检查 regroup：允许无计划但不代表一定无指挥。
+- B12｜定位 station.run 与后续独立长枪移动互斥。
+- B13｜复核 nextStrongpoint 强制保护与前向距离。
+- B14｜核对 Field/Foot 以搭建体素测试。
+- B15｜核查 LongGunStandoff：47.34 格场景仍受 30 格安全线限制。
+- B16｜核查 80 tick 静默、110 tick 上限和非 RELAY 不可掩护射击。
+- B17｜确认 NO_COMMANDER/NO_TEAM 分支设置 recovering 和 recoveryReload。
+- B18｜核实 execute 中 available、defend 与现有任务优先级。
+- B19｜确认 awaitingDirective 仅在命令送达前阻止出发。
+- B20｜核对 FireControl.laneFrom 是真实地形和友军检测，不含射程放宽。
+- B21｜更新进度，进入实现。
+- B22｜收窄当 tick 指挥缺口、可测的队内资格、消除未持租约的目的格引用；未编译。
+- B23｜新增 12 项行为/负例测试，写 02_TESTS；既有断言未动，待构建。
+- B24｜独占执行 gradlew.bat test build --offline --console=plain --rerun-tasks：exit 0，58 秒，7/7 executed。
+- B25｜核对 01_ANALYSIS 中失能队长、NO_COMMANDER 和真实目击依据。
+- B26｜核对 02_POLICY 的范围、保护与路径上限。
+- B27｜核对 02_STATION 的队长实体和单租约约束，明确来源分支。
+- B28｜读 Gradle HTML 汇总：1110 项、失败 0、忽略 0。
+- B29｜统计本轮 XML：180 套件。
+- B30｜核验 JAR：1,065,851 字节，SHA-256 见 03_VERIFICATION。
+- B31｜完成实现和行为测试，转验证收口。
+- B32｜仅暂存三份生产代码和一个新增测试类。
+- B33｜提交 da194dd，4 文件 +346/-24，无旧测试改动。
+- B34｜写 03_VERIFICATION、最终交接和设计/实机观察点；后续仅暂存和提交交接文档，由主代理实机验证。
