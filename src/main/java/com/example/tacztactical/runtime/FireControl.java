@@ -8,6 +8,7 @@ import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.strategy.BattleEnvironment;
 import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.core.strategy.WeaponHandling;
+import com.example.tacztactical.core.team.ShortRangePolicy;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -346,7 +347,7 @@ final class FireControl {
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
         // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
-        if ((peek || e.phase.aimed(m.id) || e.environment.kind() != EnvironmentKind.OPEN)
+        if ((peek || e.phase.aimed(m.id) || ShortRangePolicy.shortGun(m.role) || e.environment.kind() != EnvironmentKind.OPEN)
                 && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
             return Outcome.WAIT;
         }
@@ -366,6 +367,7 @@ final class FireControl {
                         && SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p));
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                         "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
+                        "intent", suppress ? "SUPPRESSIVE" : "AIMED_FIRE",
                         "aimPoint", point, "upper", e.phase.aimed(m.id) && point.y > target.getBoundingBox().getCenter().y,
                         "walking", walking, "commandLinked", commandLinked, "commandDistance", commandDistance, "pos", p.position());
                 if (outcome == Outcome.LAST_SHOT) {
@@ -406,6 +408,21 @@ final class FireControl {
      */
     static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                    long now, OrderType order, Vec3 aimPoint, boolean walking) {
+        return fireSuppression(level, e, m, p, now, order, aimPoint, walking, false);
+    }
+
+    static Outcome fireDirectional(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                   long now, Vec3 point, boolean walking) {
+        if (!ShortRangePolicy.shortGun(m.role)) return Outcome.WAIT;
+        return fireSuppression(level, e, m, p, now, OrderType.HOLD, point, walking, true);
+    }
+
+    static boolean clearDirection(Vec3 report, Vec3 sampled, java.util.function.Predicate<Vec3> lane) {
+        return lane.test(report) && lane.test(sampled);
+    }
+
+    private static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                           long now, OrderType order, Vec3 aimPoint, boolean walking, boolean directional) {
         if (e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
         if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
@@ -420,8 +437,11 @@ final class FireControl {
         float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + yawError);
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())) + pitchError, -90, 90);
         Vec3 end = start.add(Vec3.directionFromRotation(pitch, yaw).scale(Math.max(6, delta.length())));
-        if (e.arena && e.phase.exposing(m.id) && !laneFrom(level, e, p, start, end)) return Outcome.WAIT;
-        for (var id : e.members.keySet()) {
+        if (ShortRangePolicy.shortGun(m.role)) {
+            if (!clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray))) return Outcome.WAIT;
+        } else if (e.arena && e.phase.exposing(m.id)) {
+            if (!laneFrom(level, e, p, start, end)) return Outcome.WAIT;
+        } else for (var id : e.members.keySet()) {
             if (id.equals(p.getUUID())) continue;
             var ally = SquadManager.loaded(level, e, id);
             if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) return Outcome.WAIT;
@@ -437,7 +457,8 @@ final class FireControl {
             m.burst++;
             m.lastFailure = null;
             TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
-                    "suppress", true, "intent", "SUPPRESSIVE", "visibleTarget", false, "spreadDegrees", spread,
+                    "suppress", true, "intent", directional ? "DIRECTIONAL_FIRE" : "SUPPRESSIVE",
+                    "visibleTarget", false, "spreadDegrees", spread,
                     "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
                     "walking", walking, "aimPoint", aimPoint, "pos", p.position());
             if (outcome == Outcome.LAST_SHOT) {

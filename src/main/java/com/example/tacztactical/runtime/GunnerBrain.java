@@ -40,6 +40,7 @@ final class GunnerBrain {
         maintainRunGait(level, e, m, p, now);
         if (e.arena && e.conflict.execute(level, e, m, p, now)) return;
         if (e.arena && e.phase.execute(level, e, m, p, now)) return;
+        if (e.shortRange.tick(level, e, m, p, now, false)) return;
         m.terrain.tick(level, e, m, p, now, m.peek == null && now < m.nextMove);
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
         boolean sighted = m.sight != null && now - m.sightAt <= 10;
@@ -469,7 +470,7 @@ final class GunnerBrain {
                 && SquadTactics.health(p) > WithdrawalPolicy.CRITICAL_HEALTH;
     }
 
-    private static void move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {
+    static void move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, boolean run) {
         long now = level.getGameTime();
         if (!run) {
             boolean armed = armedForWalkingSuppression(e, m, p, now);

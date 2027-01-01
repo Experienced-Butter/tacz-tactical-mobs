@@ -1,0 +1,157 @@
+package com.example.tacztactical.runtime;
+
+import com.example.tacztactical.core.MovementState;
+import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.TacticAdvisor;
+import com.example.tacztactical.core.team.EngagementBand;
+import com.example.tacztactical.core.team.ShortRangePolicy;
+import com.example.tacztactical.core.team.ShortRangePolicy.Mode;
+import com.example.tacztactical.integration.tacz.TaczGunAdapter;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.world.entity.monster.Pillager;
+import net.minecraft.world.phys.Vec3;
+
+/** Server-thread local fallback. Never grants a team lease, reports a shot, or resolves a hidden enemy. */
+final class ShortRangeCombat {
+    private long sampled = -1;
+    private boolean supported;
+
+    // Freeze one physical support verdict for all short guns this tick, including unlinked survivors.
+    private boolean support(ServerLevel level, Encounter e, long now) {
+        if (sampled == now) return supported;
+        sampled = now;
+        supported = false;
+        for (var member : e.members.values()) {
+            if (ShortRangePolicy.shortGun(member.role)) continue;
+            var ally = SquadManager.loaded(level, e, member.id);
+            if (ally == null || !ally.isAlive() || ally.isNoAi()) continue;
+            var gun = TaczGunAdapter.snapshot(ally).orElse(null);
+            if (gun != null && gun.magazine() >= 0 && gun.magazine() <= gun.capacity()
+                    && ShortRangePolicy.supports(member.role, Perception.classify(gun.gunId().toString()),
+                    TeamPhaseDirector.fit(ally), gun.capacity(), gun.loadedRounds())) {
+                supported = true;
+                break;
+            }
+        }
+        return supported;
+    }
+
+    record Contact(Vec3 point, boolean visual) {}
+
+    static Contact contact(Encounter e, Encounter.Member m, long now) {
+        if (e.target == null) return null;
+        if (m.sight != null && ShortRangePolicy.fresh(now, m.sightAt, 10)) return new Contact(m.sight, true);
+        if (!ShortRangePolicy.fresh(now, e.seenAt, GunnerBrain.STALE_CONTACT_TICKS)) return null;
+        if (e.lastSeen != null) return new Contact(e.lastSeen.add(0, 1, 0), ShortRangePolicy.fresh(now, e.seenAt, 20));
+        // Approximate incoming hit sectors can guide a walk but are never a firing solution.
+        return e.clue == null ? null : new Contact(e.clue, false);
+    }
+
+    boolean tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean managed) {
+        if (!ShortRangePolicy.shortGun(m.role)) return false;
+        var report = contact(e, m, now);
+        if (report == null || !p.isAlive() || p.isNoAi() || !TeamPhaseDirector.fit(p) || e.withdrawing()
+                || e.paused() || e.waiting() || e.reactingToFirstContact(now) || now < m.relocateUntil
+                || e.phase.openReloading(m.id) || e.phase.rejoining(m.id) || m.reloadStarted >= 0
+                || e.command != null && (e.command.type() == OrderType.WITHDRAW_REAR
+                || e.command.type() == OrderType.WITHDRAW_TEAM)) return release(m, p);
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
+        if (g == null || g.capacity() < 1 || g.magazine() < 0 || g.magazine() > g.capacity()
+                || g.loadedRounds() <= 0 || g.reloading() || m.needsDraw) return release(m, p);
+        FireControl.observeLoadout(level, e, m, g);
+        int range = FireControl.range(m.role, e.environment);
+        var band = EngagementBand.estimate(m.role, Perception.classify(m.weapon), m.handling(), g.capacity(), range);
+        double distance = p.getEyePosition().distanceTo(report.point());
+        if (!Double.isFinite(distance) || distance <= .2) return release(m, p);
+        boolean near = distance <= band.outer();
+        boolean hasSupport = e.captain != null && support(level, e, now);
+        boolean clear = !hasSupport && near && report.visual() && FireControl.lane(level, e, p, report.point());
+        var mode = ShortRangePolicy.decide(m.role, e.captain == null, hasSupport, report != null,
+                g.loadedRounds() > 0, distance, band, clear);
+        if (mode == Mode.TEAM) {
+            release(m, p);
+            // Leave personal close shots, peeks and ordinary movement to their existing owners.
+            if (m.peek != null || (near && m.sight != null && ShortRangePolicy.fresh(now, m.sightAt, 10))) return false;
+        } else {
+            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "short_independent", false);
+            if (m.shortMode != mode) {
+                GunnerBrain.stop(m, p);
+                m.nextMove = now;
+                m.aimSince = -1;
+                m.burst = 0;
+                m.shortMode = mode;
+                m.shortStep = p.position();
+                TacticalTrace.log(level, e, m, "SHORT_RANGE_INDEPENDENT", "mode", mode, "captainLost", e.captain == null,
+                        "distance", distance, "outer", band.outer(), "pos", p.position());
+            }
+            if (mode == Mode.ADVANCE) advance(level, e, m, p, report.point(), band, now);
+            else GunnerBrain.stop(m, p);
+            if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
+            if (mode == Mode.ENGAGE && FireControl.clearShot(level, e, m, p, now)) {
+                raise(m, p, m.sight, now);
+                FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
+                return true;
+            }
+        }
+        boolean ready = now >= m.nextShot && now >= m.nextDirectional && TeamPhaseDirector.operable(m, g)
+                && g.canFire() && g.shootCooldownMs() <= 0 && m.movement.canShoot() && !p.isSprinting();
+        if (ShortRangePolicy.directional(report.visual(), ready, g.loadedRounds(), g.capacity(), distance,
+                Perception.ARENA_SIGHT_RANGE, near)) {
+            if (managed && mode == Mode.TEAM) GunnerBrain.stop(m, p);
+            raise(m, p, report.point(), now);
+            var outcome = FireControl.fireDirectional(level, e, m, p, now, report.point(), !p.getNavigation().isDone());
+            if (TeamPhaseDirector.fired(outcome)) {
+                m.nextDirectional = now + (near ? 8 : 24);
+                m.aimSince = -1;
+                m.burst = 0;
+                return true;
+            }
+        }
+        return mode != Mode.TEAM;
+    }
+
+    private static void raise(Encounter.Member m, Pillager p, Vec3 point, long now) {
+        p.getLookControl().setLookAt(point.x, point.y, point.z, 30F, 25F);
+        GunnerBrain.stance(m, p, true, false);
+        if (m.aimSince < 0) m.aimSince = now;
+    }
+
+    private static boolean release(Encounter.Member m, Pillager p) {
+        if (m.shortMode != Mode.TEAM) {
+            GunnerBrain.stop(m, p);
+            m.shortMode = Mode.TEAM;
+            m.shortStep = null;
+            m.nextMove = 0;
+            m.aimSince = -1;
+            m.burst = 0;
+        }
+        return false;
+    }
+
+    static Vec3 waypoint(Vec3 feet, Vec3 contact, double ideal, int slot) {
+        var delta = contact.subtract(feet);
+        var forward = new Vec3(delta.x, 0, delta.z).normalize();
+        double step = Math.clamp(delta.horizontalDistance() - ideal, 0, 12);
+        // If already close but occluded, shift to reopen a lane rather than shoot the wall.
+        double side = ((slot & 1) == 0 ? 1 : -1) * (step < 1 ? 3 : 1);
+        return feet.add(forward.scale(step)).add(-forward.z * side, 0, forward.x * side);
+    }
+
+    private static void advance(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
+                                Vec3 point, EngagementBand band, long now) {
+        if (m.shortStep != null && p.position().subtract(m.shortStep).horizontalDistanceSqr() >= 16) {
+            TacticalTrace.log(level, e, m, "SHORT_RANGE_STEP", "from", m.shortStep, "pos", p.position(),
+                    "distance", p.getEyePosition().distanceTo(point), "outer", band.outer());
+            m.shortStep = p.position();
+        }
+        m.terrain.tick(level, e, m, p, now, now < m.nextMove);
+        if (now < m.nextMove) return;
+        m.nextMove = now + 12 + m.slot % 4;
+        Vec3 goal = waypoint(p.position(), point, band.ideal(), m.slot);
+        if (e.arena) {
+            var map = SquadManager.get(level).arena.terrain();
+            goal = map == null ? null : GunnerBrain.searchGoal(map, p.blockPosition(), goal);
+            if (goal == null || !m.terrain.move(level, e, m, p, goal, MovementState.WALK)) GunnerBrain.stop(m, p);
+        } else GunnerBrain.move(level, e, m, p, goal, false);
+    }
+}

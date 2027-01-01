@@ -2794,6 +2794,9 @@ final class TeamPhaseDirector {
             return true;
         }
         var a = order(m.id);
+        // Idle/recovery short guns may act before the unconditional stationary fallback. No support receipt.
+        if (!emergency && !evading.contains(m.id) && (a == null || a.duty() == OVERWATCH)
+                && e.shortRange.tick(level, e, m, p, now, true)) return true;
         if (a == null && canPeek(m.id) && m.peek != null && m.peek.assignment.member().purpose() == CoverTactics.Purpose.STATION) {
             if (m.peek.tick(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false)) return true;
         }

@@ -17,6 +17,7 @@ import com.example.tacztactical.core.strategy.EnvironmentKind;
 import com.example.tacztactical.core.strategy.StrategicAdvisor.Directive;
 import com.example.tacztactical.core.strategy.WeaponHandling;
 import com.example.tacztactical.core.team.SquadCommand;
+import com.example.tacztactical.core.team.ShortRangePolicy;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.phys.Vec3;
 
@@ -48,6 +49,7 @@ final class Encounter {
     final transient CoverCoordinator cover = new CoverCoordinator();
     final transient CoverConflictDirector conflict = new CoverConflictDirector();
     final transient TeamPhaseDirector phase = new TeamPhaseDirector();
+    final transient ShortRangeCombat shortRange = new ShortRangeCombat();
     final transient AdvanceCoordinator advance = new AdvanceCoordinator();
     /** Team-owned command identity. Never stored on the captain entity; null after decapitation. */
     transient SquadCommand squadCommand;
@@ -361,6 +363,9 @@ final class Encounter {
         transient long runTurnUntil;
         transient float runHeading;
         transient long directFireSince = -1;
+        transient ShortRangePolicy.Mode shortMode = ShortRangePolicy.Mode.TEAM;
+        transient Vec3 shortStep;
+        transient long nextDirectional;
         transient long secondarySightAt = -1;
         transient long advanceLease, lastAdvanceAt = Long.MIN_VALUE;
         transient boolean advancePermit = true, advanceBoundStarted;

@@ -1,0 +1,41 @@
+package com.example.tacztactical.core.team;
+
+import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.WeaponCategory;
+
+/** Local decisions only. An available gun is not a shot, nor authority to support a teammate. */
+public final class ShortRangePolicy {
+    private ShortRangePolicy() {}
+
+    public enum Mode { TEAM, ADVANCE, ENGAGE }
+
+    public static boolean shortGun(Role role) {
+        return role != null && role.defaultWeapon() == WeaponCategory.CLOSE;
+    }
+
+    /** Deliberately independent of aim, warning, cycling, lane and shot cooldown this tick. */
+    public static boolean supports(Role role, WeaponCategory actual, boolean fit, int capacity, int rounds) {
+        if (!fit || role == null || shortGun(role) || role == Role.BOUNTY_HUNTER || actual == null
+                || capacity < 1 || rounds <= 0 || rounds > (long) capacity + 1) return false;
+        return actual != WeaponCategory.CLOSE;
+    }
+
+    public static boolean fresh(long now, long at, long lifetime) {
+        return at >= 0 && at <= now && now - at <= lifetime;
+    }
+
+    public static Mode decide(Role role, boolean captainLost, boolean supported, boolean fresh,
+                              boolean armed, double distance, EngagementBand band, boolean clear) {
+        if (!shortGun(role) || (!captainLost && supported) || !fresh || !armed || band == null
+                || !Double.isFinite(distance) || distance <= .2) return Mode.TEAM;
+        return distance <= band.outer() && clear ? Mode.ENGAGE : Mode.ADVANCE;
+    }
+
+    /** Conserve at least a third of the magazine for the approach's end, even with no reload grant. */
+    public static boolean directional(boolean visualReport, boolean ready, int rounds, int capacity,
+                                      double distance, double ceiling, boolean inBand) {
+        if (!visualReport || !ready || capacity <= 0 || rounds <= 0 || rounds > (long) capacity + 1
+                || !(distance > .2 && distance <= ceiling && Double.isFinite(distance))) return false;
+        return inBand || rounds > (capacity + 2L) / 3;
+    }
+}
