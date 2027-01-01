@@ -20,3 +20,9 @@
 以 `6519378`（含 `3b9242e`）或其集成后继为起点。`runtime/ArenaComposition` 用 `legacy/large/custom` 先定 size，`resolve(environment)` 一次取得双队模板、实际角色与提示；自动生成使用同一局的 Random，显式模板复用 `SquadPlanner.compose(SquadCapacity.LARGE_BATTLE, counts)` 和带容量的 `TacticalRoster.adaptForLargeBattle`。切勿回退到无容量的旧重写路径或单 special 入口。
 
 `SquadDeployment.assemble` 以 UUID 在 `Encounter.members` 中逐人保留角色。请遍历当前存活成员、按 UUID 管理多个专家的站位和任务，不能用 Role 作为唯一身份；需覆盖无某类专家、多个同职、队长单人和队长阵亡。`initialSize` 是开局人数，非存活人数。编成层不提供新的射击、位置或协同授权。`EncounterCodec` 可往返 12 人竞技场快照，`SquadManager` 仍不把临时比赛写入世界或跨重启恢复。
+
+## 实机记录（主代理）
+
+- r92：`custom CAPTAIN,SNIPER:2,RIFLEMAN:4`（红） vs `custom CAPTAIN,MACHINE_GUNNER:2,RIFLEMAN:4`（蓝），7v7，平原 OPEN；部署与 trace 名单一致；自然 RED_WIN 914（红6/蓝0，红34发/蓝24发）；两名狙击手与两名机枪手均实弹。
+- r93：双方 `custom CAPTAIN,SNIPER:2,RIFLEMAN:4,MACHINE_GUNNER:2,ASSAULTER:3`（12v12），平原 BROKEN；成功部署 12/12，状态回执 `teamSize=12`，环境警告保留指定名单；自然 RED_WIN 1724（红4/蓝0，红52发/蓝81发）；4 名狙击手与 3 名 MG 均真实开火；`SNIPER_PERCH=20/REPOSITION=46/HOLD=31`、`RELOAD_START/DONE=2/2`、`FIELD_RELOAD_WALK=1`；无破局器误触发。日志见 `docs/astra/visible-r92-custom-multi-e7e9d9.log`、`visible-r93-12v12-custom-97c8fe.log`。
+- 未实机：`large` 自动大队入口、非法输入在真实命令/RCON 下的回执、不同地形/跨重启；后续多机枪/多狙击专家代理以 `ArenaComposition`/`SquadDeployment.assemble` UUID 契约继续。
