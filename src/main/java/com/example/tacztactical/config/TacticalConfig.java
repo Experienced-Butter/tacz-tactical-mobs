@@ -17,6 +17,9 @@ public final class TacticalConfig {
     public static final ModConfigSpec.BooleanValue ENABLE_NATURAL_SPAWNING;
     public static final ModConfigSpec.IntValue NATURAL_SPAWN_INTERVAL_TICKS;
     public static final ModConfigSpec.DoubleValue NATURAL_SPAWN_CHANCE;
+    public static final ModConfigSpec.BooleanValue ENABLE_MONSTER_SPAWN_SUPPRESSION;
+    public static final ModConfigSpec.IntValue MONSTER_SPAWN_SUPPRESSION_RADIUS;
+    public static final ModConfigSpec.DoubleValue MONSTER_SPAWN_SUPPRESSION_CHANCE;
     public static final ModConfigSpec.DoubleValue DOCTRINE_LINE_INFANTRY_WEIGHT;
     public static final ModConfigSpec.DoubleValue DOCTRINE_ASSAULT_WEIGHT;
     public static final ModConfigSpec.DoubleValue DOCTRINE_FIRE_SUPPORT_WEIGHT;
@@ -42,6 +45,12 @@ public final class TacticalConfig {
         NATURAL_SPAWN_INTERVAL_TICKS = builder.defineInRange("naturalSpawnIntervalTicks", 1200, 100, 72_000);
         NATURAL_SPAWN_CHANCE = builder.comment("Chance per interval, once per world, not per player.")
                 .defineInRange("naturalSpawnChance", 0.10, 0.0, 1.0);
+        ENABLE_MONSTER_SPAWN_SUPPRESSION = builder.comment("Reduce only natural spawns of ordinary vanilla hostile mobs near living squad members. Independent of patrol spawning.")
+                .define("enableMonsterSpawnSuppression", true);
+        MONSTER_SPAWN_SUPPRESSION_RADIUS = builder.comment("Three-dimensional suppression radius in blocks around each living squad member.")
+                .defineInRange("monsterSpawnSuppressionRadius", 48, 1, 128);
+        MONSTER_SPAWN_SUPPRESSION_CHANCE = builder.comment("Chance to reject a nearby natural monster spawn attempt, once regardless of overlapping squads. Zero disables suppression.")
+                .defineInRange("monsterSpawnSuppressionChance", 0.75, 0.0, 1.0);
         DOCTRINE_LINE_INFANTRY_WEIGHT = builder.comment("Relative natural patrol weights. Zero disables that doctrine.")
                 .defineInRange("doctrineLineInfantryWeight", 4.0, 0.0, 100.0);
         DOCTRINE_ASSAULT_WEIGHT = builder.defineInRange("doctrineAssaultWeight", 2.0, 0.0, 100.0);

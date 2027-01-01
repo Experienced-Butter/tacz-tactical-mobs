@@ -1,7 +1,10 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.Tacztactical;
+import com.example.tacztactical.config.TacticalConfig;
+import com.example.tacztactical.core.spawn.MonsterSpawnSuppression;
 import com.tacz.guns.entity.EntityKineticBullet;
+import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.nbt.Tag;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
@@ -9,7 +12,10 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.MobCategory;
+import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.item.PrimedTnt;
+import net.minecraft.world.entity.monster.Enemy;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.vehicle.MinecartTNT;
@@ -25,6 +31,7 @@ import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
 import net.neoforged.neoforge.event.entity.living.LivingExperienceDropEvent;
 import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
+import net.neoforged.neoforge.event.entity.living.MobSpawnEvent.PositionCheck;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
@@ -56,6 +63,33 @@ public final class TacticalEvents {
     @SubscribeEvent public static void stopping(ServerStoppingEvent event) {
         ServerLevel level = event.getServer().overworld();
         if (level != null) SquadManager.get(level).trace.flush(level);
+    }
+
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void suppressNaturalMonsters(PositionCheck event) {
+        if (!(event.getLevel() instanceof ServerLevel level) || event.getResult() != PositionCheck.Result.DEFAULT
+                || !TacticalConfig.SPEC.isLoaded()) return;
+        var mob = event.getEntity();
+        boolean natural = event.getSpawnType() == MobSpawnType.NATURAL && event.getSpawner() == null;
+        boolean hostile = mob instanceof Enemy && mob.getType().getCategory() == MobCategory.MONSTER
+                && "minecraft".equals(BuiltInRegistries.ENTITY_TYPE.getKey(mob.getType()).getNamespace());
+        boolean tactical = mob instanceof Pillager && mob.getPersistentData().hasUUID(SquadManager.MARKER);
+        if (!MonsterSpawnSuppression.eligible(TacticalConfig.ENABLE_MONSTER_SPAWN_SUPPRESSION.get(),
+                natural, hostile, tactical)) return;
+
+        double chance = TacticalConfig.MONSTER_SPAWN_SUPPRESSION_CHANCE.get();
+        if (chance == 0.0) return;
+        var squads = SquadManager.get(level).squads.values();
+        if (squads.isEmpty()) return;
+        // Resolve roster UUIDs in this level only. Never load chunks or use a stale encounter anchor.
+        var distances = squads.stream().flatMap(squad -> squad.members.keySet().stream()
+                        .map(id -> SquadManager.loaded(level, squad, id)))
+                .filter(member -> member != null && member.level() == level && !member.isSpectator())
+                .mapToDouble(member -> member.distanceToSqr(event.getX(), event.getY(), event.getZ()));
+        if (MonsterSpawnSuppression.reject(TacticalConfig.MONSTER_SPAWN_SUPPRESSION_RADIUS.get(),
+                chance, distances, level.getRandom()::nextDouble)) {
+            event.setResult(PositionCheck.Result.FAIL);
+        }
     }
 
     @SubscribeEvent public static void join(EntityJoinLevelEvent event) {
