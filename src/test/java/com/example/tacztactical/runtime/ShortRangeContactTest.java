@@ -16,6 +16,47 @@ import static org.junit.jupiter.api.Assertions.*;
 class ShortRangeContactTest {
     private static final EngagementBand BAND = new EngagementBand(8, 12);
 
+    @Test void ageCanInvalidateTheLegEvenWhenTheGunnerIsStillOutsideTheBrakeBand() {
+        var report = new Contact(new Vec3(17, 1, 0), true, 100, true);
+        var goal = new Vec3(12.5, 0, 0);
+        assertEquals(RUN, approach(110, 100, true, 17, BAND, 0));
+        assertTrue(ShortRangeCombat.safe(Vec3.ZERO, report, goal, 0, 100));
+        assertFalse(ShortRangeCombat.safe(Vec3.ZERO, report, goal, 0, 110));
+        assertFalse(safeClearance(-.1, .42, 0), "detour past the contact plane");
+        assertFalse(safeClearance(3, .42, 10));
+        assertFalse(safeClearance(100, 0, 11));
+        assertTrue(safeClearance(6, .42, 10));
+    }
+
+    @Test void aRecedingContactAllowsPursuitButALateralRetargetRevokesTheOldOrder() {
+        var goal = new Vec3(12, 0, 1);
+        for (int i = 0; i < 10; ++i) {
+            var feet = new Vec3(i * .414, 0, 0);
+            var report = new Contact(feet.add(20, 1, 0), true, i, true);
+            assertEquals(RUN, approach(i, i, true, 20, BAND, .414));
+            assertTrue(ShortRangeCombat.safe(feet, report, goal, .414, i));
+        }
+        var flank = new Contact(new Vec3(4, 1, 20), true, 10, false);
+        assertFalse(ShortRangeCombat.safe(new Vec3(4, 0, 0), flank, goal, .414, 10));
+    }
+
+    @Test void expiredSightReleasesToSearchAndLockReplacementDoesNotReuseTheOldSample() {
+        var id = UUID.randomUUID();
+        var defaults = new Encounter(id, Vec3.ZERO, 1);
+        var e = new Encounter(id, Vec3.ZERO, 1, id, defaults.doctrine, true);
+        var m = e.add(UUID.randomUUID(), ASSAULTER);
+        e.engage(UUID.randomUUID(), 90);
+        e.seenAt = m.sightAt = 100;
+        e.lastSeen = m.sight = new Vec3(30, 1, 0);
+        assertFalse(ShortRangeCombat.contact(e, m, 111).current(111));
+        assertFalse(GunnerBrain.needsSearch(e, m, false, 180));
+        assertNull(ShortRangeCombat.contact(e, m, 181));
+        assertTrue(GunnerBrain.needsSearch(e, m, false, 181));
+        e.seenAt = m.sightAt = 182;
+        e.engage(UUID.randomUUID(), 183);
+        assertNull(ShortRangeCombat.contact(e, m, 183));
+    }
+
     @Test void newestObservationWinsButAClueCannotReplaceASighting() {
         var e = new Encounter(UUID.randomUUID(), Vec3.ZERO, 1);
         var m = e.add(UUID.randomUUID(), ASSAULTER);

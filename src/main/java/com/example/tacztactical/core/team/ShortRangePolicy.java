@@ -57,11 +57,21 @@ public final class ShortRangePolicy {
 
     /** Both vectors are relative to the gunner now, not to the origin of the old order. */
     public static boolean safeLeg(double enemyX, double enemyZ, double goalX, double goalZ, double speed) {
+        return safeLeg(enemyX, enemyZ, goalX, goalZ, speed, 0);
+    }
+
+    public static boolean safeLeg(double enemyX, double enemyZ, double goalX, double goalZ, double speed, long age) {
         double remaining = Math.hypot(goalX, goalZ);
-        if (!Double.isFinite(remaining) || remaining < .1 || !Double.isFinite(speed) || speed < 0) return false;
+        if (!Double.isFinite(remaining) || remaining < .1) return false;
         double ahead = (enemyX * goalX + enemyZ * goalZ) / remaining;
-        return Double.isFinite(ahead) && ahead > remaining + 2 * Math.max(RUN_PER_TICK, speed)
+        return Double.isFinite(ahead) && safeClearance(ahead - remaining, speed, age)
                 && ahead >= .5 * Math.hypot(enemyX, enemyZ);
+    }
+
+    /** A detour may go sideways but may not cross the contact plane and return to a safe endpoint. */
+    public static boolean safeClearance(double clearance, double speed, long age) {
+        return age >= 0 && age <= APPROACH_TICKS && Double.isFinite(clearance) && Double.isFinite(speed)
+                && speed >= 0 && clearance > age * RUN_PER_TICK + 2 * Math.max(RUN_PER_TICK, speed);
     }
 
     public static Mode decide(Role role, boolean captainLost, boolean supported, boolean fresh,

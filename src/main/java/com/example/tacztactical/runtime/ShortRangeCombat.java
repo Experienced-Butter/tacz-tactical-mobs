@@ -150,7 +150,7 @@ final class ShortRangeCombat {
         if (!hasSupport && (approach == Approach.STALE || !Double.isFinite(distance) || distance <= .2)) {
             // Never feed an old lock straight back into a generic attack order. A cold report drops
             // out of contact() at the normal search threshold. Hit-only sectors stay with their owner.
-            if (e.lastSeen == null && !report.visual()) return release(m, p);
+            if (m.shortMode == Mode.TEAM && leg == null || e.lastSeen == null && !report.visual()) return release(m, p);
             stop(m, p);
             m.nextMove = now;
             if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
@@ -178,7 +178,8 @@ final class ShortRangeCombat {
                         "distance", distance, "outer", band.outer(), "pos", p.position());
             }
             if (mode == Mode.ADVANCE && approach == Approach.RUN
-                    && (leg == null || safe(p.position(), report.point(), leg.goal(), speed))) {
+                    && (leg == null || safe(p.position(), report, leg.goal(), speed, now)
+                    && safePath(p, report, speed, now))) {
                 // Only a safe approach can resume RUN after a rejected shot.
                 boolean weaponWindow = !g.needsBolt() && TeamPhaseDirector.operable(m, g)
                         && g.canFire() && g.shootCooldownMs() <= 0 && !(e.arena && m.role.needsWarningShot() && !m.warned);
@@ -192,7 +193,7 @@ final class ShortRangeCombat {
                 });
                 if (gait == MovementState.RUN) {
                     GunnerBrain.stance(m, p, false, false);
-                    advance(level, e, m, p, report.point(), band, now, gait, speed);
+                    advance(level, e, m, p, report, band, now, gait, speed);
                     if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
                 }
                 return true;
@@ -279,33 +280,54 @@ final class ShortRangeCombat {
         return feet.add(forward.scale(step)).add(-forward.z * side, 0, forward.x * side);
     }
 
-    private static boolean safe(Vec3 feet, Vec3 point, Vec3 goal, double speed) {
-        return ShortRangePolicy.safeLeg(point.x - feet.x, point.z - feet.z, goal.x - feet.x, goal.z - feet.z, speed);
+    static boolean safe(Vec3 feet, Contact report, Vec3 goal, double speed, long now) {
+        return report.current(now) && ShortRangePolicy.safeLeg(report.point.x - feet.x, report.point.z - feet.z,
+                goal.x - feet.x, goal.z - feet.z, speed, now - report.seenAt);
+    }
+
+    private static boolean safePath(Pillager p, Contact report, double speed, long now) {
+        Path path = p.getNavigation().getPath();
+        if (path == null || path.isDone()) return true; // TerrainWalker may use a direct short step.
+        Vec3 axis = report.point.subtract(p.position());
+        double length = axis.horizontalDistance();
+        for (int i = path.getNextNodeIndex(); i < path.getNodeCount(); ++i) {
+            var node = path.getEntityPosAtNode(p, i);
+            double clearance = ((report.point.x - node.x) * axis.x + (report.point.z - node.z) * axis.z) / length;
+            if (!ShortRangePolicy.safeClearance(clearance, speed, now - report.seenAt)) return false;
+        }
+        return true;
     }
 
     private void advance(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                         Vec3 point, EngagementBand band, long now, MovementState gait, double speed) {
+                         Contact report, EngagementBand band, long now, MovementState gait, double speed) {
+        Vec3 point = report.point();
         if (m.shortStep != null && p.position().subtract(m.shortStep).horizontalDistanceSqr() >= 16) {
             TacticalTrace.log(level, e, m, "SHORT_RANGE_STEP", "from", m.shortStep, "pos", p.position(),
                     "distance", p.getEyePosition().distanceTo(point), "outer", band.outer());
             m.shortStep = p.position();
         }
         m.terrain.tick(level, e, m, p, now, legs.containsKey(m) && now < m.nextMove);
-        if (now < m.nextMove) return;
+        if (now < m.nextMove) {
+            if (legs.containsKey(m) && !safePath(p, report, speed, now)) {
+                stop(m, p);
+                m.nextMove = now + 4;
+            }
+            return;
+        }
         m.nextMove = now + 12 + m.slot % 4;
         Vec3 goal = waypoint(p.position(), point, band.ideal(), m.slot);
         if (e.arena) {
             var map = SquadManager.get(level).arena.terrain();
             goal = map == null ? null : GunnerBrain.searchGoal(map, p.blockPosition(), goal);
-            if (goal != null && safe(p.position(), point, goal, speed) && m.terrain.move(level, e, m, p, goal, gait)
-                    && m.terrain.owns(goal)) {
+            if (goal != null && safe(p.position(), report, goal, speed, now) && m.terrain.move(level, e, m, p, goal, gait)
+                    && m.terrain.owns(goal) && safePath(p, report, speed, now)) {
                 legs.put(m, new Leg(goal, null));
                 return;
             }
-        } else if (safe(p.position(), point, goal, speed)) {
+        } else if (safe(p.position(), report, goal, speed, now)) {
             GunnerBrain.move(level, e, m, p, goal, gait == MovementState.RUN);
             Path path = p.getNavigation().getPath();
-            if (path != null && !p.getNavigation().isDone()) {
+            if (path != null && !p.getNavigation().isDone() && safePath(p, report, speed, now)) {
                 legs.put(m, new Leg(goal, path));
                 return;
             }
