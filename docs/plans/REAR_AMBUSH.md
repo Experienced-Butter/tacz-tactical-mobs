@@ -19,3 +19,11 @@
 `RearAmbushTest` 5项：r55 MG受击转向先于远OUTOFRANGE且需要新真实视觉；r55 6.1/7.5/6.7/10.7格一格掩体可用≤2.5格真实侧步清LoS且不前进；无证据/隐藏命中/过期/未来/远处报告不触发；伤亡报告仅一个响应者；不得抢正式职责或绕过健康/弹量/枪种/换弹/安全门。
 
 代理初跑报告160套件/976项全绿（JAR962905字节）。主线需独立重跑/实机确认接线是否在r55无正式计划窗口真正触发`REAR_CHECK/REAR_STEP`与ADS实弹；若正式plan长期占用仍可能不触发，需据实继续，不可把纯策略测试当实机通过。代理被平台INVALID_REQUEST中断，主线补文档、提交与验收。
+
+## 主线独立验证（r56/r57）
+
+主线 `1ad8618` 强制离线 `test build --rerun-tasks`：exit 0，160套件/976项，0失败/错误/跳过；JAR962878字节，SHA256 `0E79218CB0B2E29C52635D61ECFF83F12AFCB9A1F06BC0D457839AD24239A83E`。
+
+- r56 `docs/astra/visible-r56-rear-ambush-b67244.log`：BLUE_WIN528，红0/蓝5。`REAR_CHECK=1`（红RIFLEMAN d910cb在收到真实受击方向后生成了近防检查，visual=false），但`REAR_STEP=0`：只有受击方位、没有真实近距LOS，因此没有穿掩体移动；随后红方多人重伤撤退，该响应者阵亡。`AIM_ADS_WAIT=0`，26次瞄准全部adsReady=true，SupportStation RUN2，无停滞。
+- r57 `docs/astra/visible-r57-rear-ambush-ae1ae7.log`：BLUE_WIN488，红1/蓝5红撤退。`REAR_CHECK=0/REAR_STEP=0`（本局未进入该触发窗口）；13次瞄准全部adsReady=true，`AIM_ADS_WAIT=0`，SupportStation RUN1。
+- 这两局证明新后防逻辑在真实r55类受击事件可触发一次方向检查，未进行无视觉穿墙或假开火；但两局都未出现已见近距侧后威胁后的`REAR_STEP`和真实反杀，红方仍输。不能宣称“红方发呆”已被完全修好：需要构造/等到真实后防换位正例，继续核对正式计划、威胁计时和近距视觉触发窗口；当前仅证明无回归与首次真实触发。
