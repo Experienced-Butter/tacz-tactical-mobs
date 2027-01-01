@@ -29,3 +29,9 @@
 构建初次失败是旧`PeripheralReasonsTest`源码锁定原句 `if (!OverwatchOpportunity.peripheral(...)) continue;`。实现改为仅在 `!NearDefence.turn(...)` 时进入该原拒绝分支，保留原句、原watch>=0诊断与拒绝计数；重跑全量通过，没有修改旧测试。未启动游戏；纯策略/源码接线测试不能代替下一次超平坦实机验证。
 
 下一局需核对：近距突击手是否出现 `PERSONAL_RETARGET nearOnly=true/peripheral=true` 并伴随真实转头后 `FIRE result=SUCCESS`；是否只对可见近敌而非墙后/超距生效；LIVE_FLOOR/NearDefence是否造成抢保底、抖动或抢走正式职责；earlyTransfer是否只产生RUN/真实位移且正式计划回来后立即停止；不得把 `NO_PLAN_ADVANCE`/retarget 或诊断计数当实弹/命中。
+
+## 首次实机边界（r45）
+
+同一 Redstone Ready 超平坦世界，集成后第一次实机：`docs/astra/visible-r45-neardefence-753f9c.log`，RED_WIN620红6蓝3、蓝方撤退；红94发15中、蓝45发5中，红换弹3次。`NO_PLAN_ADVANCE=24`、`NO_PLAN_IN_RANGE=1`（蓝MG3f1ff2在49711）、`RUN_READY=84`、真实`RELOAD_DONE=3`、`OPEN_RELOAD_GRANT=1`。红7名成员最终全部有真实FIRE（长枪9e2024 5、2b4f24 6、12acc5 6、08ef74 42），`NO_PLAN_ADVANCE`后实际进入接战；`nearOnly=true/peripheral=true`近防转火事件仍为0，所以本局只说明既有/新路径能形成实弹，不证明r43的近防侧向转向已实机验证。
+
+RUN持久性仍不达标：`9e2024`在49576 `NO_PLAN_ADVANCE`启动RUN，49581出现RUN_READY后同一tick立即`MOVE_MODE RUN→WALK`；类似`08ef74`、`2b4f24`。位置从29.72→29.16只用约5tick然后降到走速，后续24次NO_PLAN_ADVANCE期间仍反复启停RUN/WALK，慢走无火问题没有完全消除。需要查`LeaderlessAdvance`续跑→`TerrainWalker.tick/finish/stand`或`GunnerBrain.tick`行45在导航短暂done时重置WALK，保证超距转移持续真实RUN直到到达/停步/换权，不能只把首tick参数标成RUN。
