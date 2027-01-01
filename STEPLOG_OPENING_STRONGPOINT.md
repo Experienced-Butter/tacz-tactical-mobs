@@ -1,0 +1,30 @@
+# r71 开局据点 · 工作记录（2027-01-02，astra/opening-strongpoint）
+- 01 读 DSH/AGENTS.md 与任务约束：本工作树独占、单工具、不启动游戏，下一步核对交接协议。
+- 02 读 docs/plans/ASTRA_HANDOFF_PROTOCOL.md：分析、分部、验证、收口分别落盘，待核对分支。
+- 03 todo_write 登记诊断→代码→测试→交割，尚未修改源码。
+- 04 git status -sb：astra/opening-strongpoint，初始干净，待定位源码。
+- 05 glob 定位 r71 日志、runtime 入口及 core/cover/CoverSide、R65 测试，下一步查接近和阶段门。
+- 06 创建本记录，未涉及源码；下查 ShortRangeCombat。
+- 07 ShortRangeCombat:93–129 视觉新鲜、武器和伤员是硬门，继续跟调用方。
+- 08 :171–245 识别 localRecovery 未分配 TEAM 与 ADVANCE；下一步确认导航所有权。
+- 09 :399–434 确认 toPost 安全路径与站位验证，继续跟踪 WAIT。
+- 10 :558–582 确认 WAIT 在导航前，下一步查 begin。
+- 11 ForwardHold:119–144 入驻启动缺更远接近阶段，复核几何。
+- 12 CoverSide:93–112 确认墙和终点双半径、受保护面和侧肩射界，继续查指挥链。
+- 13 TeamPhaseDirector:157–186 确认 localRecovery 与正式计划互斥，定位恢复调度。
+- 14 grep TeamPhaseDirector 定位 NO_ACTIVE_FIRE/refusedAt 与接近执行入口。
+- 15 :3227–3377 复核长枪搭档、近防、换弹及短枪空闲接管顺序，继续复核续租。
+- 16 ForwardHold:216–271 距离上限也影响续租，需单独处理 WALK 段。
+- 17 日志按相对 tick 筛选未命中，改按文件行读取。
+- 18 日志:2200–2206 证实绝对 tick=432633，NO_ACTIVE_FIRE 与 ETA 拒绝并存，待核旧断言。
+- 19 R65NextStrongpointTest:24–105 核对 x7..9 中墙、真实侧肩和全程步态契约，不改旧测试。
+- 20 TeamPhaseDirector:1559–1602 确认 NO_ACTIVE_FIRE 拒绝且未被准备/恢复接管的时机，下一步落盘。
+- 21 分析交接已写，尚未编译；下一步实现 28 格外仅向真墙 WALK 的接近段。
+- 22 ForwardHold.beginOpening 与同目标 WALK→RUN→WALK 已落盘，旧 begin 仍 28；未编译，下一步接入无火力恢复阶段。
+- 23 接入 TeamPhaseDirector 拒绝窗口和 ShortRangeCombat 两条短枪路径；路线成功才记恢复分配。未编译，下一步加新测试。
+- 24 新建 R71OpeningStrongpointTest 6 项与测试交接，未改基线测试；下一步独占全量离线重建。
+- 25 todo_write 更新为离线验收，尚未实机；下一步执行完整命令。
+- 26 gradlew.bat test build --offline --console=plain --rerun-tasks exit 0，1m26s，7 executed，只有弃用警告；待核 XML。
+- 27 Select-Xml 汇总 178 套件/1091 测试，失败错误跳过均 0；JAR 1056787 字节，SHA-256 6DB3B42C2518F9318188FDF77921F5D7894388D407199D03DDF608FA6DED335B；下一步提交。
+- 28 git commit 实现 74d899e，限三份 runtime 源码；测试与交接待提交。
+- 29 自查 28 格旧入口、额外接近步态、真实导航后才记恢复分配；写验证与最终交接。下一步提交测试和文档，主代理实机核验。
