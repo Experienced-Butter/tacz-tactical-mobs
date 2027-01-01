@@ -155,6 +155,19 @@ final class TeamPhaseDirector {
 
     boolean localRecovery() { return recovering && !emergency && plan == null && preparation.order() == null
             && recoveryMove.active() == null; }
+    private final StalledFocusRecovery stalledFocus = new StalledFocusRecovery();
+
+    boolean canSearchAlternate(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        boolean free = localRecovery() && (e.captain == null || e.target != null && e.target.equals(noFireFocus))
+                && !e.withdrawing() && !e.reactingToFirstContact(now) && now >= e.threatUntil
+                && exposure == null && rejoin == null && understudy.order() == null && evading.isEmpty()
+                && (open == null || open.active() == null)
+                && e.members.values().stream().noneMatch(a -> a.peek != null || a.reloadStarted >= 0);
+        if (!stalledFocus.probe(e.target, m.id, e.shots(), free, now) || busyRecovery(m, now)) return false;
+        var g = TaczGunAdapter.snapshot(p).orElse(null);
+        return ready(m, p, g, now) && g.loadedRounds() > 0 && (!m.role.needsWarningShot() || m.warned)
+                && !direct(level, e, m, p) && pressure(level, e, m, p, now) == null;
+    }
     boolean canPeek(UUID id) { return localRecovery() && !evading.contains(id) && !exposing(id); }
     private Assignment order(UUID id) { return plan == null ? null : plan.assignments().get(id.toString()); }
     boolean aimed(UUID id) { var a = order(id); return !openReloading(id) && !rejoining(id) && a != null
@@ -238,6 +251,10 @@ final class TeamPhaseDirector {
     static boolean operable(Encounter.Member m, TaczGunAdapter.State g) {
         return ammo(g) && !m.needsDraw && !g.reloading() && !g.bolting() && !g.needsBolt() && g.drawCooldownMs() <= 0;
     }
+    private static boolean ready(Encounter.Member m, Pillager p, TaczGunAdapter.State g, long now) {
+        return operable(m, g) && fit(p) && g.canFire() && !p.isSprinting() && g.shootCooldownMs() <= 0
+                && now >= m.nextShot && now >= m.relocateUntil;
+    }
     private static Gun sample(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
                               TaczGunAdapter.State g) {
         if (!ammo(g)) return new Gun(MISSING, 0, 0, false, false, false, false);
@@ -245,9 +262,7 @@ final class TeamPhaseDirector {
         FireControl.observeLoadout(level, e, m, g);
         var band = EngagementBand.estimate(m.role, Perception.classify(g.gunId().toString()), m.handling(),
                 g.capacity(), FireControl.range(m.role, e.environment));
-        boolean ready = operable(m, g) && fit(p) && g.canFire() && !p.isSprinting() && g.shootCooldownMs() <= 0
-                && now >= m.nextShot && now >= m.relocateUntil;
-        return new Gun(band, g.loadedRounds(), g.capacity(), ready, m.role.needsWarningShot() && !m.warned,
+        return new Gun(band, g.loadedRounds(), g.capacity(), ready(m, p, g, now), m.role.needsWarningShot() && !m.warned,
                 g.reloading(), operable(m, g) && g.magazine() < g.capacity() && m.reloadStarted < 0);
     }
 
