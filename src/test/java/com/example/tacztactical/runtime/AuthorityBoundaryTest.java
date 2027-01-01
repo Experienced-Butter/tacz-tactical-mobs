@@ -22,6 +22,14 @@ class AuthorityBoundaryTest {
         assertTrue(validCloseGun("tacz:hk_mp5a5", 30, 0));
     }
 
+    @Test void unknownOrMalformedReplacementMustNotCountAsAValidCloseGun() {
+        assertFalse(validCloseGun("other:hk_mp5a5", 30, 1), "matching path, different namespace");
+        assertFalse(validCloseGun("tacz:hk_mp5a5", 30, 31), "chamber is not part of magazine");
+        assertFalse(validCloseGun("tacz:hk_mp5a5", 30, -1));
+        assertFalse(validCloseGun("tacz:hk_mp5a5", 0, 0));
+        assertTrue(validCloseGun("tacz:hk_mp5a5", 30, 1));
+    }
+
     @Test void staleOrOrphanedSightCannotBootstrapButFreshSightCan() {
         e.target = UUID.randomUUID();
         e.seenAt = -1;
