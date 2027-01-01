@@ -19,3 +19,9 @@
 运行 `gradlew.bat test build --offline --console=plain --rerun-tasks`，最终 exit 0，7 个任务执行，164 套件 / 991 项，失败、错误、跳过均 0；新增 `WalkingFireTest` 7 项，未动旧测试。产物 `build/libs/tacztactical-0.1.0-alpha.1.jar`，SHA-256 `4190A760A1BBCD9FDC915696FBCD7BB8CD2597635EC57708E5779AE0CAF299D8`。
 
 本分支没有启动游戏。单测用报告、位移、枪况快照和射线谓词验证策略，不代表已观测真实弹道。r60 在同档开阔地对战，分别按全场和蓝队三人推进时段统计 `event=FIRE result=SUCCESS` 中 `walking=true` 比例，另列 `aimSource=WALKING_FIRE` 子集。对应 `event=WALKING_FIRE` 是同一发的诊断，不可重复计数。按 tick 与 member 对齐，检查 `movement=WALK`、`intent=SUPPRESSIVE`、`reportAge<=20`、`roundsAfter<roundsBefore`、不同 anchor、位移和交替的静止 `COVERING_FIRE`。核对 RUN、错误回执和同 tick 重复均为 0。若符合条件的长枪推进仍无移动实弹，优先核查 `NO_PLAN_ADVANCE gait=WALK` 是否出现、伙伴可用窗口和 TaCZ 回调后弹量是否同步；不要放宽安全门或虚报开火。
+
+## 主线集成与r61实机正例
+
+主线 `94b46cb`/`6f7ad66` 合入，与wounded-peek合并后独立强制离线 `test build --rerun-tasks`：exit 0，**166套件/1000项**，0失败/错误/跳过；JAR995807字节，SHA256 `2981EA285409FA7070E54910B1ECB4DD316C7F9C55A3217BA4D331E6DCC77BFC`。
+
+r61干净超平坦自然局 `docs/astra/visible-r61-walking-wounded-3b03be.log`：BLUE_WIN485，红2/蓝7，红撤退。全场 `FIRE=46`：AIMED20（全adsReady=true）、COVERING_FIRE18（静止队友区域压制）、DIRECTIONAL7（短枪近距）、**WALKING_FIRE=1**，`AIM_ADS_WAIT=0`。该发的真实日志（相对tick277337，squad3b03be）：红RIFLEMAN `757d17` 以M4A1在目标距离59.92（直接射程42）移动中发射 `walking=true, intent=SUPPRESSIVE, aimSource=WALKING_FIRE, spreadDegrees=2.60, roundsBefore=29`；同事件`mover=757d17`、`focus=e91636`、`anchor=28c431`、`reportAge=1`，证明行走者本人真实压制而非只有静止队友；`WALKING_FIRE=1`已经是实际正例，但频率很低，需多局确认为正常节奏问题还是配对窗口过窄。双方仍保持真实区域/ADS分离；r61红13发1中、蓝33发21中，蓝方大胜，行走压制本身不影响ADS精准弹的独立统计。

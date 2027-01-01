@@ -20,3 +20,9 @@
 新增 `CoverSideTest` 2项：单硬墙后侧protection true/前侧false；前侧返回真实hide、后侧无hide；保护侧不能选暴露前面、暴露位不能原地当station而必须返回保护侧；远离掩体的普通移动仍允许。代理草稿被INVALID_REQUEST中断后主线补测试；工作树旧162套件全绿，新增测试通过，主线将强制重跑。
 
 未实机。需r60确认：墙后兵不再被搜索/OpenLine/支援站送到墙前趴射；`COVER_FRONT_HOLD`/归还RUN能出现且不把全队锁死；无掩体开阔地仍可趴/推进；重伤、近防、掩体后peek、ADS、区域压制、支援站/独存/普通怪不回归。若仍有人在前侧射击，需看其是否处于walking/emergency/重伤豁免或以别的位置源落点，不可仅凭静态测试宣称解决。
+
+## r60/r61实机与推进锁死修正
+
+主线 `b4aff9c` 将 `CoverSide.station` 收窄为仅拒绝“停在局部掩体朝敌暴露前缘”，不再拒绝从墙后向无局部掩体的开阔地推进；否则r60出现 `COVER_FRONT_HOLD=11`、蓝方仅5发0中、后墙龟缩后迅速溃败。修正后强制构建exit 0，163套件/984项全绿，JAR987343字节。
+
+r61（166套件/1000项、JAR995807的整合构建）干净自然局 `docs/astra/visible-r61-walking-wounded-3b03be.log`：BLUE_WIN485，红2/蓝7，红撤退；`COVER_FRONT_HOLD=6`、`COVER_OCCUPY`正常、`WALKING_FIRE=1`、`COVERING_FIRE=18`、蓝33发21中且7人存活。说明修正后蓝方未再被掩体方向规则锁死，能推进、走射压制并赢得自然局；仍不能证明所有前侧站立都被完全杜绝，需更多样本核对`COVER_FRONT_HOLD`/实际位置/真实exposed反击。

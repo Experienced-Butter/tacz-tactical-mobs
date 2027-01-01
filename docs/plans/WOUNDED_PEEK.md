@@ -22,3 +22,9 @@
 `build/libs/tacztactical-0.1.0-alpha.1.jar` SHA-256 `120242CCE5EACCE92E8DD423223E67B054D56D47D5E20F595B78642E7E814F45`。
 
 r60 请按相同地图和人数重跑多局，对比每个存活伤员 REAR/NO_ROUTE/LAST_STAND 后的低姿时长、FIRE wounded=true 成功数与间隔、剩余实弹、RELOAD_START/DONE 后复射；将死亡、遮挡与无报告分开。按 member/plan 对齐 TEAM_EXPOSURE_REVIEW supported、OFFER_ACCEPTED、start、exposed（含 shoulder）、attempt、同 tick FIRE/TEAM_SHOT、retreat、protected_return；记录零发撤回、每百个静止有掩体样本的 OUTOFRANGE/NOLOS 和 ADS-ready 占比。普通 readiness 的距离定义没改，不应靠重标状态美化数字。复查无支援、横穿友军、受击、无可行出口与场景切换时绝不强探。未启动游戏；实弹回升、动作和回收率均待实机确认。
+
+## 主线集成与r61实机边界
+
+主线 `073dd14`/`13d4618` 已合入，并与walking-fire在FireControl冲突中合并两侧逻辑；独立强制 `test build --rerun-tasks` exit 0，166套件/1000项全绿，JAR995807字节，SHA256 `2981EA285409FA7070E54910B1ECB4DD316C7F9C55A3217BA4D331E6DCC77BFC`。
+
+r61 `docs/astra/visible-r61-walking-wounded-3b03be.log` 中 `WOUNDED_RETREAT=1`、`WOUNDED_REAR=0`、`WOUNDED_NO_ROUTE=3`、`FIRE wounded=true=0`，`TEAM_EXPOSURE_REVIEW=15`，`PEEK_`事件0。该局红方快速崩溃/撤退，未出现伤员抵达后翼或可用墙后peek的稳定窗口，因此**这些离线修复尚未获实机正例验证**，不能声称持续伤员火力/探头已通过；需在更长/更均衡局或多局中观察WOUNDED_REAR后连续FIRE、RELOAD_START/DONE与真实EXPOSED/shoulder/撤退循环。
