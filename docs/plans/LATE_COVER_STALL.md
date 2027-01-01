@@ -17,3 +17,7 @@
 - 新增 `LateCoverStallTest` 7项：r72四组斜距都要求真实中间硬墙（两方向）；旋转/近面（墙两格外不算共享）；凹入起点多一步绕墙仍逐步真卡；无合法首步/无墙不给exit；有真实枪线可等ADS但移动仍需新实弹支援；无支援时移交给原短枪而非发布恢复；OUT_OF_COMMAND不越过健康/换弹/撤退/防御。
 - 工作树强制离线 `test build --rerun-tasks`：exit 0，**179套件/1098项，0失败/错误/跳过**；JAR 1,058,818字节，SHA-256 `AFCFDBE9AC59398287F4E5C79A60675B2BDC5C81F25C3BA60DF0CD0AC73A3435`。
 - 尚未实机。下一局观察：同墙斜距3.6–3.9是否被识别；有统筹是否产生持续CQB_DISLODGE/CLOSE_FIRE/FLANK并在24tick内出现真实支援射击；无支援/OUT_OF_COMMAND是否出现CQB_SORTIE并真实获得LOS；是否仍有全体停火、是否出现新的乱冲/绕圈；自然结算与真实FIRE/ADS/HP变化需复核。
+
+## r73 实机验证（fa1d24b 集成构建）
+
+`docs/astra/visible-r73-late-cover-cqb-8898fb.log`：同条件标准7v7纯AI，自然结束 **BLUE_WIN 3520，红0/蓝2，红137发/蓝108发、红24中/蓝27中、换弹红2/蓝1，`RETREAT_TEAM=0`**，未再出现满血站桩或tick~2200后终局停火。`FIRE=245`：COUNTER_TRANSFER101、AIMED56、COVERING42、AREA_POINT9、DIRECTIONAL11、SUPPRESSIVE/aimed25、WALKING1；`wounded=true`成功弹0。`CQB_PLAN=1`（蓝 activeFire=2, contacts=1, OPPOSITE_WALL horizontal=4.41）→5tick后reassess→`CQB_REJECT planner_refused`→`CQB_SORTIE` 1步绕墙→2tick后handoff回近战；CQB_REJECT共2、CQB_SORTIE_END1、CQB_FLANK1。`TEAM_RECOVERY=441`、DENY150，无持续全队 NO_ACTIVE_FIRE 冻结；TEAM_PHASE19、FORWARD_HOLD37/APPROACH50/STRONGPOINT_WAIT161、SUPPORT_STATION_RUN16、COUNTER_TRANSFER101。证明本轮同墙斜距能触发CQB并持续到合理reassess/退权，不再3tick误判separated，且无统筹/无支援短枪可受控sortie；长期同墙对峙已解决，后续仍需多局观察CQB频次与玩家不参与下的稳定性。

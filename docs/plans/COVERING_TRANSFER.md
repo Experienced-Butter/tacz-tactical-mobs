@@ -19,3 +19,7 @@
 `gradlew.bat test build --offline --console=plain --rerun-tasks`，最终 exit 0，41 秒。JUnit XML：176 套件、1076 项，失败/错误/跳过 0；基线 175/1067 加 `CoveringTransferTest` 9 项，不改旧测试。`build/libs/tacztactical-0.1.0-alpha.1.jar`：1051430 字节，SHA-256 `94B0B8B87505EB94D8FD5CE74BBDA05A1AC154F2B6C5FB9B7BC08BF2532A7592`。测试用向量与枪状态样本，不是 TaCZ 实战。
 
 下一步重跑干净超平坦 7v7。按阵营、成员及转移者，按真实位移匹配 `[起步,停步)`，分别统计静止/行进 FIRE、首发延迟、长空窗、两人配对率、对方反转移实弹和双眼点时差；避免将来源事件与 FIRE 重复相加。对同一成员核每枪余弹差、换弹回执、具名 ADS 就绪比例。伤员区域应每人 ≤6、占比明显低于健康火力；另列具名自卫和 MONSTER_DEFENCE。期望双向合格移动窗出现持续掩护和反压制，不以无视线或仍在强制等待的窗口强求发射。若仍空窗，采集候选枪当时的动作所有权、威胁/计划、视觉年龄、射程、余弹、冷却及双射线拒绝原因。未启动游戏，不推断新局胜负或实际提升幅度。
+
+## r73 实机验证
+
+`docs/astra/visible-r73-late-cover-cqb-8898fb.log`（fa1d24b集成构建，标准7v7纯AI）：自然 BLUE_WIN3520，红0/蓝2，红137发/蓝108发；成功FIRE245中 **COUNTER_TRANSFER=101**（对敌真实转移区域压制成为主要来源）、**COVERING_FIRE=42**、WALKING_FIRE=1、AIMED56、SUPPRESSIVE/aimed25、AREA_POINT9、DIRECTIONAL11；**wounded=true成功弹=0**（WOUNDED_RETREAT=5但无区域宣泄）。`SUPPORT_STATION_RUN=16`、`FORWARD_HOLD=37`、`COUNTER`压制与真实移动/弹耗对应；未见空射/伪造事件，且整局自然结束，无终局停火。仍需多局统计转移窗口的配对率与伤员在真实受威胁时的短促自卫是否足够。
