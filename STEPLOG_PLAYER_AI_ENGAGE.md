@@ -11,3 +11,5 @@
 9. 自查：grep FireControl 352–355/420–421 确认开火重验当下目标与 LOS；read Encounter 249–275 发现 patrol 会清空战局记录。修正敌队只剩真人时不能凭 roster_refresh 选人，清旧接触、保留敌队和累计战果，等待真实视认/命中。复用 activePlayer，增加第 9 个负例。待重跑全量。
 10. 最终独占 `gradlew.bat test build --offline --console=plain --rerun-tasks`，Gradle exitCode=0，BUILD SUCCESSFUL in 51s，7 executed。JUnit XML 汇总 176 套件、1076 项、0 失败、0 错误、0 跳过（基线 175/1067 + 1/9）。
 11. Get-FileHash -Algorithm SHA256 核验 `build/libs/tacztactical-0.1.0-alpha.1.jar` 为 1046684 字节，SHA-256 `0494536131D84F9AB39E3067DC7A0704602DA4D01CE8B99A5F624FEBCEAC2CFB`。待提交代码和交割；未启动游戏。
+12. 定向审查 `git diff --cached -U0 -- src/main/java`，仅四个接敌相关运行类，无开火调用；git commit 生成 `899a86f`（四个类、一个新测试、步骤日志）。
+13. 写 `docs/plans/PLAYER_AI_ENGAGE.md`、`HANDOFF_PLAYER_AI_ENGAGE.md`，记录原局死因证据边界、实测构建、重进路径和验收点。文档随分支提交；无游戏启动或推送。下一步主会话合入复验，实机对照存活贴近/命中、死亡离队和重新加入。
