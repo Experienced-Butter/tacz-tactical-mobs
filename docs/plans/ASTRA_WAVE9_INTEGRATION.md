@@ -10,7 +10,7 @@
 - 真实39tick后tick377237 `OPEN_RELOAD_END reason=COMPLETED started=true progressAtLastMove=4.71 pos=25.08,62,100.40 reloading=false ticks=39 shotTicks=9 suppressionShots=9 directShots=0`；窗口内只有其他MG真实压制，无换弹者射击。
 - tick377238 `OBSERVED sameStack=true before=10 after=31 gained=true elapsed=40 matched=true blocked=false plan=377197 duty=AIMED_FIRE canFire=true aiming=false range=42 sameFocus=true observedXZ=45.85`。
 - 同tick`RETURN_REQUEST`与`RETURN_START`：start`XZ[25.5067,95.7069]`、threat`XZ[27.6021,54.6985]`、weaponRange42；返回起点距45.85格，已出自身42射程。
-- 7条真实`RETURN_TICK`（377238–377240、377242–377245），`armedCover=true`；实际向原起点移动累计**0.85格**，威胁距由45.85缩至约45.32，仍未到达/入程；期间有真实其他射手压制回执。
+- 7条真实`RETURN_TICK`（连续tick377238–377244），全部`armedCover=true`；实际向原起点移动累计**0.85格**，威胁距由45.85缩至约45.32，仍未到达/入程；期间有真实其他射手压制回执。
 - tick377245首个真实`OPEN_RELOAD_RETURN_SUCCESSOR`：
   `reason=PLAN_EXPIRED shooter=- support=NONE shotTick=-1 oldPlan=377197 newPlan=-1 travelled=0.85 deadline=377298`。
   同tick蓝`TEAM_PHASE_END plan=377197 reason=PLAN_EXPIRED until=377245`。旧HOLD自然到期，返程立即停步、旧回执清空，符合安全契约。
