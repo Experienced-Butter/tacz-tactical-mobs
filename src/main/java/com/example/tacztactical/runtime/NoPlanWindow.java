@@ -47,7 +47,18 @@ final class NoPlanWindow {
     }
 
     boolean allows(long now, UUID issuer, UUID target, CommandState current) {
-        return captain != null && lastTick == now && now - since >= GRACE && captain.equals(issuer)
+        return matches(now, issuer, target, current) && now - since >= GRACE;
+    }
+
+    // Three actual refusals at t, t+5, t+10 suffice only with independent range evidence.
+    // No extrapolation across a missed decision, changed order or a skipped recovery tick.
+    boolean earlyTransfer(long now, UUID issuer, UUID target, CommandState current, double reportedDistance, int range) {
+        return matches(now, issuer, target, current) && lastDecision - since >= 2 * RETRY
+                && range > 0 && Double.isFinite(reportedDistance) && reportedDistance > range;
+    }
+
+    private boolean matches(long now, UUID issuer, UUID target, CommandState current) {
+        return captain != null && lastTick == now && captain.equals(issuer)
                 && focus.equals(target) && Objects.equals(order, current);
     }
 }

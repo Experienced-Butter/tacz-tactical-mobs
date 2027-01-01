@@ -19,6 +19,9 @@ final class PersonalThreat {
     private Vec3 lastCenter;
     private long since, lastTick = -1;
     private long watchPlan = -1;
+    private long checkingSide = -1;
+
+    boolean checkingSide(long now) { return checkingSide == now; }
     long aimSince = -1;
     private long nextGateTrace, nextScanTrace;
 
@@ -57,7 +60,7 @@ final class PersonalThreat {
     }
 
     Sight select(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, long watch,
-                 boolean fullRange, boolean acquire) {
+                 boolean fullRange, boolean acquire, boolean nearOnly) {
         if (watchPlan != watch) {
             watchPlan = watch;
             history.clear();
@@ -88,7 +91,10 @@ final class PersonalThreat {
             Vec3 delta = enemy.getEyePosition().subtract(p.getEyePosition());
             boolean side = !Perception.inView(look, delta);
             if (side) {
-                if (!OverwatchOpportunity.peripheral(watch, look, delta, p.distanceToSqr(enemy), rejects)) continue;
+                if (!NearDefence.turn(watch, m.role, now >= m.hurtUntil && !m.prone,
+                        look, delta, p.distanceToSqr(enemy))) {
+                    if (!OverwatchOpportunity.peripheral(watch, look, delta, p.distanceToSqr(enemy), rejects)) continue;
+                }
                 peripheral++;
             } else inView++;
             double visibility = Perception.visibility(level, enemy);
@@ -101,6 +107,9 @@ final class PersonalThreat {
             var earlier = history.get(id);
             if (scan) history.put(id, sample);
             var contact = new ThreatPriority.Contact(id, sample, earlier, true);
+            if (watch < 0 && side && scan && !contact.confirmed(now)) checkingSide = now;
+            if ((nearOnly || watch < 0 && (side || earlier != null && earlier.peripheral() && !id.equals(held)))
+                    && !NearDefence.verified(contact, held, now, range)) continue;
             contacts.add(contact);
             if (contact.confirmed(now)) confirmed++;
             samples.add(new Sight(enemy, point, now, visibility, speed, side));
@@ -135,7 +144,8 @@ final class PersonalThreat {
             if (!next.equals(held)) {
                 TacticalTrace.log(level, e, m, "PERSONAL_RETARGET", "previous", TacticalTrace.code(held == null ? e.target : held),
                         "next", TacticalTrace.code(next), "targetDist", p.distanceTo(sight.target), "range", range,
-                        "watchPlan", watch, "closeWatch", watch >= 0 && closeWatch, "peripheral", sight.peripheral());
+                        "watchPlan", watch, "closeWatch", watch >= 0 && closeWatch, "peripheral", sight.peripheral(),
+                        "nearOnly", nearOnly);
                 since = now;
                 aimSince = -1;
             }
