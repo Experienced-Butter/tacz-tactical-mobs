@@ -17,3 +17,6 @@
 - 复现 r92（红队长+双狙+4 步枪，蓝队长+双 MG+4 步枪），再复现 r93（双方各队长+双狙+双 MG+3 突击+4 步枪）。按 squad/member 比较，不将不同时刻的同格复用当成冲突。
 - 对照 SNIPER_REPOSITION 的 from/goal/report、peers、sector（分值，非角度）与 PERCH、HOLD 的实际位置，关注争同点、移动时挡线、双人同拍出发、狭窄射窗是否长时间找不到候选。SNIPER_TURN 的 cover/space 表示留守/先行，follow_up/last_round 表示跟枪/本枪为末弹时短等；事件每人限频 8 tick，不能据事件数倒推等待时长。
 - 用真实 FIRE result=SUCCESS、victimAim、pos 和 tick 对比同目标时间差、弹匣与换弹，检查伤亡、换目标、无视线后的接替，确认仍有个人有效火力、无整队长时间停火且 ARENA_RESULT 自然出现。受压、瞄准、失去射界可能改变节奏，不能用固定时长或胜方作唯一标准。
+## 主代理实机补充（2027-01-02）
+
+- r96：`custom CAPTAIN,SNIPER:2,RIFLEMAN:4` 对同编成，平原 OPEN；自然 BLUE_WIN 1007（红0/蓝6，红9发/蓝16发）；`SNIPER_TURN=4`（follow_up/cover/space），`SNIPER_PERCH=10/REPOSITION=18/HOLD=25`，真实狙击手 FIRE：蓝 10+1、红 3；日志 `docs/astra/visible-r96-multisniper-34118e.log`。多目标独立分配仍未实现，只用合法队伍目标；后续实机继续核对自然结束、射位/射角与伤亡接替。
