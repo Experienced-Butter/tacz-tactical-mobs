@@ -23,6 +23,7 @@ final class TerrainWalker {
     private TerrainMap map;
     private TerrainRoute route;
     private Vec3 goal;
+    private LeaderlessAdvance.Leg transfer;
     private MovementState mode;
     private int cursor, issued, failures;
     private boolean partial, escaping;
@@ -37,10 +38,20 @@ final class TerrainWalker {
     // Identity, not block equality: a replacement order at the same location belongs to its new owner.
     boolean owns(Vec3 destination) { return goal != null && goal == destination; }
 
+    boolean transferring(LeaderlessAdvance.Leg leg) {
+        return leg != null && transfer == leg && owns(leg.goal()) && mode == MovementState.RUN
+                && parkedAt == null && failures < 3;
+    }
+
+    private boolean transferSegment() {
+        return transferring(transfer) && route != null && !escaping && failures == 0;
+    }
+
     void reset() {
         map = null;
         route = null;
         goal = null;
+        transfer = null;
         parkedAt = null;
         shortStep = null;
         recovery.progressed();
@@ -88,6 +99,11 @@ final class TerrainWalker {
 
     /** False only for ordinary vanilla orders outside the surveyed overlay. */
     boolean move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, MovementState speed) {
+        return move(level, e, m, p, destination, speed, null);
+    }
+
+    boolean move(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 destination, MovementState speed,
+                 LeaderlessAdvance.Leg owner) {
         if (!e.arena) return false;
         ArenaDirector arena = SquadManager.get(level).arena;
         TerrainMap current = arena.terrain();
@@ -110,6 +126,7 @@ final class TerrainWalker {
             failures = 0; // A fresh tactical order after the cooldown can open another retry window.
         }
         goal = destination;
+        transfer = owner;
         mode = speed;
         seenAt = now;
         follow(level, e, m, p, now);
@@ -132,7 +149,7 @@ final class TerrainWalker {
                 }
                 case WALKING -> {
                     if (route == null || !TerrainFollow.stalled(now, progressedAt, p.isInWater())) {
-                        steer(p);
+                        steer(m, p);
                         return;
                     }
                 }
@@ -227,7 +244,9 @@ final class TerrainWalker {
             nav.stop(); // vanilla may have recomputed or skipped a corner since preflight
         }
         if (now < probeAt) {
-            stand(m, p);
+            // A completed intermediate node can precede the next probe by up to three ticks.
+            // Keep the gait, not movement input. A rejected or unfinished segment still stops.
+            if (!bridgeProbe(transferSegment(), m.movement, issued, cursor, nav.isDone())) stand(m, p);
             return;
         }
         int far = failures == 0 && !recovery.shortened() ? TerrainFollow.ahead(route, cursor) : cursor + 1;
@@ -249,6 +268,7 @@ final class TerrainWalker {
             if (nav.moveTo(proposed, mode.speedMultiplier()) && safePath(level, p, nav.getPath(), i)) {
                 issued = i;
                 GunnerBrain.movement(m, p, mode);
+                if (transferSegment()) nav.setSpeedModifier(GunnerBrain.transferPace(m, p, null).speedMultiplier());
                 return true;
             }
             nav.stop();
@@ -274,16 +294,24 @@ final class TerrainWalker {
     }
 
     private void beginStep(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, BlockPos to) {
-        stand(m, p);
+        if (transferSegment()) {
+            p.getNavigation().stop();
+            GunnerBrain.movement(m, p, mode);
+        } else stand(m, p);
         shortStep = new TerrainFollow.ShortStep(p.blockPosition().immutable(), to, now);
         logRecovery(level, e, m, now, route == null ? "align_start" : "short_step", to);
-        steer(p);
+        steer(m, p);
     }
 
-    private void steer(Pillager p) {
+    static boolean bridgeProbe(boolean transfer, MovementState gait, int issued, int cursor, boolean done) {
+        return transfer && gait == MovementState.RUN && done && issued > 0 && issued == cursor;
+    }
+
+    private void steer(Encounter.Member m, Pillager p) {
         BlockPos to = shortStep.to();
+        var pace = transferSegment() ? GunnerBrain.transferPace(m, p, Vec3.atBottomCenterOf(to)) : MovementState.WALK;
         p.getMoveControl().setWantedPosition(to.getX() + .5, to.getY(), to.getZ() + .5,
-                MovementState.WALK.speedMultiplier());
+                pace.speedMultiplier());
     }
 
     private void logRecovery(ServerLevel level, Encounter e, Encounter.Member m, long now, String why, BlockPos to) {

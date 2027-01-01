@@ -12,6 +12,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 
 /** One short, surveyed leg per survivor, never a command or a firing solution. */
 final class LeaderlessAdvance {
@@ -74,6 +75,21 @@ final class LeaderlessAdvance {
 
     boolean active(UUID member) { return legs.containsKey(member); }
 
+    // RUN_READY makes both canFire and the director's firing readiness false. This exception
+    // belongs only to the original mover and never grants readiness to shoot or start a leg.
+    boolean continuingRun(Encounter.Member m, UUID target, TaczGunAdapter.State gun, long now) {
+        var leg = legs.get(m.id);
+        return leg != null && leg.step(target, now, m.terrain.transferring(leg)) != Step.RELEASE
+                && sprintLockOnly(m, gun, now);
+    }
+
+    static boolean sprintLockOnly(Encounter.Member m, TaczGunAdapter.State gun, long now) {
+        return m.movement == transferMode() && (m.runGaitActive || m.runTurning)
+                && TeamPhaseDirector.operable(m, gun) && gun.sprintOnlyLock() && gun.loadedRounds() > 0
+                && gun.shootCooldownMs() == 0 && gun.drawCooldownMs() == 0 && m.reloadStarted < 0
+                && now >= m.nextShot && now >= m.relocateUntil && now >= m.hurtUntil;
+    }
+
     boolean hasRoom(UUID member) { return active(member) || legs.size() < 2; }
 
     void retain(Encounter e) { legs.keySet().retainAll(e.members.keySet()); }
@@ -92,7 +108,7 @@ final class LeaderlessAdvance {
         var waypoint = waypoint(feet, p.getEyePosition(), report, range);
         if (waypoint == null || map == null || !arena.terrainCovers(feet) || !arena.terrainCovers(waypoint)) return false;
         var leg = legs.get(m.id);
-        var step = leg == null ? Step.RESURVEY : leg.step(e.target, now, m.terrain.owns(leg.goal()));
+        var step = leg == null ? Step.RESURVEY : leg.step(e.target, now, m.terrain.transferring(leg));
         if (step == Step.RELEASE) return false;
         var goal = step == Step.RESURVEY ? GunnerBrain.searchGoal(map, p.blockPosition(), waypoint) : leg.goal();
         if (!validGoal(feet, goal, report) || !arena.terrainCovers(goal) || !Perception.loadedBetween(level, feet, goal)
@@ -103,13 +119,18 @@ final class LeaderlessAdvance {
         p.getLookControl().setLookAt(report.x, report.y, report.z, 30, 25);
         if (step == Step.RESURVEY) {
             GunnerBrain.stop(m, p);
-            if (!m.terrain.move(level, e, m, p, goal, transferMode())) return false;
-            legs.put(m.id, new Leg(e.target, goal, now));
+            leg = new Leg(e.target, goal, now);
+            if (!m.terrain.move(level, e, m, p, goal, transferMode(), leg) || !m.terrain.transferring(leg)) return false;
+            legs.put(m.id, leg);
             TacticalTrace.log(level, e, m, e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
                     "focus", TacticalTrace.code(e.target),
                     "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
         } else m.terrain.tick(level, e, m, p, now, true);
-        return m.terrain.owns(goal); // tick can revoke the route on a map change or a skipped tick.
+        if (!m.terrain.transferring(leg)) return false;
+        if (now - leg.started() == 8 && TacticalTrace.enabled())
+            TacticalTrace.log(level, e, m, "TRANSFER_GAIT", "movement", m.movement, "sprint", p.isSprinting(),
+                    "turning", m.runTurning, "navDone", p.getNavigation().isDone(), "pos", feet, "goal", goal);
+        return true;
     }
 
     /** A long gun out of range transfers by RUN; WALK without a real moving shot is never a transfer. */

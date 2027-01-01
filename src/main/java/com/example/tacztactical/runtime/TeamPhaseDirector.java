@@ -2912,6 +2912,7 @@ final class TeamPhaseDirector {
 
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (e.arena && e.captain == null && LeaderlessAdvance.longGun(m.role) && m.reloadStarted >= 0 && p.isAlive()) {
+            longGuns.release(m, p, evading.contains(m.id));
             GunnerBrain.stop(m, p);
             return true;
         }
@@ -2933,13 +2934,14 @@ final class TeamPhaseDirector {
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
                 if (independent && g != null && p.isAlive() && !p.isNoAi() && fit(p)
                         && LeaderlessAdvance.emptyReload(m.role, Perception.classify(g.gunId().toString()), g.loadedRounds())) {
+                    longGuns.release(m, p, false);
                     GunnerBrain.stop(m, p);
                     FireControl.startIndependentFieldReload(level, e, m, p, now);
                     return true;
                 }
                 if (seen != null && e.lastSeen != null && g != null && LeaderlessAdvance.equipped(m.role,
                         Perception.classify(g.gunId().toString()), p.isAlive() && !p.isNoAi() && fit(p),
-                        ready(m, p, g, now), g.loadedRounds(),
+                        ready(m, p, g, now) || longGuns.continuingRun(m, e.target, g, now), g.loadedRounds(),
                         now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition()), now, e.seenAt, FRESH)) {
                     var point = new Vec3(seen.x(), seen.y(), seen.z());
                     int range = FireControl.range(m.role, e.environment);

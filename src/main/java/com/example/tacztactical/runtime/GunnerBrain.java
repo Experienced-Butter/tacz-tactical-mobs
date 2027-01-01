@@ -531,6 +531,19 @@ final class GunnerBrain {
         return p.getYRot();
     }
 
+    // A new subpath or validated dry step can change direction after this tick's gait update.
+    // Never promote to sprint here: only maintainRunGait may finish the windup.
+    static MovementState transferPace(Encounter.Member m, Pillager p, Vec3 step) {
+        float desired = step == null ? travelYaw(p) : (float) Math.toDegrees(Math.atan2(p.getX() - step.x, step.z - p.getZ()));
+        if (m.runGaitActive && RunTurnPolicy.sharp(m.runHeading, desired)) startRunWindup(p, m);
+        return transferPace(m, p.isSprinting());
+    }
+
+    static MovementState transferPace(Encounter.Member m, boolean sprinting) {
+        return m.movement == MovementState.RUN && m.runGaitActive && !m.runTurning && sprinting
+                ? MovementState.RUN : MovementState.WALK;
+    }
+
     /** Keep RUN unsuitable for instant reversal: sprinting starts after ~0.2s of turning/walking. */
     private static void startRunWindup(Pillager p, Encounter.Member m) {
         long now = p.level().getGameTime();

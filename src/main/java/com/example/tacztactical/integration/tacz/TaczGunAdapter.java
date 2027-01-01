@@ -44,7 +44,19 @@ public final class TaczGunAdapter {
                         boolean reloading, boolean tacticalReload, long reloadRemainingMs,
                         long shootCooldownMs, long drawCooldownMs, boolean bolting, boolean needsBolt,
                         boolean aiming, boolean prone, boolean canFire,
-                        double weightKg, double aimSeconds, double drawSeconds, double sprintSeconds) {
+                        double weightKg, double aimSeconds, double drawSeconds, double sprintSeconds,
+                        boolean sprintOnlyLock) {
+        // Legacy/synthetic snapshots cannot prove why a weapon is locked.
+        public State(ResourceLocation gunId, int magazine, int capacity, boolean chambered,
+                     boolean reloading, boolean tacticalReload, long reloadRemainingMs,
+                     long shootCooldownMs, long drawCooldownMs, boolean bolting, boolean needsBolt,
+                     boolean aiming, boolean prone, boolean canFire,
+                     double weightKg, double aimSeconds, double drawSeconds, double sprintSeconds) {
+            this(gunId, magazine, capacity, chambered, reloading, tacticalReload, reloadRemainingMs,
+                    shootCooldownMs, drawCooldownMs, bolting, needsBolt, aiming, prone, canFire,
+                    weightKg, aimSeconds, drawSeconds, sprintSeconds, false);
+        }
+
         public State {
             // A malformed custom pack must not feed negative/non-finite hints into the AI.
             weightKg = validHint(weightKg);
@@ -152,14 +164,16 @@ public final class TaczGunAdapter {
         long remaining = !phase.isReloading() ? 0 : synced.getStateType() == phase ? synced.getCountDown() : -1;
         long shootCd = op.getSynShootCoolDown();
         long drawCd = op.getSynDrawCoolDown();
-        boolean ready = drawn(op, gun) && !holder.gunScriptFailed && !phase.isReloading() && shootCd == 0 && drawCd == 0
-                && !holder.isBolting && !needsBolt && !mob.isSprinting() && holder.sprintTimeS <= 0
+        boolean otherwiseReady = drawn(op, gun) && !holder.gunScriptFailed && !phase.isReloading() && shootCd == 0 && drawCd == 0
+                && !holder.isBolting && !needsBolt
                 && (magazine > 0 || chambered) && !(gun.data.hasHeatData() && gun.item.isOverheatLocked(gun.stack));
+        boolean ready = otherwiseReady && !mob.isSprinting() && holder.sprintTimeS <= 0;
+        boolean sprintOnlyLock = otherwiseReady && (mob.isSprinting() || holder.sprintTimeS > 0);
         return Optional.of(new State(gun.id, magazine, gun.capacity, chambered, phase.isReloading(),
                 phase.isReloadingTactical(), remaining, shootCd, drawCd, holder.isBolting, needsBolt,
                 holder.isAiming, holder.isCrawling, ready,
                 AttachmentDataUtils.getWightWithAttachment(gun.stack, gun.data),
-                gun.data.getAimTime(), gun.data.getDrawTime(), gun.data.getSprintTime()));
+                gun.data.getAimTime(), gun.data.getDrawTime(), gun.data.getSprintTime(), sprintOnlyLock));
     }
 
     /** Read-only companion to snapshot. A cooldown alone does not rule out a concurrent script,
