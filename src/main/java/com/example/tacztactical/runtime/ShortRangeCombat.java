@@ -99,19 +99,27 @@ final class ShortRangeCombat {
                 TacticalTrace.log(level, e, m, "SHORT_RANGE_INDEPENDENT", "mode", mode, "captainLost", e.captain == null,
                         "distance", distance, "outer", band.outer(), "pos", p.position());
             }
-            boolean weaponWindow = now >= m.nextShot && now >= m.nextDirectional && TeamPhaseDirector.operable(m, g)
-                    && g.canFire() && g.shootCooldownMs() <= 0 && !p.isSprinting();
-            boolean directionalWindow = mode == Mode.ADVANCE && ShortRangePolicy.directional(report.visual(),
-                    weaponWindow, g.loadedRounds(), g.capacity(), distance, Perception.ARENA_SIGHT_RANGE, near);
             if (mode == Mode.ADVANCE) {
-                // Never WALK-advance without firing. Spend a valid shooting window stopped, then
-                // the cooldown interval becomes a real RUN leg; otherwise transit is RUN only.
-                if (directionalWindow) {
+                // A sprint can be stopped for a shot. FireControl still checks the actual post-stop
+                // pose and both rays. In-band ADVANCE already failed the direct lane check above.
+                boolean weaponWindow = !g.needsBolt() && TeamPhaseDirector.operable(m, g)
+                        && g.canFire() && g.shootCooldownMs() <= 0 && !(e.arena && m.role.needsWarningShot() && !m.warned);
+                boolean candidate = !near && ShortRangePolicy.directional(report.visual(), weaponWindow,
+                        g.loadedRounds(), g.capacity(), distance, Perception.ARENA_SIGHT_RANGE, false);
+                var gait = advanceStep(m, now, candidate, () -> FireControl.lane(level, e, p, report.point()), () -> {
                     GunnerBrain.stop(m, p);
-                    m.nextMove = now;
-                } else advance(level, e, m, p, report.point(), band, now,
-                        ShortRangePolicy.independentAdvanceGait(directionalWindow));
-            } else GunnerBrain.stop(m, p);
+                    if (!p.getNavigation().isDone()) return FireControl.Outcome.WAIT;
+                    raise(m, p, report.point(), now);
+                    return FireControl.fireDirectional(level, e, m, p, now, report.point(), false);
+                });
+                if (gait == MovementState.RUN) {
+                    GunnerBrain.stance(m, p, false, false);
+                    advance(level, e, m, p, report.point(), band, now, gait);
+                    if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
+                }
+                return true;
+            }
+            GunnerBrain.stop(m, p);
             if (g.needsBolt()) FireControl.service(level, e, m, p, now, false);
             if (mode == Mode.ENGAGE && FireControl.clearShot(level, e, m, p, now)) {
                 raise(m, p, m.sight, now);
@@ -134,6 +142,21 @@ final class ShortRangeCombat {
             }
         }
         return mode != Mode.TEAM;
+    }
+
+    /** Only an actual shot leaves the gunner stopped. A rejected sample must not restart run windup every tick. */
+    static MovementState advanceStep(Encounter.Member m, long now, boolean candidate,
+                                     java.util.function.BooleanSupplier lane,
+                                     java.util.function.Supplier<FireControl.Outcome> stopAndFire) {
+        boolean fired = false;
+        if (candidate && now >= m.nextShot && now >= m.nextDirectional && lane.getAsBoolean()) {
+            fired = TeamPhaseDirector.fired(stopAndFire.get());
+            m.nextMove = now; // stop() discarded the route, even if TaCZ rejected the shot
+            m.nextDirectional = now + (fired ? 24 : 8);
+            m.aimSince = -1;
+            m.burst = 0;
+        }
+        return ShortRangePolicy.independentAdvanceGait(fired);
     }
 
     private static void raise(Encounter.Member m, Pillager p, Vec3 point, long now) {
@@ -178,6 +201,6 @@ final class ShortRangeCombat {
             var map = SquadManager.get(level).arena.terrain();
             goal = map == null ? null : GunnerBrain.searchGoal(map, p.blockPosition(), goal);
             if (goal == null || !m.terrain.move(level, e, m, p, goal, gait)) GunnerBrain.stop(m, p);
-        } else GunnerBrain.move(level, e, m, p, goal, false);
+        } else GunnerBrain.move(level, e, m, p, goal, gait == MovementState.RUN);
     }
 }

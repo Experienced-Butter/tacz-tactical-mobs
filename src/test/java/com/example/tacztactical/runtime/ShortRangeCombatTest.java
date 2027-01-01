@@ -1,5 +1,6 @@
 package com.example.tacztactical.runtime;
 
+import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.Role;
 import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.team.EngagementBand;
@@ -17,6 +18,64 @@ import static org.junit.jupiter.api.Assertions.*;
 
 class ShortRangeCombatTest {
     private static final EngagementBand BAND = new EngagementBand(8, 12);
+
+    @Test void advanceStopsForRealShotsAndCanReopenTheWindowDuringARun() {
+        var m = new Encounter(UUID.randomUUID(), Vec3.ZERO, 1).add(UUID.randomUUID(), ASSAULTER);
+        m.movement = MovementState.RUN;
+        m.nextMove = 113;
+        assertEquals(MovementState.WALK, ShortRangeCombat.advanceStep(m, 100, true, () -> true, () -> {
+            m.aimSince = 100;
+            m.burst = 1;
+            m.nextShot = 102;
+            return FireControl.Outcome.SHOT;
+        }));
+        assertEquals(100, m.nextMove);
+        assertEquals(124, m.nextDirectional);
+        assertEquals(-1, m.aimSince);
+        assertEquals(0, m.burst);
+        for (int now = 101; now < 124; now++) {
+            assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, now, true,
+                    () -> fail("no ray during cooldown"), () -> fail("no stop during cooldown")));
+        }
+        assertEquals(MovementState.WALK, ShortRangeCombat.advanceStep(m, 124, true,
+                () -> true, () -> FireControl.Outcome.LAST_SHOT));
+    }
+
+    @Test void rejectedShotsReplanImmediatelyWithoutAFalseShotOrWindupLoop() {
+        for (var result : new FireControl.Outcome[]{FireControl.Outcome.WAIT, FireControl.Outcome.END,
+                FireControl.Outcome.WARNING}) {
+            var m = new Encounter(UUID.randomUUID(), Vec3.ZERO, 1).add(UUID.randomUUID(), SHOTGUNNER);
+            m.nextMove = 115;
+            m.nextShot = 100;
+            m.aimSince = 99;
+            assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, 100, true, () -> true, () -> result));
+            assertEquals(100, m.nextMove);
+            assertEquals(100, m.nextShot);
+            assertEquals(0, m.shots);
+            assertEquals(-1, m.aimSince);
+            for (int now = 101; now < 108; now++)
+                assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, now, true,
+                        () -> true, () -> fail("must allow sprint windup")));
+            assertEquals(MovementState.WALK, ShortRangeCombat.advanceStep(m, 108, true,
+                    () -> true, () -> FireControl.Outcome.SHOT));
+        }
+    }
+
+    @Test void blockedLaneOrClosedWindowPreservesTheExistingRunRoute() {
+        var m = new Encounter(UUID.randomUUID(), Vec3.ZERO, 1).add(UUID.randomUUID(), ASSAULTER);
+        m.nextMove = 115;
+        m.nextShot = 101;
+        assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, 100, true,
+                () -> fail("gun cooldown"), () -> fail("must not stop")));
+        assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, 101, true,
+                () -> false, () -> fail("blocked lane")));
+        assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, 102,
+                directional(true, true, 0, 17, 40, 56, false), () -> true, () -> fail("empty")));
+        assertEquals(MovementState.RUN, ShortRangeCombat.advanceStep(m, 103,
+                directional(true, false, 17, 17, 40, 56, false), () -> true, () -> fail("not ready")));
+        assertEquals(115, m.nextMove);
+        assertEquals(MovementState.RUN, GunnerBrain.tacticalMovement(m, true));
+    }
 
     @Test void onlyShortRolesParticipate() {
         for (var role : Role.values()) assertEquals(role == ASSAULTER || role == SHOTGUNNER, shortGun(role));
