@@ -23,3 +23,7 @@
 隔离树执行 `gradlew.bat test build --offline --console=plain --rerun-tasks`：exit 0，BUILD SUCCESSFUL，7个任务执行，57s；JUnit XML 144套件、887测试，失败/错误/跳过均0；JAR 882109字节，SHA-256 `23D45A98A46723C7472D81D10BF51B7FDF8B4EC94CFA9C44BDB0CF35A51CEBA4`。新增 `NoPlanWindowTest` 5项，覆盖连续拒绝宽限、短暂/非free重置、issuer/focus/order变化、仅轮换ORDER与旧无指挥资格；旧断言未改。首次新测试夹具在到期时间/空闲撤销边界/CommandState时间范围上写错，修正测试夹具后通过，生产实现未因此改变。
 
 尚未启动游戏；纯策略/接线测试不等于r42世界内会成功前压。下一局需核对 `NO_PLAN_ADVANCE` 只在连续 `NO_ACTIVE_FIRE` 宽限后出现、有效计划恢复后立即停止、长枪真实位移后形成真实 `FIRE`，以及没有 `TEAM_SHOT` 虚增/伤重或空匣开火。若实际没有 `NO_PLAN_ADVANCE`，先查 free 门控/retry/tempo 的现场值再决定，不能放宽成永久独立。
+
+## 首次实机边界（r43）
+
+同一 Redstone Ready 超平坦世界、最新构建 JAR 882082：`docs/astra/visible-r43-noplan-3104c6.log`，BLUE_WIN，红0蓝4，红133发17中、蓝159发25中。全局 `TEAM_PHASE=12`、`NO_PLAN_ADVANCE=2`、`NO_PLAN_IN_RANGE=0`、`LEADER_GUN_ADVANCE=2`、真实换弹完成1次。两个无计划推进都来自蓝步枪cd1195：tick30448距focus53.07>42，位置(-26.86,56,86.90)，目标(-21.50,56,84.50)；tick30480距52.09，位置(-26.13,56,86.15)，目标(-20.50,56,83.50)。后续计划30501/30628恢复，30628被正式分配OVERWATCH；到30694受伤时实测位置(-20.57,56,82.57)，累计真实推进约6.3格，期间无持续NO_PLAN_ADVANCE，显示正式计划收回路权。该成员期间仍无成功FIRE（READINESS DIRECT_OUTOFRANGE）、也未把移动记作TEAM_SHOT；因此这局只验证了“受限真实前压+计划回收”，不证明增加了实弹或改善胜负，红方仍未改写0:4结果。红方虽仍出现NO_ACTIVE_FIRE，但本局没有红NO_PLAN_ADVANCE，原因尚未逐条归因，不应放宽门控凑红方行为。
