@@ -34,6 +34,9 @@ final class TerrainWalker {
     private int loggedWet;
     private double loggedCost;
 
+    // Identity, not block equality: a replacement order at the same location belongs to its new owner.
+    boolean owns(Vec3 destination) { return goal != null && goal == destination; }
+
     void reset() {
         map = null;
         route = null;

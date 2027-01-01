@@ -156,6 +156,7 @@ final class TeamPhaseDirector {
     boolean localRecovery() { return recovering && !emergency && plan == null && preparation.order() == null
             && recoveryMove.active() == null; }
     private final StalledFocusRecovery stalledFocus = new StalledFocusRecovery();
+    private final LeaderlessAdvance longGuns = new LeaderlessAdvance();
 
     boolean canSearchAlternate(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         boolean free = localRecovery() && (e.captain == null || e.target != null && e.target.equals(noFireFocus))
@@ -2755,6 +2756,30 @@ final class TeamPhaseDirector {
     }
 
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        // Only an idle, disbanded arena member can own this walk. Release before handing back
+        // to an order, a hazard response, normal search, or the existing stationary shoot path.
+        if (longGuns.active(m.id) || e.captain == null && LeaderlessAdvance.wave(m.role, now, m.slot)) {
+            boolean free = managed && localRecovery() && e.arena && e.target != null && !e.paused() && !e.waiting()
+                    && !e.withdrawing() && !e.reactingToFirstContact(now) && prepareAborted != now && recoveryEnded != now
+                    && extra == null && exposure == null && rejoin == null && understudy.order() == null
+                    && (open == null || open.active() == null) && !openReloading(m.id) && !rejoining(m.id)
+                    && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id);
+            if (free && e.captain == null && !evading.contains(m.id) && !busyRecovery(m, now)) {
+                var seen = e.cover.observed(e.target, now, FRESH);
+                var g = TaczGunAdapter.snapshot(p).orElse(null);
+                if (seen != null && e.lastSeen != null && LeaderlessAdvance.eligible(m.role, e.captain,
+                        p.isAlive() && !p.isNoAi() && fit(p), ready(m, p, g, now), g == null ? 0 : g.loadedRounds(),
+                        now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition()), now, e.seenAt, FRESH)) {
+                    var point = new Vec3(seen.x(), seen.y(), seen.z());
+                    int range = FireControl.range(m.role, e.environment);
+                    if (direct(level, e, m, p)) {
+                        if (longGuns.active(m.id)) TacticalTrace.log(level, e, m, "LEADER_GUN_ENGAGE",
+                                "focus", TacticalTrace.code(e.target), "range", range, "pos", p.position());
+                    } else if (longGuns.walk(level, e, m, p, point, range, now)) return true;
+                }
+            }
+            longGuns.release(m, p, evading.contains(m.id));
+        }
         if (!managed && !exposing(m.id)) return false;
         if (!emergency && (recoveryMove.active() != null || recoveryEnded == now)) {
             if (evading.contains(m.id)) return true;
