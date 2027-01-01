@@ -12,6 +12,7 @@ import net.minecraft.world.phys.Vec3;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
+import java.util.function.BooleanSupplier;
 import com.example.tacztactical.integration.tacz.TaczGunAdapter;
 
 /** One short, surveyed leg per survivor, never a command or a firing solution. */
@@ -32,13 +33,50 @@ final class LeaderlessAdvance {
         return role == Role.RIFLEMAN || role == Role.MACHINE_GUNNER || role == Role.SNIPER;
     }
 
+    /** Personal movement and empty-mag service only. Never substitute a role or a commander. */
+    enum Scope {
+        NONE, NO_PLAN, LEADERLESS, LONE_CAPTAIN;
+
+        boolean independent() { return this == LEADERLESS || this == LONE_CAPTAIN; }
+
+        boolean wave(long now, int slot) { return this != NONE && Math.floorMod(now + slot, 8) == 0; }
+
+        private boolean accepts(WeaponCategory weapon) {
+            return this != NONE && weapon != null && weapon != WeaponCategory.CLOSE;
+        }
+
+        boolean emptyReload(WeaponCategory weapon, int rounds) {
+            return independent() && accepts(weapon) && rounds == 0;
+        }
+
+        boolean equipped(WeaponCategory weapon, boolean fit, boolean ready, int rounds, boolean danger,
+                         long now, long observed, int freshness) {
+            return accepts(weapon) && fit && ready && rounds > 0 && !danger
+                    && ShortRangePolicy.fresh(now, observed, freshness);
+        }
+
+        // Unlike the existing leaderless search, a captain still requires a clear reported lane.
+        boolean approach(double distance, int range, BooleanSupplier clearLane) {
+            return this != NONE && Double.isFinite(distance) && distance > range
+                    && (this == LEADERLESS || clearLane.getAsBoolean());
+        }
+    }
+
+    static Scope scope(Encounter e, Encounter.Member m, UUID liveMember) {
+        if (longGun(m.role)) return e.captain == null ? Scope.LEADERLESS : Scope.NO_PLAN;
+        // Never infer casualties from the linked/fit/loaded subset of the roster.
+        return e.arena && m.role == Role.CAPTAIN && m.id.equals(e.captain) && m.id.equals(liveMember)
+                && e.members.size() == 1 && e.members.get(m.id) == m && m.missingSince < 0 && !m.wounded.active()
+                ? Scope.LONE_CAPTAIN : Scope.NONE;
+    }
+
     /** With no commander, a dry fit long gun self-services in place instead of waiting for coverers. */
     static boolean emptyReload(Role role, WeaponCategory weapon, int loadedRounds) {
-        return longGun(role) && weapon != null && weapon != WeaponCategory.CLOSE && loadedRounds == 0;
+        return longGun(role) && Scope.LEADERLESS.emptyReload(weapon, loadedRounds);
     }
 
     static boolean wave(Role role, long now, int slot) {
-        return longGun(role) && Math.floorMod(now + slot, 8) == 0;
+        return longGun(role) && Scope.LEADERLESS.wave(now, slot);
     }
 
     static boolean eligible(Role role, WeaponCategory weapon, UUID captain, boolean fit, boolean ready,
@@ -48,9 +86,7 @@ final class LeaderlessAdvance {
 
     static boolean equipped(Role role, WeaponCategory weapon, boolean fit, boolean ready,
                             int rounds, boolean danger, long now, long observed, int freshness) {
-        return longGun(role) && weapon != null && weapon != WeaponCategory.CLOSE
-                && fit && ready && rounds > 0 && !danger
-                && ShortRangePolicy.fresh(now, observed, freshness);
+        return longGun(role) && Scope.LEADERLESS.equipped(weapon, fit, ready, rounds, danger, now, observed, freshness);
     }
 
     // Use this shooter's origin, not a common rally point. Aim the route two blocks inside the
@@ -122,7 +158,8 @@ final class LeaderlessAdvance {
             leg = new Leg(e.target, goal, now);
             if (!m.terrain.move(level, e, m, p, goal, transferMode(), leg) || !m.terrain.transferring(leg)) return false;
             legs.put(m.id, leg);
-            TacticalTrace.log(level, e, m, e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
+            TacticalTrace.log(level, e, m, m.role == Role.CAPTAIN ? "LAST_SURVIVOR_ADVANCE"
+                    : e.captain == null ? "LEADER_GUN_ADVANCE" : "NO_PLAN_ADVANCE",
                     "focus", TacticalTrace.code(e.target),
                     "distance", p.getEyePosition().distanceTo(report), "range", range, "pos", feet, "goal", goal);
         } else m.terrain.tick(level, e, m, p, now, true);

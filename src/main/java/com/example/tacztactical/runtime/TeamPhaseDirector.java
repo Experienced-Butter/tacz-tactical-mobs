@@ -1332,7 +1332,10 @@ final class TeamPhaseDirector {
         if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
             for (var m : e.members.values()) if (longGuns.active(m.id)) {
                 var p = SquadManager.loaded(level, e, m.id);
-                if (p != null && (cqb || !earlyTransfer(e, m, p, now))) longGuns.release(m, p, evading.contains(m.id));
+                if (p == null) continue;
+                // NO_TEAM deliberately clears noFireFocus. It must not revoke a solo RUN every tick.
+                boolean solo = localRecovery() && transferScope(e, m, p) == LeaderlessAdvance.Scope.LONE_CAPTAIN;
+                if (cqb || !solo && !earlyTransfer(e, m, p, now)) longGuns.release(m, p, evading.contains(m.id));
             }
         }
         return offerPeek;
@@ -2918,46 +2921,62 @@ final class TeamPhaseDirector {
         return true;
     }
 
+    private static LeaderlessAdvance.Scope transferScope(Encounter e, Encounter.Member m, Pillager p) {
+        return LeaderlessAdvance.scope(e, m, p.isAlive() && !p.isNoAi() ? p.getUUID() : null);
+    }
+
+    /** A transfer can follow a fresh observation, never a hit sector or the hidden target's position. */
+    static Vec3 transferPoint(Encounter e, LeaderlessAdvance.Scope scope, TaczGunAdapter.State gun,
+                              boolean fit, boolean readyToMove, boolean danger, long now) {
+        if (e.target == null || e.lastSeen == null || gun == null || !scope.equipped(
+                Perception.classify(gun.gunId().toString()), fit, readyToMove, gun.loadedRounds(),
+                danger, now, e.seenAt, FRESH)) return null;
+        var report = e.cover.observed(e.target, now, FRESH);
+        return report == null ? null : new Vec3(report.x(), report.y(), report.z());
+    }
+
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
-        if (e.arena && e.captain == null && LeaderlessAdvance.longGun(m.role) && m.reloadStarted >= 0 && p.isAlive()) {
+        var scope = transferScope(e, m, p);
+        if (e.arena && scope.independent() && m.reloadStarted >= 0 && p.isAlive()) {
             longGuns.release(m, p, evading.contains(m.id));
             GunnerBrain.stop(m, p);
             return true;
         }
         // Every 8-tick survey coincides with the 4-tick personal scan. Give a stationary gun
         // one scan before departure; do not survey twice, fire on the run or cancel a live leg.
-        boolean checkedDefence = managed && localRecovery() && !longGuns.active(m.id)
-                && LeaderlessAdvance.wave(m.role, now, m.slot);
+        boolean survey = scope.wave(now, m.slot);
+        boolean checkedDefence = managed && localRecovery() && !longGuns.active(m.id) && survey;
         if (checkedDefence && defend(level, e, m, p, now)) return true;
-        if (longGuns.active(m.id) || LeaderlessAdvance.wave(m.role, now, m.slot)) {
+        if (longGuns.active(m.id) || survey) {
             boolean free = managed && localRecovery() && e.arena && e.target != null && !e.paused() && !e.waiting()
                     && !e.withdrawing() && !e.reactingToFirstContact(now) && prepareAborted != now && recoveryEnded != now
                     && extra == null && exposure == null && rejoin == null && understudy.order() == null
                     && (open == null || open.active() == null) && !openReloading(m.id) && !rejoining(m.id)
                     && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id);
-            boolean independent = e.captain == null;
             if (free && !m.defence.checkingSide(now) && !evading.contains(m.id) && !busyRecovery(m, now)
-                    && (independent || baseGunFree(level, e, m, p, now))) {
-                var seen = e.cover.observed(e.target, now, FRESH);
+                    && (scope.independent() || scope == LeaderlessAdvance.Scope.NO_PLAN && baseGunFree(level, e, m, p, now))) {
                 var g = TaczGunAdapter.snapshot(p).orElse(null);
-                if (independent && g != null && p.isAlive() && !p.isNoAi() && fit(p)
-                        && LeaderlessAdvance.emptyReload(m.role, Perception.classify(g.gunId().toString()), g.loadedRounds())) {
+                if (g != null && p.isAlive() && !p.isNoAi() && fit(p)
+                        && scope.emptyReload(Perception.classify(g.gunId().toString()), g.loadedRounds())) {
                     longGuns.release(m, p, false);
                     GunnerBrain.stop(m, p);
                     FireControl.startIndependentFieldReload(level, e, m, p, now);
                     return true;
                 }
-                if (seen != null && e.lastSeen != null && g != null && LeaderlessAdvance.equipped(m.role,
-                        Perception.classify(g.gunId().toString()), p.isAlive() && !p.isNoAi() && fit(p),
-                        ready(m, p, g, now) || longGuns.continuingRun(m, e.target, g, now), g.loadedRounds(),
-                        now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition()), now, e.seenAt, FRESH)) {
-                    var point = new Vec3(seen.x(), seen.y(), seen.z());
+                var point = g == null ? null : transferPoint(e, scope, g, p.isAlive() && !p.isNoAi() && fit(p),
+                        ready(m, p, g, now) || longGuns.continuingRun(m, e.target, g, now),
+                        now < e.threatUntil || !HazardSensor.cool(level, p.blockPosition()), now);
+                if (point != null) {
                     int range = FireControl.range(m.role, e.environment);
                     if (direct(level, e, m, p)) {
-                        if (longGuns.active(m.id)) TacticalTrace.log(level, e, m, independent ? "LEADER_GUN_ENGAGE" : "NO_PLAN_IN_RANGE",
+                        if (longGuns.active(m.id)) TacticalTrace.log(level, e, m,
+                                scope == LeaderlessAdvance.Scope.LONE_CAPTAIN ? "LAST_SURVIVOR_IN_RANGE"
+                                        : scope.independent() ? "LEADER_GUN_ENGAGE" : "NO_PLAN_IN_RANGE",
                                 "focus", TacticalTrace.code(e.target), "range", range, "pos", p.position());
-                    } else if ((independent || p.getEyePosition().distanceTo(point) > range
-                            && FireControl.laneFrom(level, e, p, p.getEyePosition(), point))
+                    } else if (scope.approach(p.getEyePosition().distanceTo(point), range,
+                            () -> FireControl.laneFrom(level, e, p, p.getEyePosition(), point))
+                            && (scope != LeaderlessAdvance.Scope.LONE_CAPTAIN
+                            || CombatTarget.valid(level, e, p, CombatTarget.resolve(level, e)))
                             && longGuns.walk(level, e, m, p, point, range, now)) return true;
                 }
             }
