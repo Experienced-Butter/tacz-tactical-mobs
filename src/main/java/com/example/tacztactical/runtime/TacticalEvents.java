@@ -17,6 +17,7 @@ import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.ai.behavior.EntityTracker;
 import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.entity.projectile.Projectile;
@@ -88,19 +89,28 @@ public final class TacticalEvents {
     @SubscribeEvent public static void clearRetaliation(EntityTickEvent.Pre event) {
         if (!(event.getEntity() instanceof Mob mob) || !(mob instanceof Enemy) || !(mob.level() instanceof ServerLevel)
                 || tactical(mob)) return;
-        if (tactical(mob.getLastHurtByMob())) mob.setLastHurtByMob(null);
+        boolean staleAttacker = tactical(mob.getLastHurtByMob());
+        if (staleAttacker) mob.setLastHurtByMob(null);
         // Some mobs expose the brain's ATTACK_TARGET via getTarget(), not the vanilla Mob field.
         // Check registration via hasMemoryValue: ordinary goal-driven zombies need not register either slot.
         var brain = mob.getBrain();
-        if (brain.hasMemoryValue(MemoryModuleType.HURT_BY_ENTITY)
-                && tactical(brain.getMemory(MemoryModuleType.HURT_BY_ENTITY).orElse(null)))
-            brain.eraseMemory(MemoryModuleType.HURT_BY_ENTITY);
+        boolean staleHurt = brain.hasMemoryValue(MemoryModuleType.HURT_BY_ENTITY)
+                && tactical(brain.getMemory(MemoryModuleType.HURT_BY_ENTITY).orElse(null));
+        if (staleHurt) brain.eraseMemory(MemoryModuleType.HURT_BY_ENTITY);
         boolean staleMemory = brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET)
                 && tactical(brain.getMemory(MemoryModuleType.ATTACK_TARGET).orElse(null));
         if (staleMemory) brain.eraseMemory(MemoryModuleType.ATTACK_TARGET);
         boolean staleGoal = tactical(mob.getTarget());
         if (staleGoal) mob.setTarget(null);
-        if ((staleGoal || staleMemory) && mob.getTarget() == null && !brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET))
+        if (!staleGoal && !staleMemory && !staleHurt && !staleAttacker) return; // Walking alone isn't aggression.
+        // MoveToTargetSink can rebuild a stopped path from a retained entity tracker. Never
+        // infer its owner from coordinates, or interrupt an unrelated walk / legal attack.
+        var walk = brain.hasMemoryValue(MemoryModuleType.WALK_TARGET)
+                ? brain.getMemory(MemoryModuleType.WALK_TARGET).orElse(null) : null;
+        boolean staleWalk = walk != null && walk.getTarget() instanceof EntityTracker tracker && tactical(tracker.getEntity());
+        if (staleWalk) brain.eraseMemory(MemoryModuleType.WALK_TARGET);
+        if ((staleGoal || staleMemory || staleWalk) && mob.getTarget() == null
+                && !brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET) && !brain.hasMemoryValue(MemoryModuleType.WALK_TARGET))
             mob.getNavigation().stop();
     }
 

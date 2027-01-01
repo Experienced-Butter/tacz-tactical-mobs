@@ -19,12 +19,15 @@ final class MonsterDefense {
     private record Sight(Mob mob, Vec3 point, double distanceSq) {}
 
     boolean tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (p.level() != level || p.isRemoved()) return false;
         if (now < retryAt || shooter != null && sampleAt >= now - 1 && !m.id.equals(shooter)) return false;
+        if (m.id.equals(shooter) && sampleAt == now) return true; // A repeated callback cannot restart the aim delay.
         boolean tracking = m.id.equals(shooter) && sampleAt == now - 1;
         if (!tracking && Math.floorMod(now + m.slot, 5) != 0) return false;
         boolean active = !e.waiting() && !e.paused() && !e.withdrawing() && !e.reactingToFirstContact(now)
                 && (!e.arena || SquadManager.get(level).arena.fighting()) && p.isAlive() && !p.isNoAi();
         boolean busy = m.needsDraw || m.peek != null || now < m.nextShot || now < m.relocateUntil
+                || now < m.hurtUntil || now < m.fallbackUntil
                 || e.phase.openReloading(m.id) || e.phase.rejoining(m.id) || e.phase.exposing(m.id)
                 || m.sight != null && now - m.sightAt <= 10 || m.role.needsWarningShot() && !m.warned
                 || e.target != null && !p.getNavigation().isDone();

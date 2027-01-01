@@ -48,7 +48,7 @@ final class MonsterDefensePolicy {
     static boolean threat(double distanceSq, double range, double closingSpeed, boolean engaged) {
         double limit = Math.min(range, engaged ? CLOSE : RANGE);
         return limit > 0 && distanceSq >= 0 && distanceSq <= limit * limit
-                && (distanceSq <= CLOSE * CLOSE || closingSpeed >= .02);
+                && (distanceSq <= CLOSE * CLOSE || Double.isFinite(closingSpeed) && closingSpeed >= .02);
     }
 
     static boolean available(boolean active, boolean busy, boolean wounded, boolean sprinting,
