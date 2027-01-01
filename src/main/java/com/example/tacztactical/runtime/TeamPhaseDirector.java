@@ -1347,14 +1347,18 @@ final class TeamPhaseDirector {
         noPlan.update(now, e.captain, e.target, e.command, directive, free, refusedAt == now,
                 free && evading.isEmpty() && disabledElement(level, e, now));
         longGuns.retain(e);
-        // Keep contact time across ordinary order rotations but never borrow a live duty,
-        // including stationary OVERWATCH. Failed planning is evidence, not fire authority.
-        station.update(level, e, now, free && managed && prepareAborted != now && recoveryEnded != now
+        // A HOLD may reposition a spare watch post only. The member tick checks the live
+        // floor excluding that post, not the number of assignments or the last plan's shots.
+        boolean hold = currentPlan(e) && plan.phase() == HOLD_FIRE && e.arena && !emergency
+                && e.squadCommand != null && e.squadCommand.activeFor(e.captain, now)
+                && now >= e.holdUntil && now >= e.threatUntil && preparation.order() == null && recoveryMove.active() == null;
+        station.update(level, e, now, (free || hold) && managed && prepareAborted != now && recoveryEnded != now
                         && extra == null && exposure == null && rejoin == null && understudy.order() == null
                         && (open == null || open.active() == null) && watches.isEmpty() && awaitingRearm.isEmpty()
                         && evading.isEmpty() && !e.awaitingDirective(now, true),
                 refusedAt >= 0 && now - refusedAt < NoPlanWindow.RETRY,
-                now < e.threatUntil || e.members.values().stream().anyMatch(m -> pinned(m, now) || now < m.hurtUntil));
+                now < e.threatUntil || e.members.values().stream().anyMatch(m -> pinned(m, now) || now < m.hurtUntil),
+                plan == null ? -1 : plan.issuedAt());
         // CQB can consume the member tick before execute(). Revoke our route before that handoff.
         if (cqb || e.captain != null && !noPlan.allows(now, e.captain, e.target, e.command)) {
             for (var m : e.members.values()) if (longGuns.active(m.id)) {
@@ -2798,7 +2802,7 @@ final class TeamPhaseDirector {
                 || !operable(m, g) || m.role != Role.MACHINE_GUNNER && m.role != Role.RIFLEMAN
                 || !p.isAlive() || p.isNoAi() || m.local == null || m.prone || g.prone() || m.missingSince >= 0
                 || g.gunId() == null || !g.gunId().toString().equals(m.weapon)) return null;
-        boolean free = order(m.id) == null && !station.owns(m.id) && (!longGuns.active(m.id)
+        boolean free = order(m.id) == null && (!station.owns(m.id) || walking && station.walking(m.id)) && (!longGuns.active(m.id)
                 || walking && longGuns.anchor(m.id) != null) && m.peek == null
                 && !evading.contains(m.id) && !exposing(m.id) && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id)
                 && extra == null && rejoin == null && exposure == null && (open == null || open.active() == null)
@@ -2811,17 +2815,28 @@ final class TeamPhaseDirector {
     }
 
     private UUID stationaryAlly(ServerLevel level, Encounter e, Encounter.Member mover, Vec3 point, long now) {
+        return stationaryAlly(level, e, mover, point, now, false);
+    }
+
+    private UUID stationaryAlly(ServerLevel level, Encounter e, Encounter.Member mover, Vec3 point, long now,
+                                boolean maintaining) {
         var reserved = longGuns.anchor(mover.id);
         for (var ally : e.members.values()) {
             if (ally.id.equals(mover.id) || reserved != null && !reserved.equals(ally.id)
                     || ally.role != Role.RIFLEMAN && ally.role != Role.MACHINE_GUNNER) continue;
             var p = SquadManager.loaded(level, e, ally.id);
             if (p == null || !still(ally, p)) continue;
-            var gun = supportGun(e, ally, p, TaczGunAdapter.snapshot(p).orElse(null), now, false);
-            if (gun == null || !gun.eligible()) continue;
+            var state = TaczGunAdapter.snapshot(p).orElse(null);
+            var gun = supportGun(e, ally, p, state, now, false);
+            // A physical covering shot puts the anchor on cooldown. It remains in place,
+            // but that exception is never passed to either walking or stationary fire.
+            if (gun == null || !gun.eligible() && !(maintaining && gun.free() && gun.fit() && gun.stationary()
+                    && !gun.reloading() && OverwatchOpportunity.usable(gun.role(), gun.category(), gun.loaded(), gun.capacity())
+                    && (state.shootCooldownMs() > 0 || now < ally.nextShot))) continue;
             int range = FireControl.range(ally.role, e.environment);
             double distance = p.getEyePosition().distanceTo(point);
             if ((distance <= range || CoveringFire.envelope(ally.role, range, distance))
+                    && !ally.terrain.front.exposed(level, e, ally, p, now)
                     && HazardSensor.cool(level, p.blockPosition()) && FireControl.lane(level, e, p, point)) return ally.id;
         }
         return null;
@@ -3155,9 +3170,22 @@ final class TeamPhaseDirector {
         boolean survey = scope.wave(now, m.slot);
         boolean checkedDefence = managed && localRecovery() && !longGuns.active(m.id) && survey;
         if (checkedDefence && defend(level, e, m, p, now)) return true;
-        if (station.run(level, e, m, p, now, localRecovery() && order(m.id) == null && !longGuns.active(m.id)
+        var post = order(m.id);
+        boolean watch = post != null && post.duty() == OVERWATCH && currentPlan(e) && plan.phase() == HOLD_FIRE
+                && now >= plan.issuedAt() && now - plan.issuedAt() < plan.leaseTicks() && m.weapon != null
+                && m.weapon.equals(weapons.get(m.id));
+        boolean available = e.target != null && (m.role == Role.RIFLEMAN || m.role == Role.MACHINE_GUNNER)
+                && (watch || localRecovery() && post == null && plan == null)
+                && !longGuns.active(m.id) && !longGuns.anchoring(m.id, e.target, now)
                 && !busyRecovery(m, now) && !m.defence.checkingSide(now) && m.defence.aimSince < 0
-                && !evading.contains(m.id) && !pinned(m, now) && now >= m.hurtUntil)) return true;
+                && !evading.contains(m.id) && !m.defence.rear.tracking(e.target, now);
+        if (station.run(level, e, m, p, now, available, point -> watch
+                ? SupportStation.spare(post.duty(), currentPlan(e) && plan.phase() == HOLD_FIRE,
+                        covered(level, e, null, now, m.id, FloorUse.LIVE))
+                : stationaryAlly(level, e, m, point, now, station.walking(m.id)) != null)) {
+            if (station.walking(m.id)) coverAdvance(level, e, m, p, TaczGunAdapter.snapshot(p).orElse(null), now, true);
+            return true;
+        }
         boolean anchoring = scope == LeaderlessAdvance.Scope.NO_PLAN && longGuns.anchoring(m.id, e.target, now);
         if (longGuns.active(m.id) || survey && !anchoring) {
             boolean free = managed && localRecovery() && e.arena && e.target != null && !e.paused() && !e.waiting()
