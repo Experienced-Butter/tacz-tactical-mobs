@@ -32,3 +32,7 @@
 ## 12人 Phase1 验证
 
 主线独立执行 `gradlew.bat test --offline --console=plain --rerun-tasks --tests com.example.tacztactical.core.SquadCapacityPhase1Test --tests com.example.tacztactical.core.strategy.LargeBattleRosterTest`：exit 0，BUILD SUCCESSFUL 29s；`SquadCapacityPhase1Test` 4项、`LargeBattleRosterTest` 12项，失败/错误/跳过均0。验证显式 `SquadCapacity.LARGE_BATTLE(12)` 纯策略容量、精确1–12编成、唯一队长、重复专家、multiset/seed与TacticalRoster大模板保留；如 `SQUAD12_PHASE1.md` 所述，命令/竞技场/部署/存档接线仍属后续阶段。
+
+## r77 最新主线回归（`docs/astra/visible-r77-regression-8fd6a8.log`）
+
+合入 `LateRangeRecovery`（180套件/1110项全绿）后标准7v7纯AI：自然 **BLUE_WIN 1830，红0/蓝3，红65发/蓝77发、红21中/蓝26中**，无停火。`FIRE=145`：COUNTER_TRANSFER41、COVERING_FIRE28、AIMED56、AREA_POINT9、DIRECTIONAL3、wounded=true共4（区域2+具名2）、MONSTER_DEFENCE3；`TEAM_PHASE=25`、`FORWARD_HOLD=17/FORWARD_APPROACH=34/STRONGPOINT_WAIT=102`、`TEAM_RECOVERY=229`、`SUPPORT_STATION_RUN=8/END=8`、`WOUNDED_RETREAT=3`。本局未进入同墙CQB（`CQB_*=0`）或2–3人纯长枪残局（`LATE_RANGE_*`无事件），因此仅作为最新合并构建的正常回归，`LATE_RANGE` 仍需定向残局实机正例。
