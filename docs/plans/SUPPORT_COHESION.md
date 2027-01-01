@@ -17,3 +17,7 @@
 新增`SupportCohesionTest`5项：持续火力不阻止新bound、过期/已就绪阵地不重复；r61红蓝几何在真实lead内可到达自身射程且不越过屏线；优先侧肩、不选暴露面/阻挡lane；无路径/失能屏线fail-closed；只有当前spare OVERWATCH且有liveFloor可迁；接近步枪与静止MG共享真实覆盖预算。代理被平台INVALID_REQUEST中断后主线复核/测试。工作树全量离线test：exit0，167套件/1006项全绿（旧167套件含withdrawal? baseline support worktree lacked dbd0d82; main merge后独立重验）。
 
 未实机；需r63观察SUPPORT_STATION_RUN mode=RELAY/WALK、长枪位置随战线移动、OUTOFRANGE下降，同时确保不全队搬空/不抢正式保底/不站前侧/不卡退。单测非世界时序。
+
+## 主线集成
+
+主线 `f464e81` 合入，独立强制离线 `test build --rerun-tasks`：exit 0，**168套件/1007项**，0失败/错误/跳过；JAR998864字节，SHA256 `414F0A19F774C36EAFE8132C4254A469B10492B579886CED1643641ABF391BC5`。尚未实机，需下一局确认RELAY/WALK迁移正例；r62已显示突击手越中央掩体被交叉火力清剿，raid前出驻守规则另案处理。
