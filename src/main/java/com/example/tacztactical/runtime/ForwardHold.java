@@ -16,9 +16,10 @@ import java.util.function.Predicate;
 /** Per independent short gun. No team task, target, support receipt or navigation ownership of its own. */
 final class ForwardHold {
     static final int ACQUIRE_RADIUS = 12;
-    // Long enough to see the first wall from the rear line. Not a larger protection radius.
+    // Normal bound. A recovery scout may survey one extra walking leg, not sprint it.
     static final int BOUND_RADIUS = 28;
-    private boolean advancing;
+    private static final int SURVEY_RADIUS = BOUND_RADIUS + 8;
+    private boolean advancing, opening;
     private UUID focus;
     private Vec3 station, occupied;
     private Risk sampled;
@@ -60,7 +61,7 @@ final class ForwardHold {
         return dot > 0 && dot < .975 * a.horizontalDistance() * b.horizontalDistance();
     }
 
-    private static boolean crossing(ServerLevel level, Encounter e, Pillager p, Vec3 point) {
+    static boolean crossing(ServerLevel level, Encounter e, Pillager p, Vec3 point) {
         if (e.playerMode() || e.rival == null) return false;
         var eye = p.getEyePosition();
         var look = p.getViewVector(1F);
@@ -76,7 +77,7 @@ final class ForwardHold {
         return false;
     }
 
-    private static boolean accompanied(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 point) {
+    static boolean accompanied(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, Vec3 point) {
         for (var ally : e.members.values()) {
             if (ally == m || ally.wounded.active() || ally.reloadStarted >= 0) continue;
             var actor = SquadManager.loaded(level, e, ally.id);
@@ -112,13 +113,28 @@ final class ForwardHold {
 
     void clear() {
         station = occupied = null;
-        advancing = false;
+        advancing = opening = false;
+        sampled = null;
         arrived = crossedAt = invalidSince = blockedSince = -1;
     }
 
     /** Only an already authorised advance can start a bound. A cooldown is not a movement grant. */
     Vec3 begin(Field field, UUID target, Vec3 here, ShortRangeCombat.Contact report, long now,
                double outer, double speed, Predicate<Foot> available, Predicate<Foot> lane) {
+        return acquire(field, target, here, report, now, outer, speed, available, lane, BOUND_RADIUS);
+    }
+
+    /** Movement-only recovery: keep the real protected destination throughout both gaits. */
+    Vec3 beginOpening(Field field, UUID target, Vec3 here, ShortRangeCombat.Contact report, long now,
+                     double outer, double speed, Predicate<Foot> available, Predicate<Foot> lane) {
+        if (report == null || !report.primary()) return null;
+        var goal = acquire(field, target, here, report, now, outer, speed, available, lane, SURVEY_RADIUS);
+        if (goal != null) opening = true;
+        return goal;
+    }
+
+    private Vec3 acquire(Field field, UUID target, Vec3 here, ShortRangeCombat.Contact report, long now,
+                         double outer, double speed, Predicate<Foot> available, Predicate<Foot> lane, int radius) {
         if (target == null || report == null || !report.current(now) || assigned(now)) return null;
         clear();
         var point = report.point();
@@ -127,7 +143,7 @@ final class ForwardHold {
             // Do not buy a good endpoint with an inevitable stop in open ground at the band edge.
             return goal.subtract(point).horizontalDistance() > outer && ShortRangeCombat.safe(here, report, goal, speed, now)
                     && available.test(f);
-        }, lane, BOUND_RADIUS);
+        }, lane, radius);
         if (foot == null) return null;
         focus = target;
         advancing = true;
@@ -139,6 +155,10 @@ final class ForwardHold {
     }
 
     MovementState gait(Vec3 here) {
+        // Keep a two-block margin for the wall behind a shoulder. First step and
+        // converging hostile sight lines never authorise a recovery sprint.
+        if (opening && (sampled == null || sampled.crossed() || sampled.low()
+                || here.distanceTo(station) > BOUND_RADIUS - 2)) return MovementState.WALK;
         return advancing && station != null && !parked() && here.distanceToSqr(station) > 9
                 ? MovementState.RUN : MovementState.WALK;
     }
@@ -240,7 +260,9 @@ final class ForwardHold {
             approachUntil = now + 80 + 14L * (long) Math.ceil(here.distanceTo(station));
         }
         leaseUntil = now + 8;
-        if (here.distanceTo(station) > (advancing ? BOUND_RADIUS : ACQUIRE_RADIUS) + 1 || arrived < 0 && now > approachUntil) {
+        int limit = opening ? SURVEY_RADIUS : advancing ? BOUND_RADIUS : ACQUIRE_RADIUS;
+        if (here.distanceTo(station) > limit + 1 || arrived < 0 && now > approachUntil
+                || opening && arrived < 0 && now < threatUntil) {
             failed(now);
             return null;
         }
@@ -263,6 +285,10 @@ final class ForwardHold {
             approachUntil = now + 80;
         }
         if (survey && !selecting) sampled = risk.apply(parked ? here : station);
+        if (opening && !parked && sampled.hurt()) {
+            failed(now);
+            return null;
+        }
         if (parked && !retain(sampled, now - arrived, slot)) {
             failed(now);
             nextSurvey = now + 20; // finite brake, then hand back before another survey

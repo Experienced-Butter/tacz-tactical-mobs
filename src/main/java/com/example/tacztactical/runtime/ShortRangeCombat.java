@@ -242,6 +242,13 @@ final class ShortRangeCombat {
         if (e.arena && !near && report.current(now) && approach == Approach.RUN
                 && (mode == Mode.ADVANCE || unassigned && mode == Mode.TEAM)) {
             if (holdForward(level, e, m, p, now, report, band, g, distance, managed)) return true;
+            // Nominal rear support does not imply a usable fire plan. A free scout may
+            // take the same controlled bound as an independent short gun, not a shot.
+            if (unassigned && mode == Mode.TEAM && now >= m.nextMove
+                    && e.phase.canOpen(e, m, now, distance, range)) {
+                m.nextMove = now + 12 + m.slot % 4;
+                if (startBound(level, e, m, p, report, band, now, speed)) return true;
+            }
         } else if (near || !report.current(now)) posts.remove(m);
         if (mode == Mode.TEAM) {
             release(m, p);
@@ -564,9 +571,16 @@ final class ShortRangeCombat {
         var post = posts.computeIfAbsent(m, ignored -> new ForwardHold());
         double range = Math.max(FireControl.range(m.role, e.environment),
                 Math.min(Perception.ARENA_SIGHT_RANGE, FireControl.shortAreaRange(m.role)));
-        var goal = post.begin(field, e.target, p.position(), report, now, band.outer(), speed,
-                f -> unclaimed(m, CoverField.center(f), now) && ForwardHold.available(level, e, m, p, field, f, now),
-                f -> ForwardHold.lane(level, e, p, f, report.point(), range));
+        boolean opening = report.primary() && e.phase.canOpen(e, m, now, p.getEyePosition().distanceTo(report.point()),
+                FireControl.range(m.role, e.environment));
+        if (opening && (m.needsDraw || m.reloadStarted >= 0 || !TeamPhaseDirector.fit(p)
+                || ForwardHold.crossing(level, e, p, report.point()) && !ForwardHold.accompanied(level, e, m, p, report.point())))
+            return false;
+        java.util.function.Predicate<Foot> free = f -> unclaimed(m, CoverField.center(f), now)
+                && ForwardHold.available(level, e, m, p, field, f, now);
+        java.util.function.Predicate<Foot> lane = f -> ForwardHold.lane(level, e, p, f, report.point(), range);
+        var goal = opening ? post.beginOpening(field, e.target, p.position(), report, now, band.outer(), speed, free, lane)
+                : post.begin(field, e.target, p.position(), report, now, band.outer(), speed, free, lane);
         if (goal == null) {
             TacticalTrace.log(level, e, m, "STRONGPOINT_WAIT", "pos", p.position(), "report", report.point());
             return false;
@@ -575,8 +589,15 @@ final class ShortRangeCombat {
         var gait = post.gait(p.position());
         if (!toPost(level, e, m, p, now, goal, report, gait, speed)) {
             post.failed(now);
+            stop(m, p);
             TacticalTrace.log(level, e, m, "FORWARD_BRAKE", "reason", "route_rejected", "goal", goal);
             return false;
+        }
+        if (opening) {
+            TacticalTrace.log(level, e, e.members.get(e.captain), "TEAM_PHASE", "plan", now,
+                    "phase", "OPENING_CONTACT", "scope", "recovery", "focus", e.target);
+            TacticalTrace.log(level, e, m, "TEAM_ASSIGN", "plan", now, "duty", "SCOUT",
+                    "scope", "recovery", "goal", goal, "gait", gait);
         }
         TacticalTrace.log(level, e, m, "FORWARD_APPROACH", "pos", p.position(), "goal", goal,
                 "report", report.point(), "age", now - report.seenAt(), "gait", gait, "source", "strongpoint");

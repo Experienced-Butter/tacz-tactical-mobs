@@ -162,6 +162,32 @@ final class TeamPhaseDirector {
     private final CoveringFire coveringFire = new CoveringFire();
     private final NoPlanWindow noPlan = new NoPlanWindow();
     private long refusedAt = -1;
+    private OpeningWindow opening;
+
+    // A rejected fire plan can authorise one movement-only scout, never a fire receipt.
+    // Its actual lease lives in ForwardHold; a new focus/issuer cannot borrow the refusal.
+    record OpeningWindow(UUID captain, UUID focus, long refused) {
+        boolean allows(UUID issuer, UUID target, long now, boolean free, boolean occupied,
+                       double distance, double range) {
+            return free && !occupied && captain != null && captain.equals(issuer) && focus != null
+                    && focus.equals(target) && refused >= 0 && now >= refused && now - refused <= 20
+                    && Double.isFinite(distance) && range > 0 && distance > range;
+        }
+    }
+
+    boolean canOpen(Encounter e, Encounter.Member m, long now, double distance, double range) {
+        if (opening == null || !e.arena || e.playerMode() || e.rival == null || !managed || !localRecovery()
+                || e.target == null || !e.target.equals(noFireFocus) || e.captain == null
+                || !e.members.containsKey(e.captain) || !com.example.tacztactical.core.team.ShortRangePolicy.shortGun(m.role))
+            return false;
+        boolean free = !e.awaitingDirective(now, true) && now >= e.threatUntil && !e.reactingToFirstContact(now)
+                && !e.withdrawing() && !e.paused() && !e.waiting() && exposure == null && rejoin == null
+                && understudy.order() == null && (open == null || open.active() == null)
+                && !evading.contains(m.id) && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id)
+                && !m.defence.checkingSide(now) && !pinned(m, now) && now >= m.hurtUntil && !m.wounded.active();
+        return opening.allows(e.captain, e.target, now, free,
+                e.members.values().stream().anyMatch(a -> e.shortRange.forwardAssigned(a, now)), distance, range);
+    }
 
     boolean canSearchAlternate(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         boolean free = localRecovery() && (e.captain == null || e.target != null && e.target.equals(noFireFocus))
@@ -1595,12 +1621,17 @@ final class TeamPhaseDirector {
             if (rejoin != null) return false;
             if (repeatedSilence && !inspectArrival && tryRecovery(level, e, team, map, field, seen, samples, result, defensive, now))
                 return false;
-            if (result.status() == TeamPhasePlanner.Status.NO_ACTIVE_FIRE) refusedAt = now;
+            opening = null;
+            if (result.status() == TeamPhasePlanner.Status.NO_ACTIVE_FIRE) {
+                refusedAt = now;
+                opening = new OpeningWindow(e.captain, e.target, now);
+            }
             recovering = recoveryReload = true;
             TacticalTrace.log(level, e, e.members.get(e.captain), "TEAM_RECOVERY", "reason", result.reason(),
                     "members", team.size(), "attempts", attempts);
             return true;
         }
+        opening = null;
         boolean changedFocus = !e.target.equals(focus);
         if (inspectArrival) reliefUntil = -1;
         issuer = e.captain;
