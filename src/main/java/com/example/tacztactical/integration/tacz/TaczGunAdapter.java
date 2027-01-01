@@ -204,6 +204,18 @@ public final class TaczGunAdapter {
         return Shot.valueOf(op.shoot(() -> pitch, () -> yaw).name());
     }
 
+    /** The request flag alone does not select AIM. Check the same classifier as the gun script. */
+    public record Ads(boolean aiming, float progress, boolean aimSpread) {
+        public boolean ready() { return aiming && progress == 1F && aimSpread; }
+    }
+
+    public static Ads ads(Mob mob) {
+        IGunOperator op = operator(mob);
+        if (op == null) return new Ads(false, 0, false);
+        return new Ads(op.getDataHolder().isAiming, op.getSynAimingProgress(),
+                com.tacz.guns.resource.pojo.data.gun.InaccuracyType.getInaccuracyType(mob).isAim());
+    }
+
     public static boolean setAiming(Mob mob, boolean aiming) {
         IGunOperator op = operator(mob);
         if (op == null || (aiming && !hasDrawnGun(mob, op))) return false;

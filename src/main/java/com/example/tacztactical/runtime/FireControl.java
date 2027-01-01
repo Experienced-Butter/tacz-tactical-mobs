@@ -210,6 +210,20 @@ final class FireControl {
         };
     }
 
+    // A short transition outside direct range is useful during approach, not across the arena.
+    private static final boolean SHORT_AREA_FIRE = Boolean.parseBoolean(
+            System.getProperty("tacztactical.shortAreaFire", "true"));
+
+    static double shortAreaRange(Role role) {
+        return SHORT_AREA_FIRE && ShortRangePolicy.shortGun(role) ? range(role) + 6 : 0;
+    }
+
+    static boolean areaAllowed(Role role, boolean warned, boolean directional, double distance) {
+        if (role == null || role.needsWarningShot() && !warned || !Double.isFinite(distance) || distance <= .2)
+            return false;
+        return ShortRangePolicy.shortGun(role) ? distance <= shortAreaRange(role) : !directional;
+    }
+
     /** Engagement ceilings in blocks. Preserve short guns' envelope; shorten speculative long shots. */
     static int range(Role role, BattleEnvironment environment) {
         if (environment.kind() == EnvironmentKind.OPEN) return range(role);
@@ -373,10 +387,22 @@ final class FireControl {
         // A swap or attachment change may have increased the delay since the last sample.
         int delay = delay(e, m, advice, suppress);
         if (aimTicks < delay) return Outcome.WAIT;
+        var ads = TaczGunAdapter.ads(p);
+        m.aiming = ads.aiming();
+        if (!suppress && !ads.ready()) {
+            // A reload/draw can drop the actual flag while the stance cache still says true.
+            // Re-request through TaCZ, never manufacture progress or fire on the repair tick.
+            if (!ads.aiming()) m.aiming = TaczGunAdapter.setAiming(p, true);
+            if ((aimTicks - delay) % 20 == 0 || !ads.aiming())
+                TacticalTrace.log(level, e, m, "AIM_ADS_WAIT", "aimTicks", aimTicks, "aiming", ads.aiming(),
+                        "adsProgress", ads.progress(), "aimSpread", ads.aimSpread());
+            return Outcome.WAIT;
+        }
         if (m.readyAim != aimSince) {
             m.readyAim = aimSince;
             TacticalTrace.log(level, e, m, "AIM_READY", "order", order, "aimTicks", aimTicks, "delay", delay,
-                    "targetDist", p.position().distanceTo(sight), "personal", personal != null);
+                    "targetDist", p.position().distanceTo(sight), "personal", personal != null,
+                    "suppress", suppress, "adsReady", ads.ready());
         }
         LivingEntity target = personal == null ? CombatTarget.resolve(level, e) : personal.target();
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
@@ -397,7 +423,7 @@ final class FireControl {
         var input = new AccuracyModel.Input(m.role, m.role.defaultWeapon(), delta.length(),
                 personal == null ? m.targetSpeed : personal.speed(), aimTicks, personal == null ? m.visibility : personal.visibility(),
                 now < m.hurtUntil ? 1 : 0, 1 - SquadTactics.health(p), walking, m.burst, !m.warned);
-        var aim = AccuracyModel.sample(input, ThreadLocalRandom.current());
+        var aim = AccuracyModel.sample(input, ThreadLocalRandom.current(), suppress);
         if (!aim.allowLiveRound()) {
             warn(level, p, point, Math.signum(aim.yawDegrees()));
             TacticalTrace.log(level, e, m, "WARNING_SHOT", "live", false, "weapon", m.weapon, "targetDist", delta.length());
@@ -410,8 +436,7 @@ final class FireControl {
         float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance()))
                 + aim.pitchDegrees(), -90.0, 90.0);
         // Recheck the actual sampled direction, including MG sweep and recoil, before pulling the trigger.
-        if ((m.wounded.active() || personal != null || peek || e.phase.aimed(m.id) || ShortRangePolicy.shortGun(m.role) || e.environment.kind() != EnvironmentKind.OPEN)
-                && !lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
+        if (!lane(level, e, p, p.getEyePosition().add(Vec3.directionFromRotation(pitch, yaw).scale(delta.length())))) {
             return Outcome.WAIT;
         }
         p.setYRot(yaw);
@@ -435,6 +460,10 @@ final class FireControl {
                 TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
                         "suppress", suppress, "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
                         "intent", suppress ? "SUPPRESSIVE" : "AIMED_FIRE", "personal", personal != null,
+                        "visibleTarget", true, "aimTicks", aimTicks, "aiming", ads.aiming(),
+                        "adsProgress", ads.progress(), "adsReady", ads.ready(), "aimSpread", ads.aimSpread(),
+                        "spreadDegrees", aim.spreadDegrees(), "aimErrorDegrees", aim.magnitudeDegrees(),
+                        "aimYawDegrees", aim.yawDegrees(), "aimPitchDegrees", aim.pitchDegrees(),
                         "victimAim", TacticalTrace.code(target.getUUID()), "wounded", m.wounded.active(),
                         "aimPoint", point, "upper", e.phase.aimed(m.id) && point.y > target.getBoundingBox().getCenter().y,
                         "walking", walking, "commandLinked", commandLinked, "commandDistance", commandDistance, "pos", p.position());
@@ -492,29 +521,20 @@ final class FireControl {
     private static Outcome fireSuppression(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
                                            long now, OrderType order, Vec3 aimPoint, boolean walking, boolean directional) {
         boolean wounded = m.wounded.rear() && OpenProne.active(p);
-        if (!wounded && e.arena && m.role.needsWarningShot() && !m.warned) return Outcome.WAIT;
         if ((e.phase.openReloading(m.id) || e.phase.rejoining(m.id)) || !m.movement.canShoot() || p.isSprinting() || e.target == null || e.waiting() || e.paused()
                 || m.aimSince < 0 || now < m.nextShot || m.needsDraw) return Outcome.WAIT;
-        m.nextShot = now + 2;
-        if (!service(level, e, m, p, now, false)) return Outcome.END;
+        if (aimPoint == null) return Outcome.END;
         var start = p.getEyePosition();
         Vec3 delta = aimPoint.subtract(start);
-        if (!(delta.lengthSqr() > .04) || !Double.isFinite(delta.lengthSqr())) return Outcome.END;
-        double spread = 3.5 + Math.min(5.0, m.burst * .35);
-        double yawError = (ThreadLocalRandom.current().nextDouble() * 2 - 1) * spread;
-        double pitchError = (ThreadLocalRandom.current().nextDouble() * 2 - 1) * spread * .45;
-        float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + yawError);
-        float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())) + pitchError, -90, 90);
+        if (!areaAllowed(m.role, m.warned, directional, delta.length())) return Outcome.END;
+        m.nextShot = now + 2;
+        if (!service(level, e, m, p, now, false)) return Outcome.END;
+        var aim = AccuracyModel.sampleArea(m.burst, ThreadLocalRandom.current());
+        float yaw = (float) (Math.toDegrees(Math.atan2(-delta.x, delta.z)) + aim.yawDegrees());
+        float pitch = (float) Math.clamp(-Math.toDegrees(Math.atan2(delta.y, delta.horizontalDistance())) + aim.pitchDegrees(), -90, 90);
         Vec3 end = start.add(Vec3.directionFromRotation(pitch, yaw).scale(Math.max(6, delta.length())));
-        if (wounded || ShortRangePolicy.shortGun(m.role)) {
-            if (!clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray))) return Outcome.WAIT;
-        } else if (e.arena && e.phase.exposing(m.id)) {
-            if (!laneFrom(level, e, p, start, end)) return Outcome.WAIT;
-        } else for (var id : e.members.keySet()) {
-            if (id.equals(p.getUUID())) continue;
-            var ally = SquadManager.loaded(level, e, id);
-            if (ally != null && crossesAlly(start, end, ally.getBoundingBox())) return Outcome.WAIT;
-        }
+        if (!clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray))) return Outcome.WAIT;
+        var ads = TaczGunAdapter.ads(p);
         p.setYRot(yaw);
         p.setYHeadRot(yaw);
         p.setXRot(pitch);
@@ -522,7 +542,7 @@ final class FireControl {
         boolean suppress = true;
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment));
         if (result == TaczGunAdapter.Shot.SUCCESS) {
-            // Long-gun area fire can hit a wall. Only a clear, current focus lane is evidence for local handoff.
+            // Recheck after TaCZ callbacks; only a clear, current focus lane counts for local handoff.
             if (!wounded && !directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
                     && e.lastSeen != null && ShortRangePolicy.fresh(now, e.seenAt, 20)
                     && aimPoint.distanceToSqr(e.lastSeen.add(0, 1, 0)) <= 1
@@ -532,8 +552,11 @@ final class FireControl {
             m.burst++;
             m.lastFailure = null;
             TacticalTrace.log(level, e, m, "FIRE", "weapon", m.weapon, "targetDist", delta.length(), "order", order,
-                    "suppress", true, "intent", directional ? "DIRECTIONAL_FIRE" : "SUPPRESSIVE",
-                    "visibleTarget", false, "spreadDegrees", spread, "wounded", wounded,
+                    "suppress", !directional, "intent", directional ? "DIRECTIONAL_FIRE" : "SUPPRESSIVE",
+                    "visibleTarget", "UNCHECKED", "aimSource", "AREA_POINT", "wounded", wounded,
+                    "aiming", ads.aiming(), "adsProgress", ads.progress(), "adsReady", ads.ready(), "aimSpread", ads.aimSpread(),
+                    "spreadDegrees", aim.spreadDegrees(), "aimErrorDegrees", aim.magnitudeDegrees(),
+                    "aimYawDegrees", aim.yawDegrees(), "aimPitchDegrees", aim.pitchDegrees(),
                     "result", result, "burst", m.burst, "shots", m.shots, "movement", m.movement,
                     "walking", walking, "aimPoint", aimPoint, "pos", p.position());
             if (outcome == Outcome.LAST_SHOT) {

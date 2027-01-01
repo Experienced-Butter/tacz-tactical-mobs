@@ -200,6 +200,7 @@ final class ShortRangeCombat {
         }
         if (!Double.isFinite(distance) || distance <= .2) return release(m, p);
         boolean near = distance <= band.outer();
+        double areaRange = Math.min(Perception.ARENA_SIGHT_RANGE, FireControl.shortAreaRange(m.role));
         boolean clear = !hasSupport && near && report.visual() && FireControl.lane(level, e, p, report.point());
         var mode = ShortRangePolicy.decide(m.role, !present, hasSupport, true,
                 g.loadedRounds() > 0, distance, band, clear);
@@ -226,7 +227,7 @@ final class ShortRangeCombat {
                 boolean weaponWindow = !g.needsBolt() && TeamPhaseDirector.operable(m, g)
                         && g.canFire() && g.shootCooldownMs() <= 0 && !(e.arena && m.role.needsWarningShot() && !m.warned);
                 boolean candidate = !near && ShortRangePolicy.directional(report.visual(), weaponWindow,
-                        g.loadedRounds(), g.capacity(), distance, Perception.ARENA_SIGHT_RANGE, false);
+                        g.loadedRounds(), g.capacity(), distance, areaRange, false);
                 var gait = advanceStep(m, now, candidate, () -> FireControl.lane(level, e, p, report.point()), () -> {
                     stop(m, p);
                     if (!p.getNavigation().isDone()) return FireControl.Outcome.WAIT;
@@ -254,7 +255,7 @@ final class ShortRangeCombat {
         boolean ready = now >= m.nextShot && now >= m.nextDirectional && TeamPhaseDirector.operable(m, g)
                 && g.canFire() && g.shootCooldownMs() <= 0 && m.movement.canShoot() && !p.isSprinting();
         if (ShortRangePolicy.directional(report.visual(), ready, g.loadedRounds(), g.capacity(), distance,
-                Perception.ARENA_SIGHT_RANGE, near)) {
+                areaRange, near)) {
             if (managed && mode == Mode.TEAM) GunnerBrain.stop(m, p);
             raise(m, p, report.point(), now);
             var outcome = FireControl.fireDirectional(level, e, m, p, now, report.point(), !p.getNavigation().isDone());

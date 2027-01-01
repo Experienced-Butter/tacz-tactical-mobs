@@ -37,7 +37,7 @@ public record EngagementBand(double ideal, double outer) {
         double low = 0;
         for (int i = 0; i < 16; i++) {
             double d = (low + high) * .5;
-            double degrees = AccuracyModel.errorDegrees(new AccuracyModel.Input(role, category, d,
+            double degrees = AccuracyModel.legacyErrorDegrees(new AccuracyModel.Input(role, category, d,
                     0, aim, 1, 0, 0, false, 0, false));
             if (d * Math.tan(Math.toRadians(degrees)) <= radius) low = d;
             else high = d;
