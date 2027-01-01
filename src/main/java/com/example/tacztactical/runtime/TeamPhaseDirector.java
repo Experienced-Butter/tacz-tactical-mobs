@@ -3033,6 +3033,10 @@ final class TeamPhaseDirector {
         // Idle/recovery short guns may act before the unconditional stationary fallback. No support receipt.
         if (!emergency && !evading.contains(m.id) && (a == null || a.duty() == OVERWATCH)
                 && e.shortRange.tick(level, e, m, p, now, true)) return true;
+        // Never borrow a formal gun, including OVERWATCH, even after the fire floor was met.
+        if (plan == null && a == null && !emergency && !evading.contains(m.id) && !busyRecovery(m, now)
+                && understudy.order() == null && !watches.containsKey(m.id) && !awaitingRearm.containsKey(m.id)
+                && !longGuns.active(m.id) && e.monsters.tick(level, e, m, p, now)) return true;
         if (a == null && canPeek(m.id) && m.peek != null && m.peek.assignment.member().purpose() == CoverTactics.Purpose.STATION) {
             if (m.peek.tick(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false)) return true;
         }

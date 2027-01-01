@@ -42,6 +42,7 @@ final class GunnerBrain {
         if (e.arena && e.conflict.execute(level, e, m, p, now)) return;
         if (e.arena && e.phase.execute(level, e, m, p, now)) return;
         if (e.shortRange.tick(level, e, m, p, now, false)) return;
+        if ((!e.arena || e.target == null) && e.monsters.tick(level, e, m, p, now)) return;
         m.terrain.tick(level, e, m, p, now, m.peek == null && now < m.nextMove);
         if (p.getNavigation().isDone()) movement(m, p, MovementState.WALK);
         boolean sighted = m.sight != null && now - m.sightAt <= 10;

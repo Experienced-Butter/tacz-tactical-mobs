@@ -18,6 +18,7 @@ public final class TacticalConfig {
     public static final ModConfigSpec.IntValue NATURAL_SPAWN_INTERVAL_TICKS;
     public static final ModConfigSpec.DoubleValue NATURAL_SPAWN_CHANCE;
     public static final ModConfigSpec.BooleanValue ENABLE_MONSTER_SPAWN_SUPPRESSION;
+    public static final ModConfigSpec.BooleanValue BLOCK_MONSTER_REINFORCEMENTS;
     public static final ModConfigSpec.IntValue MONSTER_SPAWN_SUPPRESSION_RADIUS;
     public static final ModConfigSpec.DoubleValue MONSTER_SPAWN_SUPPRESSION_CHANCE;
     public static final ModConfigSpec.DoubleValue DOCTRINE_LINE_INFANTRY_WEIGHT;
@@ -47,6 +48,8 @@ public final class TacticalConfig {
                 .defineInRange("naturalSpawnChance", 0.10, 0.0, 1.0);
         ENABLE_MONSTER_SPAWN_SUPPRESSION = builder.comment("Reduce only natural spawns of ordinary vanilla hostile mobs near living squad members. Independent of patrol spawning.")
                 .define("enableMonsterSpawnSuppression", true);
+        BLOCK_MONSTER_REINFORCEMENTS = builder.comment("Block hostile reinforcements within monsterSpawnSuppressionRadius of a living squad member, independently of natural spawn chance.")
+                .define("blockMonsterReinforcements", true);
         MONSTER_SPAWN_SUPPRESSION_RADIUS = builder.comment("Three-dimensional suppression radius in blocks around each living squad member.")
                 .defineInRange("monsterSpawnSuppressionRadius", 48, 1, 128);
         MONSTER_SPAWN_SUPPRESSION_CHANCE = builder.comment("Chance to reject a nearby natural monster spawn attempt, once regardless of overlapping squads. Default 1.0 rejects every eligible nearby attempt; reduce for partial suppression, or set 0.0 to disable suppression.")

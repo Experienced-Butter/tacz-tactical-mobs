@@ -12,10 +12,12 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.damagesource.DamageTypes;
 import net.minecraft.world.entity.Entity;
+import net.minecraft.world.entity.Mob;
 import net.minecraft.world.entity.MobCategory;
 import net.minecraft.world.entity.MobSpawnType;
 import net.minecraft.world.entity.item.PrimedTnt;
 import net.minecraft.world.entity.monster.Enemy;
+import net.minecraft.world.entity.ai.memory.MemoryModuleType;
 import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.entity.projectile.Projectile;
 import net.minecraft.world.entity.vehicle.MinecartTNT;
@@ -26,6 +28,8 @@ import net.neoforged.fml.common.EventBusSubscriber;
 import net.neoforged.neoforge.event.RegisterCommandsEvent;
 import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
 import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.entity.living.FinalizeSpawnEvent;
+import net.neoforged.neoforge.event.entity.living.LivingChangeTargetEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDamageEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDeathEvent;
 import net.neoforged.neoforge.event.entity.living.LivingDropsEvent;
@@ -34,6 +38,7 @@ import net.neoforged.neoforge.event.entity.living.LivingIncomingDamageEvent;
 import net.neoforged.neoforge.event.entity.living.MobSpawnEvent.PositionCheck;
 import net.neoforged.neoforge.event.entity.player.PlayerEvent;
 import net.neoforged.neoforge.event.server.ServerStoppingEvent;
+import net.neoforged.neoforge.event.tick.EntityTickEvent;
 import net.neoforged.neoforge.event.tick.ServerTickEvent;
 
 import java.util.UUID;
@@ -65,8 +70,67 @@ public final class TacticalEvents {
         if (level != null) SquadManager.get(level).trace.flush(level);
     }
 
+    static boolean tactical(Entity entity) {
+        return entity instanceof Pillager p && p.getPersistentData().hasUUID(SquadManager.MARKER);
+    }
+
+    /** Preserve an existing legal player target. Never cancel the hit. */
+    @SubscribeEvent(priority = EventPriority.LOWEST)
+    public static void isolateMonsterAggro(LivingChangeTargetEvent event) {
+        if (event.getEntity() instanceof Mob mob && mob.level() instanceof ServerLevel
+                && MonsterDefensePolicy.attackTarget(event.getTargetType())
+                && MonsterDefensePolicy.blockTarget(mob.getClass(), tactical(mob), tactical(event.getNewAboutToBeSetTarget()))) {
+            event.setCanceled(true);
+        }
+    }
+
+    /** Repair only this entity's own references before its goals run. Never resolve an attacker by UUID. */
+    @SubscribeEvent public static void clearRetaliation(EntityTickEvent.Pre event) {
+        if (!(event.getEntity() instanceof Mob mob) || !(mob instanceof Enemy) || !(mob.level() instanceof ServerLevel)
+                || tactical(mob)) return;
+        if (tactical(mob.getLastHurtByMob())) mob.setLastHurtByMob(null);
+        // Some mobs expose the brain's ATTACK_TARGET via getTarget(), not the vanilla Mob field.
+        // Check registration via hasMemoryValue: ordinary goal-driven zombies need not register either slot.
+        var brain = mob.getBrain();
+        if (brain.hasMemoryValue(MemoryModuleType.HURT_BY_ENTITY)
+                && tactical(brain.getMemory(MemoryModuleType.HURT_BY_ENTITY).orElse(null)))
+            brain.eraseMemory(MemoryModuleType.HURT_BY_ENTITY);
+        boolean staleMemory = brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET)
+                && tactical(brain.getMemory(MemoryModuleType.ATTACK_TARGET).orElse(null));
+        if (staleMemory) brain.eraseMemory(MemoryModuleType.ATTACK_TARGET);
+        boolean staleGoal = tactical(mob.getTarget());
+        if (staleGoal) mob.setTarget(null);
+        if ((staleGoal || staleMemory) && mob.getTarget() == null && !brain.hasMemoryValue(MemoryModuleType.ATTACK_TARGET))
+            mob.getNavigation().stop();
+    }
+
+    private static boolean blockReinforcement(ServerLevel level, Mob mob, MobSpawnType type, double x, double y, double z) {
+        if (type != MobSpawnType.REINFORCEMENT || !TacticalConfig.SPEC.isLoaded()) return false;
+        int radius = TacticalConfig.MONSTER_SPAWN_SUPPRESSION_RADIUS.get();
+        return MonsterDefensePolicy.blockSpawn(type, TacticalConfig.BLOCK_MONSTER_REINFORCEMENTS.get(),
+                mob.getClass(), tactical(mob), radius, () -> level.getEntitiesOfClass(Pillager.class,
+                        new net.minecraft.world.phys.AABB(x, y, z, x, y, z).inflate(radius + .001),
+                        p -> tactical(p) && p.isAlive() && !p.isRemoved() && !p.isSpectator()).stream()
+                        .mapToDouble(p -> p.distanceToSqr(x, y, z)));
+    }
+
+    // Zombie.hurt can reach finalizeSpawn directly, without the natural-spawner PositionCheck.
+    @SubscribeEvent(priority = EventPriority.LOWEST, receiveCanceled = true)
+    public static void suppressReinforcement(FinalizeSpawnEvent event) {
+        if (event.getLevel() instanceof ServerLevel level && blockReinforcement(level, event.getEntity(),
+                event.getSpawnType(), event.getX(), event.getY(), event.getZ())) {
+            event.setSpawnCancelled(true);
+            event.setCanceled(true);
+        }
+    }
+
     @SubscribeEvent(priority = EventPriority.LOWEST)
     public static void suppressNaturalMonsters(PositionCheck event) {
+        if (event.getLevel() instanceof ServerLevel server && blockReinforcement(server, event.getEntity(),
+                event.getSpawnType(), event.getX(), event.getY(), event.getZ())) {
+            event.setResult(PositionCheck.Result.FAIL);
+            return;
+        }
         if (!(event.getLevel() instanceof ServerLevel level) || event.getResult() != PositionCheck.Result.DEFAULT
                 || !TacticalConfig.SPEC.isLoaded()) return;
         var mob = event.getEntity();
