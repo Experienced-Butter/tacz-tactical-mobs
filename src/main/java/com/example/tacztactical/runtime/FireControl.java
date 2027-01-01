@@ -392,6 +392,8 @@ final class FireControl {
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, maximum, e.environment));
         switch (result) {
             case SUCCESS -> {
+                if (personal == null && !ShortRangePolicy.shortGun(m.role))
+                    e.shortRange.fired(e, m, target.getUUID(), p.getMainHandItem(), now);
                 m.shots++;
                 m.burst++;
                 m.lastFailure = null;
@@ -488,6 +490,12 @@ final class FireControl {
         boolean suppress = true;
         var outcome = outcome(result, m.burst + 1, burstLimit(m.role, suppress, Integer.MAX_VALUE, e.environment));
         if (result == TaczGunAdapter.Shot.SUCCESS) {
+            // Long-gun area fire can hit a wall. Only a clear, current focus lane is evidence for local handoff.
+            if (!directional && !ShortRangePolicy.shortGun(m.role) && !e.phase.currentPlan(e)
+                    && e.lastSeen != null && ShortRangePolicy.fresh(now, e.seenAt, 20)
+                    && aimPoint.distanceToSqr(e.lastSeen.add(0, 1, 0)) <= 1
+                    && clearDirection(aimPoint, end, ray -> laneFrom(level, e, p, start, ray)))
+                e.shortRange.fired(e, m, e.target, p.getMainHandItem(), now);
             m.shots++;
             m.burst++;
             m.lastFailure = null;

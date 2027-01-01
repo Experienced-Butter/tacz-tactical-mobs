@@ -2,6 +2,7 @@ package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.MovementState;
 import com.example.tacztactical.core.OrderType;
+import com.example.tacztactical.core.SquadCoordinationPolicy;
 import com.example.tacztactical.core.TacticAdvisor;
 import com.example.tacztactical.core.team.EngagementBand;
 import com.example.tacztactical.core.team.ShortRangePolicy;
@@ -13,35 +14,69 @@ import net.minecraft.world.entity.monster.Pillager;
 import net.minecraft.world.level.pathfinder.Path;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.HashMap;
 import java.util.Map;
+import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.function.Function;
 
 /** Server-thread local fallback. Never grants a team lease, reports a shot, or resolves a hidden enemy. */
 final class ShortRangeCombat {
-    private long sampled = -1;
-    private boolean supported;
+    private final SupportWindow window = new SupportWindow();
+    private boolean expired;
 
-    // Freeze one physical support verdict for all short guns this tick, including unlinked survivors.
-    private boolean support(ServerLevel level, Encounter e, long now) {
-        if (sampled == now) return supported;
-        sampled = now;
-        supported = false;
-        if (e.lastSeen == null) return false;
+    // Called only from the physical SUCCESS branches, never from aim, warning or a team assignment.
+    void fired(Encounter e, Encounter.Member m, UUID target, Object hand, long now) {
+        if (target != null && target.equals(e.target) && !e.phase.currentPlan(e)) window.fired(now, target, m.id, hand);
+    }
+
+    // A report is a probe endpoint, NOT an aim order. Never resolve a candidate or sample hidden coordinates.
+    private Map<UUID, SupportWindow.Sample> observe(ServerLevel level, Encounter e, long now, Vec3 point) {
+        var samples = new HashMap<UUID, SupportWindow.Sample>();
         for (var member : e.members.values()) {
             if (ShortRangePolicy.shortGun(member.role)) continue;
             var ally = SquadManager.loaded(level, e, member.id);
             if (ally == null || !ally.isAlive() || ally.isNoAi()) continue;
             var gun = TaczGunAdapter.snapshot(ally).orElse(null);
+            if (gun == null || gun.magazine() < 0 || gun.magazine() > gun.capacity()) continue;
             double range = FireControl.range(member.role, e.environment);
             double distance = ally.getEyePosition().distanceTo(e.lastSeen);
-            if (gun != null && gun.magazine() >= 0 && gun.magazine() <= gun.capacity()
-                    && ShortRangePolicy.effectiveSupport(member.role, Perception.classify(gun.gunId().toString()),
-                    TeamPhaseDirector.fit(ally), gun.capacity(), gun.loadedRounds(), distance, range)) {
-                supported = true;
-                break;
+            String id = gun.gunId().toString();
+            var actual = Perception.classify(id);
+            boolean fit = TeamPhaseDirector.fit(ally);
+            SupportWindow.State state;
+            if (gun.loadedRounds() == 0 && gun.reloading() && fit && gun.capacity() > 0 && distance <= range
+                    && member.role != com.example.tacztactical.core.Role.BOUNTY_HUNTER
+                    && actual != null && actual != com.example.tacztactical.core.WeaponCategory.CLOSE)
+                state = SupportWindow.State.EMPTY_RELOAD;
+            else if (!ShortRangePolicy.effectiveSupport(member.role, actual, fit, gun.capacity(), gun.loadedRounds(), distance, range))
+                continue;
+            else if (!ShortRangePolicy.fresh(now, e.seenAt, 20)) state = SupportWindow.State.UNKNOWN;
+            else if (!TeamPhaseDirector.ready(member, ally, gun, now) || !member.movement.canShoot()
+                    || member.reloadStarted >= 0) state = SupportWindow.State.BUSY;
+            else {
+                var eye = ally.getEyePosition();
+                var reason = new P0Diagnostics.Lane[1];
+                boolean clear = eye.distanceTo(point) <= range
+                        && FireControl.laneFrom(level, e, ally, eye, point, value -> reason[0] = value);
+                state = clear ? SupportWindow.State.LANE : reason[0] == P0Diagnostics.Lane.UNLOADED
+                        ? SupportWindow.State.UNKNOWN : SupportWindow.State.BLOCKED;
             }
+            samples.put(member.id, new SupportWindow.Sample(id, ally.getMainHandItem(), state));
         }
-        return supported;
+        return samples;
+    }
+
+    ShortRangePolicy.Authority owner(Encounter e, Encounter.Member m, long now, boolean fit, boolean present,
+                                     boolean formal, boolean commanded,
+                                     Function<Vec3, Map<UUID, SupportWindow.Sample>> read) {
+        if (!present || formal || e.lastSeen == null) window.reset();
+        if (!fit || !present || formal || e.lastSeen == null)
+            return ShortRangePolicy.authority(m.role, fit, present, formal, false);
+        var verdict = window.sample(now, e.captain, e.target, e.members.keySet(), () -> read.apply(e.lastSeen.add(0, 1, 0)));
+        // A linked generic command outside the phase director retains its original nominal-support behaviour.
+        boolean supported = verdict != SupportWindow.Verdict.NONE && (commanded || verdict != SupportWindow.Verdict.EXPIRED);
+        return ShortRangePolicy.authority(m.role, fit, true, false, supported);
     }
 
     // Runtime only. A replaced terrain order or vanilla path belongs to the new controller.
@@ -119,8 +154,15 @@ final class ShortRangeCombat {
         var captain = e.captain == null ? null : SquadManager.loaded(level, e, e.captain);
         boolean present = captain != null && captain.isAlive() && e.members.containsKey(e.captain)
                 && e.members.get(e.captain).role == com.example.tacztactical.core.Role.CAPTAIN;
-        var owner = ShortRangePolicy.authority(m.role, TeamPhaseDirector.fit(p), present,
-                e.phase.currentPlan(e), present && support(level, e, now));
+        boolean commanded = !managed && present && e.command != null && e.command.canStart(now, true,
+                SquadCoordinationPolicy.inCommandRange(true, captain.distanceToSqr(p)));
+        var owner = owner(e, m, now, TeamPhaseDirector.fit(p), present, e.phase.currentPlan(e), commanded,
+                point -> observe(level, e, now, point));
+        if (!commanded && expired != (window.verdict() == SupportWindow.Verdict.EXPIRED)) {
+            expired = !expired;
+            TacticalTrace.log(level, e, m, "SHORT_RANGE_SUPPORT", "focus", e.target,
+                    "reason", window.verdict(), "graceTicks", SupportWindow.GRACE);
+        }
         if (owner == ShortRangePolicy.Authority.DEFER
                 || owner == ShortRangePolicy.Authority.SUPPORTED && m.shortMode != Mode.TEAM) return release(m, p);
         var leg = legs.get(m);

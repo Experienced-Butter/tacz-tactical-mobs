@@ -262,7 +262,7 @@ final class TeamPhaseDirector {
     static boolean operable(Encounter.Member m, TaczGunAdapter.State g) {
         return ammo(g) && !m.needsDraw && !g.reloading() && !g.bolting() && !g.needsBolt() && g.drawCooldownMs() <= 0;
     }
-    private static boolean ready(Encounter.Member m, Pillager p, TaczGunAdapter.State g, long now) {
+    static boolean ready(Encounter.Member m, Pillager p, TaczGunAdapter.State g, long now) {
         return operable(m, g) && fit(p) && g.canFire() && !p.isSprinting() && g.shootCooldownMs() <= 0
                 && now >= m.nextShot && now >= m.relocateUntil;
     }
