@@ -62,7 +62,35 @@ final class Perception {
         boolean idle = e.target == null;
         LivingEntity enemy = CombatTarget.resolve(level, e);
         double range = scanRange(e.arena, m.role, false);
-        if (idle || !visible(level, e, mob, enemy, range)) {
+        boolean visibleLock = !idle && visible(level, e, mob, enemy, range);
+        boolean teamSight = e.lastSeen != null && e.seenAt >= 0 && now >= e.seenAt && now - e.seenAt < 30;
+        // A continuously refreshed team report must not starve a different observer who
+        // cannot personally see that target. Use only the report for proximity in that case.
+        if (!idle && e.arena && !e.playerMode() && e.rival != null && e.state == CombatState.ENGAGED
+                && IndependentSight.mayInspect(visibleLock, e.captain == null, teamSight,
+                    visibleLock ? FocusPolicy.immediateThreat(mob.distanceTo(enemy))
+                            : teamSight && FocusPolicy.immediateThreat(mob.position().distanceTo(e.lastSeen)))
+                && e.phase.canSearchAlternate(level, e, m, mob, now)) {
+            var roster = CombatTarget.candidates(level, e);
+            int fireRange = FireControl.range(m.role, e.environment);
+            double searchRange = Math.min(range, fireRange);
+            double sightSquared = range * range;
+            var look = mob.getViewVector(1F);
+            int index = StalledFocusRecovery.alternate(roster, m.candidateCursor, enemy,
+                    c -> inView(look, c.getEyePosition().subtract(mob.getEyePosition()))
+                            && visible(level, e, mob, c, searchRange)
+                            && mob.distanceToSqr(c) <= sightSquared * visibility(level, c),
+                    c -> FireControl.visiblePoint(level, e, mob, c.getBoundingBox(), fireRange, null) != null);
+            if (!roster.isEmpty()) m.candidateCursor = (m.candidateCursor + Math.min(4, roster.size())) % roster.size();
+            if (index >= 0) {
+                var replacement = roster.get(index);
+                TacticalTrace.log(level, e, m, "ARENA_FOCUS_RECOVERY", "previous", TacticalTrace.code(e.target),
+                        "next", TacticalTrace.code(replacement.getUUID()), "range", fireRange, "visibleLock", visibleLock);
+                observe(level, e, m, mob, replacement, now);
+                return;
+            }
+        }
+        if (!visibleLock) {
             m.sight = null;
             if (!idle && (e.playerMode() || (e.lastSeen != null && now - e.seenAt < 30))) return;
             range = scanRange(e.arena, m.role, idle);
@@ -101,28 +129,6 @@ final class Perception {
                 return;
             }
             if (enemy instanceof Pillager p) e.rival = SquadManager.get(level).owner(p).id;
-        } else if (e.arena && !e.playerMode() && e.rival != null && e.state == CombatState.ENGAGED
-                && !FocusPolicy.immediateThreat(mob.distanceTo(enemy)) && e.phase.canSearchAlternate(level, e, m, mob, now)) {
-            // Sight range can exceed weapon range, and seeing through allies is not a safe shot.
-            // Reacquire only from this observer's actual view, never from roster coordinates alone.
-            var roster = CombatTarget.candidates(level, e);
-            int fireRange = FireControl.range(m.role, e.environment);
-            double searchRange = Math.min(range, fireRange);
-            double sightSquared = range * range;
-            var look = mob.getViewVector(1F);
-            int index = StalledFocusRecovery.alternate(roster, m.candidateCursor, enemy,
-                    c -> inView(look, c.getEyePosition().subtract(mob.getEyePosition()))
-                            && visible(level, e, mob, c, searchRange)
-                            && mob.distanceToSqr(c) <= sightSquared * visibility(level, c),
-                    c -> FireControl.visiblePoint(level, e, mob, c.getBoundingBox(), fireRange, null) != null);
-            if (!roster.isEmpty()) m.candidateCursor = (m.candidateCursor + Math.min(4, roster.size())) % roster.size();
-            if (index >= 0) {
-                var replacement = roster.get(index);
-                TacticalTrace.log(level, e, m, "ARENA_FOCUS_RECOVERY", "previous", TacticalTrace.code(e.target),
-                        "next", TacticalTrace.code(replacement.getUUID()), "range", fireRange);
-                observe(level, e, m, mob, replacement, now);
-                return;
-            }
         }
         if (!idle && e.arena && enemy.getUUID() != null && !enemy.getUUID().equals(e.target)
                 && CombatTarget.resolve(level, e) != null

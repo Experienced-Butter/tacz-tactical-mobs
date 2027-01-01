@@ -165,8 +165,16 @@ final class TeamPhaseDirector {
                 && e.members.values().stream().noneMatch(a -> a.peek != null || a.reloadStarted >= 0);
         if (!stalledFocus.probe(e.target, m.id, e.shots(), free, now) || busyRecovery(m, now)) return false;
         var g = TaczGunAdapter.snapshot(p).orElse(null);
-        return ready(m, p, g, now) && g.loadedRounds() > 0 && (!m.role.needsWarningShot() || m.warned)
-                && !direct(level, e, m, p) && pressure(level, e, m, p, now) == null;
+        if (!ready(m, p, g, now) || g.loadedRounds() == 0 || m.role.needsWarningShot() && !m.warned) return false;
+        boolean autonomous = e.captain == null;
+        var lanes = autonomous && TacticalTrace.enabled() ? new Lanes() : null;
+        boolean clear = direct(level, e, m, p, lanes == null ? null : lanes::direct);
+        boolean area = !clear && pressure(level, e, m, p, now, lanes == null ? null : lanes::area) != null;
+        boolean search = IndependentSight.canRetarget(autonomous, clear, area);
+        if (lanes != null) TacticalTrace.log(level, e, m, "ARENA_LOCAL_LANE", "focus", TacticalTrace.code(e.target),
+                "direct", lanes.direct, "center", lanes.center, "upper", lanes.upper, "area", lanes.area,
+                "search", search, "rounds", g.loadedRounds(), "range", FireControl.range(m.role, e.environment));
+        return search;
     }
     boolean canPeek(UUID id) { return localRecovery() && !evading.contains(id) && !exposing(id); }
     private Assignment order(UUID id) { return plan == null ? null : plan.assignments().get(id.toString()); }

@@ -269,6 +269,11 @@ final class FireControl {
         return upperReason == P0Diagnostics.Lane.PASS ? upper : null;
     }
 
+    private static boolean bodyPoint(Encounter e, Encounter.Member m) {
+        return e.arena && (e.phase.aimed(m.id) || IndependentSight.useBodyPoint(true, e.playerMode(),
+                e.captain == null, e.phase.localRecovery(), m.peek != null, m.role, m.warned));
+    }
+
     /** Acquire a fresh, real sight sample at the peek. A squad report alone never grants fire. */
     static boolean clearShot(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         var target = CombatTarget.resolve(level, e);
@@ -277,7 +282,7 @@ final class FireControl {
         if (!target.getUUID().equals(e.target) || m.sight == null || m.sightAt != now) return false;
         e.cover.remember(e.target, CoverCoordinator.point(target.getEyePosition()), now);
         if (e.arena) e.phase.observe(m, e.target, now);
-        if (e.arena && e.phase.aimed(m.id)) {
+        if (bodyPoint(e, m)) {
             var point = visiblePoint(level, e, p, target.getBoundingBox(), range(m.role, e.environment), null);
             if (point == null) return false;
             m.sight = point;
@@ -313,7 +318,7 @@ final class FireControl {
         LivingEntity target = CombatTarget.resolve(level, e);
         if (!Perception.visible(level, e, p, target, range(m.role, e.environment))) return Outcome.END;
         Vec3 point = target.getBoundingBox().getCenter();
-        if (e.arena && e.phase.aimed(m.id)) {
+        if (bodyPoint(e, m)) {
             if (m.sightAt != now || !target.getBoundingBox().contains(m.sight)
                     || p.getEyePosition().distanceTo(m.sight) > range(m.role, e.environment)
                     || !lane(level, e, p, m.sight)) return Outcome.WAIT;
