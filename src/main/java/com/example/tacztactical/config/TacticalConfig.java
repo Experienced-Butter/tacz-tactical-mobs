@@ -27,6 +27,7 @@ public final class TacticalConfig {
     public static final ModConfigSpec.DoubleValue DOCTRINE_OVERWATCH_WEIGHT;
     public static final ModConfigSpec.IntValue ARENA_MAX_MATCH_TICKS;
     public static final ModConfigSpec.IntValue ARENA_COUNTDOWN_TICKS;
+    public static final ModConfigSpec.BooleanValue ENABLE_TEAM_WITHDRAWAL;
     public static final ModConfigSpec.DoubleValue NEAR_MISS_PEEK_PENALTY_TICKS;
 
     static {
@@ -63,6 +64,9 @@ public final class TacticalConfig {
                         "Any positive-combat-damage exchange with a player disables this deadline for that match; elimination/withdrawal still apply.")
                 .defineInRange("arenaMaxMatchTicks", ArenaRules.DEFAULT_MONSTER_LIMIT_TICKS, 100, 72_000);
         ARENA_COUNTDOWN_TICKS = builder.defineInRange("arenaCountdownTicks", 30, 1, 1200);
+        ENABLE_TEAM_WITHDRAWAL = builder.comment(
+                        "Allow a squad to abandon combat with WITHDRAW_TEAM. Disable on test servers so fights resolve by combat rather than early retreat; individual wounded withdrawal is separate.")
+                .define("enableTeamWithdrawal", true);
         NEAR_MISS_PEEK_PENALTY_TICKS = builder.comment(
                         "Extra hesitation ticks applied to a squad member's next cover peek per accumulated near-miss bullet.",
                         "Several bullets add pressure; pressure decays each tick. Set 0 to disable near-miss influence.")

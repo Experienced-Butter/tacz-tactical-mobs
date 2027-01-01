@@ -1,6 +1,7 @@
 package com.example.tacztactical.runtime;
 
 import com.example.tacztactical.core.BeliefField;
+import com.example.tacztactical.config.TacticalConfig;
 import com.example.tacztactical.core.CombatState;
 import com.example.tacztactical.core.CommandState;
 import com.example.tacztactical.core.MovementState;
@@ -31,6 +32,14 @@ import java.util.function.ToDoubleFunction;
 
 final class SquadTactics {
     private SquadTactics() {}
+
+    static boolean allowWithdrawal(Decision decision, boolean configured) {
+        return decision != Decision.WITHDRAW_TEAM || configured;
+    }
+
+    static boolean teamWithdrawalEnabled() {
+        return !TacticalConfig.SPEC.isLoaded() || TacticalConfig.ENABLE_TEAM_WITHDRAWAL.get();
+    }
 
     static boolean reviewDue(Encounter e, long now) {
         return e.captain != null && now >= e.holdUntil && (e.proposedRear != null || now == e.nextOrder
@@ -159,7 +168,8 @@ final class SquadTactics {
         Enemy enemy = enemyForce(level, e);
         // Probe demand before paying for pathfinding. No order is issued until every route is checked.
         var potential = review.recommend(enemy, true);
-        if (potential.decision() == Decision.WITHDRAW_TEAM) {
+        if (potential.decision() == Decision.WITHDRAW_TEAM
+                && allowWithdrawal(potential.decision(), teamWithdrawalEnabled())) {
             if (e.proposedRear == null) {
                 e.proposedRear = surface(level, e.anchor.add(away(e.anchor, contact).scale(14)));
                 e.checkedRoutes = 0;
