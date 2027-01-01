@@ -1,6 +1,7 @@
 package com.example.tacztactical.core.doctrine;
 
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCapacity;
 import com.example.tacztactical.core.SquadPlanner;
 import com.example.tacztactical.core.SquadPlanner.Terrain;
 
@@ -45,6 +46,38 @@ public final class DoctrinePlanner {
             members.set(i, regularRole(profile, regular, site.coveredApproach(), random));
         }
         return List.copyOf(members);
+    }
+
+    /** Mode-aware strategy entry point; legacy callers retain the original tier-clamped behavior. */
+    public static List<Role> plan(SquadCapacity capacity, TacticalDoctrine doctrine, int players,
+                                  int requestedSize, Terrain terrain, RandomGenerator random) {
+        if (capacity == null || capacity == SquadCapacity.LEGACY) {
+            return plan(doctrine, players, requestedSize, terrain, random);
+        }
+        if (players <= 0) return List.of();
+        if (requestedSize < 1 || requestedSize > capacity.maximum()) {
+            throw new IllegalArgumentException("Large-battle squad size must be in 1.."
+                    + capacity.maximum() + ": " + requestedSize);
+        }
+        Terrain site = terrain == null ? Terrain.UNKNOWN : terrain;
+        DoctrineProfile profile = DoctrineCatalog.profile(doctrine);
+        // The profile selects the first expert slot, while terrain gates whether that slot exists.
+        var members = new ArrayList<>(SquadPlanner.plan(capacity, requestedSize, site, profile.specialPreference()));
+        int regular = 0;
+        for (int i = 0; i < members.size(); i++) {
+            Role role = members.get(i);
+            if (role == CAPTAIN || role.isSpecial()) continue;
+            ++regular;
+            if (regular <= 2) continue;
+            members.set(i, regularRole(profile, regular, site.coveredApproach(), random));
+        }
+        return List.copyOf(members);
+    }
+
+    /** Explicit large-battle alias for callers that do not need to name the capacity enum. */
+    public static List<Role> planLargeBattle(TacticalDoctrine doctrine, int requestedSize,
+                                             Terrain terrain, RandomGenerator random) {
+        return plan(SquadCapacity.LARGE_BATTLE, doctrine, requestedSize, requestedSize, terrain, random);
     }
 
     private static Role regularRole(DoctrineProfile profile, int slot, boolean cover, RandomGenerator random) {

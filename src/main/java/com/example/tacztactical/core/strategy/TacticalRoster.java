@@ -1,6 +1,7 @@
 package com.example.tacztactical.core.strategy;
 
 import com.example.tacztactical.core.Role;
+import com.example.tacztactical.core.SquadCapacity;
 import com.example.tacztactical.core.SquadPlanner;
 import com.example.tacztactical.core.WeaponCategory;
 import com.example.tacztactical.core.doctrine.DoctrinePlanner;
@@ -28,8 +29,37 @@ public final class TacticalRoster {
         return adaptForLargeBattle(DoctrinePlanner.plan(doctrine, players, requestedSize, random), env);
     }
 
+    /** Mode-aware arena entry point. Legacy delegates to the unchanged seven-member path. */
+    public static List<Role> adaptForLargeBattle(SquadCapacity capacity, TacticalDoctrine doctrine,
+                                                 int players, int requestedSize, BattleEnvironment env,
+                                                 RandomGenerator random) {
+        if (capacity == null || capacity == SquadCapacity.LEGACY) {
+            return adaptForLargeBattle(doctrine, players, requestedSize, env, random);
+        }
+        List<Role> template = DoctrinePlanner.plan(capacity, doctrine, players, requestedSize,
+                toTerrain(env), random);
+        return adaptForLargeBattle(capacity, template, env);
+    }
+
+    /** Mode-aware generic entry point. Large rosters preserve explicit role multisets. */
+    public static List<Role> adapt(SquadCapacity capacity, List<Role> template, BattleEnvironment env) {
+        if (capacity == null || capacity == SquadCapacity.LEGACY) return adapt(template, env);
+        return validateLargeBattleTemplate(template);
+    }
+
+    /** Explicit-template arena entry point; LARGE_BATTLE never rewrites expert slots. */
+    public static List<Role> adaptForLargeBattle(SquadCapacity capacity, List<Role> template,
+                                                 BattleEnvironment env) {
+        if (capacity == null || capacity == SquadCapacity.LEGACY) return adaptForLargeBattle(template, env);
+        return validateLargeBattleTemplate(template);
+    }
+
     /** Reserve one gunner at deployment, even in dense cover. Decide by actual, not requested, size. */
     public static List<Role> adaptForLargeBattle(List<Role> template, BattleEnvironment env) {
+        return adaptLegacyLargeBattle(template, env);
+    }
+
+    private static List<Role> adaptLegacyLargeBattle(List<Role> template, BattleEnvironment env) {
         if (template.size() <= 5) return adapt(template, env);
 
         // Reuse validation and captain selection without the legacy terrain conversion of MG slots.
@@ -61,6 +91,32 @@ public final class TacticalRoster {
             if (!flexible.contains(ASSAULTER)) flexible.set(flexible.lastIndexOf(SHOTGUNNER), ASSAULTER);
         }
         return List.copyOf(roles);
+    }
+
+    private static List<Role> validateLargeBattleTemplate(List<Role> template) {
+        if (template == null || template.isEmpty() || template.size() > SquadCapacity.LARGE_BATTLE.maximum()) {
+            throw new IllegalArgumentException("Expected a 1..12 large-battle template");
+        }
+        int captains = 0;
+        for (Role role : template) {
+            if (role == null || role == BOUNTY_HUNTER) {
+                throw new IllegalArgumentException("Large-battle templates cannot contain null or BOUNTY_HUNTER");
+            }
+            if (role == CAPTAIN) captains++;
+        }
+        if (captains != 1) {
+            throw new IllegalArgumentException("Large-battle templates require exactly one CAPTAIN");
+        }
+        return List.copyOf(template);
+    }
+
+    private static SquadPlanner.Terrain toTerrain(BattleEnvironment env) {
+        if (env == null) return SquadPlanner.Terrain.UNKNOWN;
+        return switch (env.kind()) {
+            case OPEN -> new SquadPlanner.Terrain(false, true, env.reliableLane());
+            case BROKEN -> new SquadPlanner.Terrain(true, true, env.reliableLane());
+            case CLOSE -> new SquadPlanner.Terrain(true, false, env.reliableLane());
+        };
     }
 
     private static int gunnerSlot(List<Role> flexible) {
