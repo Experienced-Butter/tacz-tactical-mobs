@@ -59,6 +59,28 @@ class PeripheralWatchTest {
         assertFalse(OverwatchOpportunity.spare(0, 30));
     }
 
+    @Test void turnedWatchKeepsExitHysteresisWithoutLendingItToNewOrSideContacts() {
+        var edge = new Sample(12, 96, true);
+        var turned = new Contact(SIDE, new Sample(12.1, 100), edge, true);
+        var side = new Contact(SIDE, new Sample(12.1, 100, true), edge, true);
+        assertEquals(SIDE, OverwatchOpportunity.close(100, 42, FAR, SIDE, 96, List.of(turned)));
+        assertNull(OverwatchOpportunity.close(100, 42, FAR, null, 96, List.of(turned)));
+        assertNull(OverwatchOpportunity.close(100, 42, FAR, SIDE, 96, List.of(side)));
+        assertNull(OverwatchOpportunity.close(100, 12, FAR, SIDE, 96, List.of(turned)));
+        assertNull(OverwatchOpportunity.choose(100, 42, SIDE, List.of(turned)));
+        assertNull(OverwatchOpportunity.close(100, 42, FAR, SIDE, 96,
+                List.of(new Contact(SIDE, new Sample(26.1, 100), edge, true))));
+    }
+
+    @Test void pitchCannotRevealTheRearDespitePositiveThreeDimensionalDotProduct() {
+        var up = new Vec3(0, .8, .6);
+        var behind = new Vec3(7, 3, -1);
+        assertTrue(up.dot(behind) > 0);
+        assertFalse(Perception.inView(up, behind));
+        assertFalse(OverwatchOpportunity.peripheral(90, up, behind, behind.lengthSqr()));
+        assertFalse(OverwatchOpportunity.peripheral(90, new Vec3(0, 1, 0), behind, behind.lengthSqr()));
+    }
+
     @Test void heldSightDoesNotOscillateOrSurviveLostLane() {
         var rival = new Contact(new UUID(0, 2), new Sample(5, 100, true), new Sample(6, 96, true), true);
         assertEquals(SIDE, OverwatchOpportunity.close(100, 42, FAR, SIDE, 98, List.of(rival, VERIFIED)));

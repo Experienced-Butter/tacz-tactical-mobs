@@ -87,7 +87,10 @@ final class OverwatchOpportunity {
                       List<ThreatPriority.Contact> contacts) {
         if (focus == null || !focus.fresh(now)) return null;
         var verified = contacts.stream().filter(c -> c.eligible(now, range)
-                && (!peripheralSample(c) || focus.distance() > PERIPHERAL_RANGE && c.sight().distance() <= PERIPHERAL_RANGE)
+                // Once turned, a continuous normal sight uses the usual exit hysteresis. A past
+                // side sample must not qualify a *new* distant contact or extend side vision.
+                && (!peripheralSample(c) || focus.distance() > PERIPHERAL_RANGE && c.sight().distance() <= PERIPHERAL_RANGE
+                    || !c.sight().peripheral() && c.id().equals(closeHeld) && since >= 0 && since <= now)
                 && (c.id().equals(closeHeld) || c.confirmed(now) && c.earlier().distance() <= range)).toList();
         return ThreatPriority.choose(now, range, focus, closeHeld, since, verified);
     }
