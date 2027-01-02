@@ -202,6 +202,17 @@ final class WoundedCombat {
 
     final WoundedReserve reserve = new WoundedReserve();
 
+    // Physical prone is not a suppression order. A precision defender needs a current body
+    // point, not a reported area whose reserve can never open at typical sniper distances.
+    static boolean areaRole(Role role, boolean low, boolean warned) {
+        return low && role != Role.SNIPER && (!role.needsWarningShot() || warned);
+    }
+
+    static boolean directAim(Mode mode, boolean visible, long settledTicks) {
+        return visible && (mode == Mode.LAST_STAND
+                || (mode == Mode.REAR_SUPPRESS || mode == Mode.STRANDED) && settledTicks >= 20);
+    }
+
     private void defend(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!Objects.equals(focus, e.target)) { focus = e.target; m.aimSince = -1; m.burst = 0; }
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
@@ -228,7 +239,7 @@ final class WoundedCombat {
         double range = WoundedPolicy.envelope(Perception.classify(m.weapon), FireControl.range(m.role, e.environment));
         boolean low = OpenProne.active(p);
         // If the physical posture is unsafe, degrade to a visible-only role shot, never fake prone.
-        boolean suppress = defending() && low && (!m.role.needsWarningShot() || m.warned);
+        boolean suppress = defending() && areaRole(m.role, low, m.warned);
         Vec3 incoming = rear() ? report(e, now) : null;
         var target = CombatTarget.resolve(level, e);
         double envelope = suppress ? Perception.scanRange(e.arena, m.role, false) : range;
@@ -245,7 +256,9 @@ final class WoundedCombat {
         if (fresh) report = new Vec3(eye.x(), eye.y(), eye.z());
         if (!visible && (suppress || rear())) point = report;
         if (point != null) p.getLookControl().setLookAt(point.x, point.y, point.z, 30F, 25F);
-        boolean aim = point != null && (suppress || visible && (!rear() || now - settled >= 20));
+        boolean aim = point != null && (suppress || directAim(mode, visible, now - settled));
+        if (aim && low && m.role == Role.SNIPER && point.distanceTo(p.getEyePosition()) > 16
+                && (e.reactingToFirstContact(now) || e.withdrawing())) aim = false;
         if (m.aiming != gun.aiming()) m.aiming = gun.aiming();
         GunnerBrain.stance(m, p, aim, false);
         if (!aim || !m.aiming || !gun.aiming()) { m.aimSince = -1; return; }

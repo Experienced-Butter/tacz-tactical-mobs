@@ -356,9 +356,10 @@ final class ShortRangeCombat {
             return false;
         }
         var post = posts.computeIfAbsent(m, ignored -> new ForwardHold());
+        var recent = rejected.get(m);
         var goal = post.choose(level, e, m, p, now, report, band.outer(), Math.max(range, areaRange),
                 pivot -> supportedAtPivot(level, e, m, pivot, report.point(), now),
-                point -> unclaimed(m, point, now));
+                point -> (recent == null || recent.allows(p.position(), point, now)) && unclaimed(m, point, now));
         if (goal == null && !post.assigned(now)) return false;
         OpenProne.release(p);
         m.nextMove = now;
@@ -413,6 +414,30 @@ final class ShortRangeCombat {
             return true;
         }
         return false;
+    }
+
+    // Keep negative route evidence separate from the short-lived post/lease. It can only
+    // remove a candidate, never make a path reachable or claim a station for someone else.
+    private final java.util.Map<Encounter.Member, RejectedBounds> rejected = new java.util.WeakHashMap<>();
+
+    static final class RejectedBounds {
+        private final java.util.LinkedHashMap<BlockPos, Long> until = new java.util.LinkedHashMap<>();
+        private Vec3 origin;
+
+        void record(Vec3 here, Vec3 goal, long now) {
+            if (origin == null || here.distanceToSqr(origin) >= 4) {
+                origin = here;
+                until.clear();
+            }
+            until.values().removeIf(expiry -> now >= expiry);
+            until.putLast(BlockPos.containing(goal), now + 48);
+            if (until.size() > 6) until.pollFirstEntry();
+        }
+
+        boolean allows(Vec3 here, Vec3 goal, long now) {
+            return origin == null || here.distanceToSqr(origin) >= 4
+                    || now >= until.getOrDefault(BlockPos.containing(goal), Long.MIN_VALUE);
+        }
     }
 
     private boolean unclaimed(Encounter.Member self, Vec3 goal, long now) {
@@ -592,7 +617,9 @@ final class ShortRangeCombat {
         if (opening && (m.needsDraw || m.reloadStarted >= 0 || !TeamPhaseDirector.fit(p)
                 || ForwardHold.crossing(level, e, p, report.point()) && !ForwardHold.accompanied(level, e, m, p, report.point())))
             return false;
-        java.util.function.Predicate<Foot> free = f -> unclaimed(m, CoverField.center(f), now)
+        var recent = rejected.get(m);
+        java.util.function.Predicate<Foot> free = f -> (recent == null || recent.allows(p.position(), CoverField.center(f), now))
+                && unclaimed(m, CoverField.center(f), now)
                 && ForwardHold.available(level, e, m, p, field, f, now);
         java.util.function.Predicate<Foot> lane = f -> ForwardHold.lane(level, e, p, f, report.point(), range);
         var goal = opening ? post.beginOpening(field, e.target, p.position(), report, now, band.outer(), speed, free, lane)
@@ -628,6 +655,7 @@ final class ShortRangeCombat {
         OpenProne.release(p);
         var gait = post.gait(p.position());
         if (!toPost(level, e, m, p, now, goal, report, gait, speed)) {
+            rejected.computeIfAbsent(m, ignored -> new RejectedBounds()).record(p.position(), goal, now);
             post.failed(now);
             stop(m, p);
             TacticalTrace.log(level, e, m, "FORWARD_BRAKE", "reason", "route_rejected", "goal", goal);
