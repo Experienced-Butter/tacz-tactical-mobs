@@ -1,0 +1,21 @@
+# 多 MG 核查与实施记录（2027-01-02）
+
+- 核对 DSH 规则及项目节点交接协议。
+- 记录工作项，确认隔离分支 astra/multi-mg-live 基线 60147bd 干净。
+- 定位 machineGuns 实例、服务、射击、扫描调用。
+- 读协调器及 FieldReload 服务顺序，定位射界前置 veto。
+- 读 PersonalThreat 采样与二选门，区分个人候选和小队目标。
+- 读 SupportStation 选位、租约、重试与续租，定位稀疏 FIFO 缺口。
+- 检索四份 visible 日志的 MG 事件、换弹、目标与开火时序。
+- 核对 TeamPhaseDirector 的 defend、OPEN 授权与 FireControl 的实际射击回执。
+- 核对 ThreatPriority、OverwatchOpportunity 原选择器及 MachineGunCoordinatorTest 边界。
+- 落盘 01 分析：未将旧日志零事件当作新实现验收。
+- 前移明确安全窗口的 MG 决策，区分 OPEN 预约和真实换弹。
+- 增加独立软占用，复用同一批威胁与原选择器，区分首现和变化。
+- 修复稀疏 FIFO 跨租约过期，补充续租复核和候选/排队观测，落盘 02。
+- 新建 MultiMgLiveTest：11 个离线边界与场景，不修改基线测试。
+- 强制离线 test build 57 秒成功，7 项任务全部执行，exit 0。
+- 精确暂存四个 runtime 类及新测试并立即提交 2e9ec83。
+- 统计 XML 192/1215，0 失败/错误/跳过，旧 MG 14、新 MG 11；记录 jar 字节及 SHA-256。
+- 对照 SquadCommands 核实 custom、large 与 status/result 语法。
+- 归档 03、长局验收单、最终交接；未启动游戏、未推送。
