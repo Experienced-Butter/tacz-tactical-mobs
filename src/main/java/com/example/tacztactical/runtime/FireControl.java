@@ -39,6 +39,12 @@ final class FireControl {
                 "band", h.band(), "settleBonus", h.settleBonusTicks(), "deliberateSupport", h.deliberateSupport(m.role));
     }
 
+    static boolean optionalMgWindow(Encounter e, Encounter.Member m, int rounds, int capacity, boolean safeWindow) {
+        return rounds > 0 && MachineGunCoordinator.paired(e, m) && MachineGunCoordinator.free(e, m)
+                && FieldReload.required(rounds, capacity, safeWindow && m.burst == 0 && m.peek == null
+                && !e.phase.busyForReload(m.id), e.phase.needsFire(m.id), false);
+    }
+
     /** Service a real gun; do not overwrite the stack or fabricate a damage event. */
     static boolean service(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean safeWindow) {
         var state = TaczGunAdapter.snapshot(p).orElse(null);
@@ -55,6 +61,17 @@ final class FireControl {
             return false;
         }
         boolean empty = state.loadedRounds() == 0;
+        if (safeWindow && MachineGunCoordinator.paired(e, m)) {
+            boolean optional = optionalMgWindow(e, m, state.loadedRounds(), state.capacity(), true);
+            e.phase.machineGuns.trace(level, e, m, now, "MG_RELOAD_CHECK", "reason", empty ? "empty"
+                    : 3L * state.loadedRounds() >= state.capacity() ? "above_threshold" : optional ? "window" : "assigned");
+            // FieldReload vetoes a clear lane before startReload, and may lower the gun
+            // or begin a detour otherwise. Keep the last gun up BEFORE either happens.
+            if (optional && !e.paused() && !e.waiting() && !e.withdrawing() && !e.conflict.evacuating(m.id)
+                    && p.isAlive() && !p.isNoAi() && !p.isSprinting() && m.movement.canShoot()
+                    && TeamPhaseDirector.operable(m, state) && state.shootCooldownMs() <= 0 && TaczGunAdapter.unlocked(p)
+                    && e.phase.machineGuns.deferReload(level, e, m, p, now, state.loadedRounds())) return state.canFire();
+        }
         if (empty || (safeWindow && (long) state.loadedRounds() * 3 < state.capacity()
                 && (e.arena || m.role != Role.MACHINE_GUNNER))) {
             return !m.fieldReload.service(level, e, m, p, now, state, safeWindow) && !empty && state.canFire();

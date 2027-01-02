@@ -373,7 +373,13 @@ final class SupportStation {
             long retry = probes.getOrDefault(m.id, 0L);
             if (!permitted || now < retry) return false;
             boolean due = probeSlot(lease != null, now, m.slot, retryAt, retry);
-            if (!(MachineGunCoordinator.paired(e, m) ? turns.probe(m.id, now, due) : due)) return false;
+            if (MachineGunCoordinator.paired(e, m)) {
+                boolean granted = turns.probe(m.id, now, due);
+                if (due || lease != null && (now + m.slot) % 4 == 0)
+                    e.phase.machineGuns.trace(level, e, m, now, granted ? "MG_STATION_PROBE" : "MG_STATION_WAIT",
+                            "reason", granted ? "turn" : lease != null ? "lease" : "fifo");
+                if (!granted) return false;
+            } else if (!due) return false;
         }
         failure = permitted ? "member" : "duty";
         boolean moving = permitted && tryRun(level, e, m, p, now, available, continuing, backed);
@@ -448,6 +454,15 @@ final class SupportStation {
                 ? foot(p.blockPosition()).equals(lease.dest) && survey.shoulder(feet)
                 : lease.leg.mode != Mode.RELAY && lease.leg.mode != Mode.RECONTACT
                         || feet.distanceToSqr(CoverField.center(lease.dest)) <= .64);
+        if (continuing) {
+            Vec3 station = useful && !follow && atStation ? feet : CoverField.center(lease.dest);
+            String conflict = MachineGunCoordinator.renewedConflict(level, e, m, station, report);
+            if (conflict != null) {
+                failure = "mg_" + conflict;
+                e.phase.machineGuns.trace(level, e, m, now, "MG_STATION_RELEASE", "reason", conflict);
+                return false;
+            }
+        }
         if (useful && !follow && atStation) {
             if (continuing) {
                 failure = "occupancy";
@@ -466,10 +481,17 @@ final class SupportStation {
                     || mode == Mode.STALEMATE && !hasPartner(level, e, m, p, now)) return false;
             var peers = MachineGunCoordinator.peers(level, e, m, now);
             if (!peers.isEmpty() && peers.stream().noneMatch(MachineGunCoordinator.Peer::covering)
-                    && (!outside && survey.lane(eye) || FireControl.clearShot(level, e, m, p, now))) return false;
+                    && (!outside && survey.lane(eye) || FireControl.clearShot(level, e, m, p, now))) {
+                e.phase.machineGuns.trace(level, e, m, now, "MG_STATION_WAIT", "reason", "last_lane");
+                return false;
+            }
             Function<Vec3, Vec3> separated = proposed -> {
                 var goal = survey.ground(proposed);
-                return goal != null && Double.isFinite(MachineGunCoordinator.spacing(goal, report, peers)) ? goal : null;
+                if (goal == null || peers.isEmpty()) return goal;
+                String conflict = MachineGunCoordinator.conflict(goal, report, peers);
+                if (conflict == null) return goal;
+                e.phase.machineGuns.trace(level, e, m, now, "MG_STATION_REJECT", "reason", conflict);
+                return null;
             };
             retryAt = now + 4;
             probes.put(m.id, now + 16); // A blocked slot must not monopolise every four-tick survey.
@@ -479,7 +501,7 @@ final class SupportStation {
             Function<Vec3, Path> checked = goal -> remaining[0]-- > 0 ? survey.path(goal) : null;
             var route = late ? LateRangeRecovery.find(survey.field, feet, eye, report, range, limits,
                     separated, survey::lane, survey::path)
-                    : find(mode, feet, eye, report, range, limits, survey::ground, survey::shoulder,
+                    : find(mode, feet, eye, report, range, limits, separated, survey::shoulder,
                             survey::lane, checked, pivot, peers);
             // Same single lease and physical screen as the ordinary route. Never promote the
             // captain or a remembered contact, and never budget another MAX_PATHS attempts.

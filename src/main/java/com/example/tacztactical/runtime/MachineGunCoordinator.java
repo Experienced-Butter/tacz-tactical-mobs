@@ -18,8 +18,11 @@ final class MachineGunCoordinator {
     record Peer(UUID id, Vec3 feet, boolean servicing, boolean covering) {}
     private record Pulse(UUID focus, long tick) {}
     private final Map<UUID, Pulse> pulses = new HashMap<>();
+    // Selection is a soft claim, never a shot, a fire-floor receipt or proof of LOS.
+    private final Map<UUID, Pulse> selections = new HashMap<>();
     private final Map<UUID, Long> yielded = new HashMap<>(), deferredSince = new HashMap<>();
-    private final Map<String, Map<UUID, Long>> nextTrace = new HashMap<>();
+    private record Logged(long tick, Object change) {}
+    private final Map<String, Map<UUID, Logged>> traces = new HashMap<>();
 
     static boolean paired(Encounter e, Encounter.Member m) {
         if (m.role != Role.MACHINE_GUNNER || !e.arena || e.rival == null || e.playerMode()
@@ -36,8 +39,14 @@ final class MachineGunCoordinator {
     }
 
     static boolean free(Encounter e, Encounter.Member m) {
+        return availableForService(e, m, false);
+    }
+
+    // OPEN already blocks its requester before trying the physical reload. Only that
+    // very start reservation may participate in a veto; it never makes a shooter free.
+    static boolean availableForService(Encounter e, Encounter.Member m, boolean reservedStart) {
         return !e.breaker.owns(m.id) && !m.fieldReload.moving() && m.reloadStarted < 0 && !m.needsDraw
-                && !e.phase.openReloading(m.id) && !e.phase.rejoining(m.id);
+                && (reservedStart || !e.phase.openReloading(m.id)) && !e.phase.rejoining(m.id);
     }
 
     static List<Peer> peers(ServerLevel level, Encounter e, Encounter.Member m, long now) {
@@ -79,14 +88,27 @@ final class MachineGunCoordinator {
         return now >= start && now - start < 12;
     }
 
-    void reloadStarted(UUID id) { deferredSince.remove(id); }
+    void reloadStarted(UUID id) {
+        deferredSince.remove(id);
+        selections.remove(id);
+    }
 
     boolean deferReload(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, int rounds) {
-        if (rounds <= 0 || !paired(e, m) || !free(e, m) || !TeamPhaseDirector.fit(p)
+        if (rounds <= 0 || !paired(e, m) || !availableForService(e, m,
+                e.phase.openReloading(m.id) && e.phase.startReserved(m.id, now)) || !TeamPhaseDirector.fit(p)
                 || now < m.hurtUntil || TeamPhaseDirector.pinned(m, now) || !HazardSensor.cool(level, p.blockPosition())) return false;
         var others = peers(level, e, m, now);
-        if (!delayService(m.id, now, rounds, e.target != null && FireControl.clearShot(level, e, m, p, now), others)) return false;
-        trace(level, e, m, now, "MG_RELOAD_COVER", "rounds", rounds);
+        boolean lane = e.target != null && FireControl.clearShot(level, e, m, p, now);
+        if (!delayService(m.id, now, rounds, lane, others)) {
+            trace(level, e, m, now, "MG_RELOAD_RELEASE", "reason", others.isEmpty() ? "no_peer"
+                    : others.stream().anyMatch(Peer::covering) ? "covered" : lane || others.stream().anyMatch(Peer::servicing)
+                    ? "deadline" : "no_lane");
+            return false;
+        }
+        if (allowTrace(m.id, now, "MG_RELOAD_COVER", deferredSince.get(m.id)))
+            TacticalTrace.log(level, e, m, "MG_RELOAD_COVER", "rounds", rounds, "lane", lane,
+                    "servicing", others.stream().anyMatch(Peer::servicing), "until", deferredSince.get(m.id) + 12,
+                    "focus", TacticalTrace.code(e.target));
         return true;
     }
 
@@ -94,16 +116,20 @@ final class MachineGunCoordinator {
     // equal modulo slots and a long completed leg cannot always favour the first roster entry.
     static final class Turns {
         private final Map<UUID, Long> waiting = new LinkedHashMap<>();
-        private long spent = Long.MIN_VALUE;
+        private long spent = Long.MIN_VALUE, lastDue = Long.MIN_VALUE, swept = Long.MIN_VALUE;
 
         boolean probe(UUID id, long now, boolean due) {
-            // Retain a losing request through the next slot even if it only polls every
-            // fourth tick. An absent head otherwise expires before the next full cycle.
-            // Do not expire a third applicant midway through this tick after the
-            // second applicant advanced 'spent' and before the third can refresh.
-            if (spent != now) waiting.values().removeIf(t -> t > now || now - t > (t == spent ? 4 : 3));
+            // A fully leased/retrying slot is not a missed turn. Preserve its queue for
+            // a complete four-tick poll cycle. An absent head which blocked a due request
+            // gets no such grace. Sweep once, before any caller changes this tick's state.
+            if (swept != now) {
+                swept = now;
+                waiting.values().removeIf(t -> t > now || now - t > (t == lastDue && t != spent ? 3 : 4));
+            }
             waiting.put(id, now);
-            if (!due || spent == now || !waiting.keySet().iterator().next().equals(id)) return false;
+            if (!due) return false;
+            lastDue = now;
+            if (spent == now || !waiting.keySet().iterator().next().equals(id)) return false;
             waiting.remove(id); // spend the turn even on a rejected survey
             spent = now;
             return true;
@@ -113,11 +139,33 @@ final class MachineGunCoordinator {
     // Reject a shared cell and either gun standing between the other and the report.
     // Compare horizontal columns only where the nearer gun overlaps the far gun's
     // projected lane in height. The actual 3D lane and occupancy checks remain mandatory.
+    static boolean sameCell(Vec3 goal, Vec3 feet) {
+        return Math.abs(goal.y - feet.y) < 2 && goal.subtract(feet).horizontalDistance() < 1.5;
+    }
+
+    static String conflict(Vec3 goal, Vec3 report, List<Peer> peers) {
+        if (Double.isFinite(spacing(goal, report, peers))) return null;
+        return peers.stream().anyMatch(peer -> sameCell(goal, peer.feet)) ? "cell" : "column";
+    }
+
+    // A moving ally can invalidate a previously safe destination. Checking current
+    // positions must not scan enemies, update team sightings or touch gun state.
+    static String renewedConflict(ServerLevel level, Encounter e, Encounter.Member m, Vec3 goal, Vec3 report) {
+        if (!paired(e, m)) return null;
+        for (var other : e.members.values()) {
+            if (!partner(m.id, other)) continue;
+            var p = SquadManager.loaded(level, e, other.id);
+            if (p == null || !p.isAlive() || p.isNoAi()) continue;
+            var reason = conflict(goal, report, List.of(new Peer(other.id, p.position(), false, false)));
+            if (reason != null) return reason;
+        }
+        return null;
+    }
+
     static double spacing(Vec3 goal, Vec3 report, List<Peer> peers) {
         double penalty = 0;
         for (var peer : peers) {
-            if (Math.abs(goal.y - peer.feet.y) < 2 && goal.subtract(peer.feet).horizontalDistance() < 1.5)
-                return Double.POSITIVE_INFINITY;
+            if (sameCell(goal, peer.feet)) return Double.POSITIVE_INFINITY;
             Vec3 a = goal.add(0, 1.6, 0).subtract(report), b = peer.feet.add(0, 1.6, 0).subtract(report);
             Vec3 far = a.horizontalDistanceSqr() >= b.horizontalDistanceSqr() ? a : b;
             Vec3 near = far == a ? b : a;
@@ -131,7 +179,24 @@ final class MachineGunCoordinator {
     }
 
     void fired(UUID id, UUID target, long now) {
+        selections.remove(id);
         pulses.put(id, new Pulse(target, now));
+    }
+
+    void selected(UUID id, UUID target, long now) {
+        if (target == null) selections.remove(id);
+        else selections.put(id, new Pulse(target, now));
+    }
+
+    boolean claimed(Encounter e, Encounter.Member self, UUID target, long now) {
+        for (var peer : e.members.values()) {
+            if (!partner(self.id, peer) || !free(e, peer)) continue;
+            var pick = selections.get(peer.id);
+            if (pick != null && now >= pick.tick && now - pick.tick <= 1) {
+                if (pick.focus.equals(target)) return true;
+            } else if (recent(peer.id, target, now, 6)) return true;
+        }
+        return false;
     }
 
     boolean recent(UUID id, UUID target, long now, int age) {
@@ -161,10 +226,17 @@ final class MachineGunCoordinator {
         return count == 1 ? original : (original + 1.4 + 2.8 * rank) / count - 1.4;
     }
 
+    boolean allowTrace(UUID id, long now, String event, Object change) {
+        var perGun = traces.computeIfAbsent(event, ignored -> new HashMap<>());
+        var last = perGun.get(id);
+        if (last != null && now >= last.tick && now - last.tick < 20
+                && java.util.Objects.equals(change, last.change)) return false;
+        perGun.put(id, new Logged(now, change));
+        return true;
+    }
+
     void trace(ServerLevel level, Encounter e, Encounter.Member m, long now, String event, String key, Object value) {
-        var perGun = nextTrace.computeIfAbsent(event, keyName -> new HashMap<>());
-        if (now < perGun.getOrDefault(m.id, -1L)) return;
-        perGun.put(m.id, now + 20);
+        if (!allowTrace(m.id, now, event, null)) return;
         TacticalTrace.log(level, e, m, event, key, value, "focus", TacticalTrace.code(e.target));
     }
 }

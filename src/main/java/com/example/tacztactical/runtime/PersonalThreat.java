@@ -88,6 +88,28 @@ final class PersonalThreat {
                 p.getEyePosition().distanceTo(new Vec3(report.x(), report.y(), report.z())), e.cover.visualTick(e.target));
     }
 
+    // Only redistribute a new, non-urgent personal contact. Rerun the original
+    // selector: a peer's soft claim cannot validate a sample or grant watch range.
+    static UUID distribute(Encounter e, Encounter.Member m, UUID original, long now, int range,
+                           ThreatPriority.Sample focus, boolean watch, java.util.List<ThreatPriority.Contact> contacts) {
+        var board = e.phase.machineGuns;
+        if (original == null || original.equals(e.target) || !MachineGunCoordinator.paired(e, m)
+                || !MachineGunCoordinator.free(e, m) || !board.claimed(e, m, original, now)) return original;
+        var spare = new ArrayList<ThreatPriority.Contact>();
+        boolean duplicate = false;
+        for (var contact : contacts) {
+            var sight = contact.sight();
+            if (!contact.clear() || sight == null || !sight.fresh(now) || sight.tick() != now || sight.peripheral()
+                    || sight.distance() > range || contact.id() == null || contact.id().equals(e.target)) continue;
+            if (contact.id().equals(original)) duplicate = sight.distance() > 12;
+            else if (!board.claimed(e, m, contact.id(), now)) spare.add(contact);
+        }
+        if (!duplicate || spare.isEmpty()) return original;
+        UUID alternate = watch ? OverwatchOpportunity.choose(now, range, null, spare)
+                : ThreatPriority.chooseLocal(m.role, now, range, focus, null, -1, spare);
+        return alternate == null ? original : alternate;
+    }
+
     Sight select(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, long watch,
                  boolean fullRange, boolean acquire, boolean nearOnly) {
         if (watchPlan != watch) {
@@ -145,40 +167,35 @@ final class PersonalThreat {
         }
         if (scan && !roster.isEmpty()) cursor = (cursor + 4) % roster.size();
         UUID next = null;
+        ThreatPriority.Sample focus = null;
         if (!contacts.isEmpty()) {
-            var focus = original(level, e, p, now, range);
+            focus = original(level, e, p, now, range);
             if (watch < 0) next = ThreatPriority.chooseLocal(m.role, now, range, focus, held, since, contacts);
             else {
                 next = OverwatchOpportunity.close(now, range, focus, closeWatch ? held : null, since, contacts);
                 closeWatch = next != null;
                 if (next == null && fullRange) next = OverwatchOpportunity.choose(now, range, held, contacts);
             }
-            // A new, non-urgent watch may spread out. Never replace an acquired aim, the
-            // squad focus, a close response, or a target with no independently legal alternate.
-            if (next != null && held == null && !nearOnly && contacts.size() > 1 && (watch < 0 || !closeWatch && fullRange)
-                    && MachineGunCoordinator.paired(e, m) && MachineGunCoordinator.free(e, m)) {
-                var covered = next;
-                var spare = new ArrayList<ThreatPriority.Contact>();
-                boolean duplicate = false;
-                for (int i = 0; i < samples.size(); i++) {
-                    var sample = samples.get(i);
-                    var id = sample.target().getUUID();
-                    boolean claimed = e.members.values().stream().anyMatch(peer -> MachineGunCoordinator.partner(m.id, peer)
-                            && MachineGunCoordinator.free(e, peer) && e.phase.machineGuns.recent(peer.id, id, now, 6));
-                    if (id.equals(covered)) duplicate = claimed && !sample.peripheral() && p.distanceToSqr(sample.target()) > 144;
-                    if (!claimed && !sample.peripheral()) spare.add(contacts.get(i));
-                }
-                if (duplicate && !spare.isEmpty()) {
-                    var alternate = watch < 0 ? ThreatPriority.chooseLocal(m.role, now, range, focus, held, since, spare)
-                            : OverwatchOpportunity.choose(now, range, held, spare);
-                    if (alternate != null) {
-                        next = alternate;
-                        e.phase.machineGuns.trace(level, e, m, now, "MG_TARGET", "alternate", TacticalTrace.code(next));
-                    }
-                }
+        }
+        boolean paired = MachineGunCoordinator.paired(e, m) && MachineGunCoordinator.free(e, m);
+        if (paired && scan && held == null) {
+            var board = e.phase.machineGuns;
+            UUID original = next;
+            boolean protectedPick = nearOnly || watch >= 0 && (closeWatch || !fullRange);
+            if (!protectedPick && next != null && contacts.size() > 1)
+                next = distribute(e, m, next, now, range, focus, watch >= 0, contacts);
+            if (next != null && !next.equals(original)) {
+                if (board.allowTrace(m.id, now, "MG_TARGET", next)) TacticalTrace.log(level, e, m, "MG_TARGET",
+                        "original", TacticalTrace.code(original), "alternate", TacticalTrace.code(next),
+                        "focus", TacticalTrace.code(e.target), "watch", watch);
+            } else {
+                board.trace(level, e, m, now, "MG_TARGET_CHECK", "reason", contacts.isEmpty() ? "no_contact"
+                        : next == null ? "priority" : protectedPick ? "protected" : contacts.size() < 2 ? "single"
+                        : !board.claimed(e, m, next, now) ? "unclaimed" : "no_safe_alternate");
             }
         }
         if (next == null) {
+            if (paired) e.phase.machineGuns.selected(m.id, null, now);
             if (watch >= 0 && scan && now >= nextScanTrace) {
                 nextScanTrace = now + 16;
                 TacticalTrace.log(level, e, m, "TEAM_WATCH_NO_PICK", "plan", watch, "fullRange", fullRange,
@@ -203,6 +220,7 @@ final class PersonalThreat {
                 aimSince = -1;
             }
             held = next;
+            if (paired) e.phase.machineGuns.selected(m.id, sight.peripheral() ? null : next, now);
             lastTick = now;
             lastCenter = sight.target.getBoundingBox().getCenter();
             return sight;
