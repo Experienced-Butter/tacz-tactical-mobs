@@ -21,7 +21,9 @@ import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
+import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
+import java.util.function.Supplier;
 
 final class FireControl {
     private FireControl() {}
@@ -396,6 +398,41 @@ final class FireControl {
                 || !m.defence.owns(sight, now) || sight.target().getUUID().equals(e.target)) return Outcome.WAIT;
         return fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD,
                 false, Integer.MAX_VALUE, sight);
+    }
+
+    /** A current sniper assignment replaces only watch authority, never the physical fire transaction. */
+    static Outcome fireSniperSecondary(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                       PersonalThreat.Sight sight) {
+        if (sight == null || sight.peripheral() || sight.target() == null || sight.point() == null || m.local == null
+                || !m.id.equals(p.getUUID()) || !SniperTargeting.stationary(p) || triggerBlocked(e, m, p, false))
+            return Outcome.WAIT;
+        var target = sight.target();
+        var advice = TacticAdvisor.advise(m.local.primary(now));
+        int settle = delay(e, m, advice, false);
+        return dispatchSecondary(e, m, now, target.getUUID(), sight.tick(), settle,
+                () -> TaczGunAdapter.snapshot(p).orElse(null), () -> {
+            if (!target.isAlive() || level.getEntity(target.getUUID()) != target) return Outcome.END;
+            // The other sniper may have died since the first member computed this tick's matching.
+            boolean partner = e.members.values().stream().anyMatch(other -> {
+                if (other == m || other.role != Role.SNIPER || other.missingSince >= 0) return false;
+                var ally = SquadManager.loaded(level, e, other.id);
+                return ally != null && ally.isAlive() && !ally.isNoAi();
+            });
+            if (!partner) return Outcome.END;
+            var enemies = CombatTarget.candidates(level, e);
+            if (enemies.size() < 2 || enemies.stream().noneMatch(enemy -> enemy == target)) return Outcome.END;
+            // The shared personal path checks ADS, visibility, fresh body point and both lanes again.
+            return fire(level, e, m, p, now, advice, OrderType.HOLD, false, Integer.MAX_VALUE, sight);
+        });
+    }
+
+    static Outcome dispatchSecondary(Encounter e, Encounter.Member m, long now, UUID victim, long sampledAt,
+                                     int settle, Supplier<TaczGunAdapter.State> gun, Supplier<Outcome> attempt) {
+        if (victim == null || sampledAt != now || victim.equals(e.target) || e.members.containsKey(victim)
+                || now < m.nextShot || m.aimSince >= 0 || m.defence.aimSince < 0 || now - m.defence.aimSince < settle
+                || !victim.equals(m.sniper.targeting.recommendation(e, now)) || !m.defence.owns(victim, now)
+                || !SniperTargeting.free(e, m, now, gun.get())) return Outcome.WAIT;
+        return attempt.get();
     }
 
     private static Outcome fire(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,

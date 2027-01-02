@@ -165,6 +165,15 @@ final class SniperPositioner {
                 && now >= m.relocateUntil && now + 2 >= m.nextShot;
     }
 
+    static void raiseSecondary(Encounter.Member m, long now) {
+        m.aimSince = -1; // No primary aim credit while this shooter owns a personal sight.
+        m.defence.raised(now);
+    }
+
+    static String targetReason(boolean secondary, boolean wasSecondary) {
+        return secondary ? "split" : wasSecondary ? "return" : "primary";
+    }
+
     static boolean canScout(Encounter e, Encounter.Member m, boolean fit, boolean locked, int rounds) {
         return m.role == Role.SNIPER && StalemateBreaker.fighting(e) && !e.phase.occupied(m.id)
                 && m.sniper.walk == null && StalemateBreaker.mobile(m, fit, locked, rounds);
@@ -182,11 +191,13 @@ final class SniperPositioner {
                 && (now + 2 < m.nextShot || gun.shootCooldownMs() > 0)
                 && walk.valid(level, e, p, new CoverField(level, SquadManager.get(level).arena.terrain()), now, 8, MAX_PATH))
             return;
-        var alternate = targeting.select(level, e, m, p, now, loaded);
+        var alternate = targeting.select(level, e, m, p, now, gun);
         boolean clear = alternate != null || e.target != null && FireControl.clearShot(level, e, m, p, now);
         UUID victim = alternate == null ? e.target : alternate.target().getUUID();
         Vec3 target = alternate != null ? alternate.point() : clear ? m.sight : report(e, now);
-        boolean switched = !Objects.equals(focus, victim) || personal != (alternate != null);
+        // A gap in our own observations invalidates ADS even if the UUID did not change.
+        boolean switched = !Objects.equals(focus, victim) || personal != (alternate != null)
+                || alternate != null && m.defence.aimSince < 0;
         // Endgame search may offer one stationary sniper a checked scout walk when the
         // rest of the team is already moving, or its clock has gone cold without a report.
         // A real shot or pressure interrupts it; otherwise keep the breaker's route until done.
@@ -207,7 +218,7 @@ final class SniperPositioner {
         if (clear && (personal || victim.equals(targeting.recommendation(e, now))) && (switched || now >= nextTargetTrace)) {
             nextTargetTrace = now + 60;
             TacticalTrace.log(level, e, m, "SNIPER_TARGET", "victimAim", TacticalTrace.code(victim),
-                    "reason", alternate != null ? "split" : personal ? "return" : "primary",
+                    "reason", targetReason(alternate != null, personal),
                     "targetDist", p.getEyePosition().distanceTo(target), "bearing",
                     Math.toDegrees(Math.atan2(target.z - p.getZ(), target.x - p.getX())));
         }
@@ -237,10 +248,8 @@ final class SniperPositioner {
         if (target != null) GunnerBrain.look(p, target);
         if (ready) {
             GunnerBrain.stance(m, p, true, false);
-            if (alternate != null) {
-                m.aimSince = -1;
-                m.defence.raised(now);
-            } else if (m.aimSince < 0) m.aimSince = now;
+            if (alternate != null) raiseSecondary(m, now);
+            else if (m.aimSince < 0) m.aimSince = now;
             if (p.getDeltaMovement().horizontalDistanceSqr() < .003 && now >= m.nextShot) {
                 boolean last = gun.loadedRounds() == 1;
                 if (!pressure && volley.defer(e, m, victim, now, last,
@@ -252,7 +261,7 @@ final class SniperPositioner {
                 if (alternate == null) {
                     FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
                 } else {
-                    var result = FireControl.firePersonal(level, e, m, p, now, alternate);
+                    var result = FireControl.fireSniperSecondary(level, e, m, p, now, alternate);
                     if (result == FireControl.Outcome.END || result == FireControl.Outcome.LAST_SHOT)
                         m.defence.aimSince = -1;
                 }

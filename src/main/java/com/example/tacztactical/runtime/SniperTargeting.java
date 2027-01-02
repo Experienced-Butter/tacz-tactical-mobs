@@ -19,6 +19,8 @@ import java.util.function.Supplier;
 
 /** One recommendation per member and tick. No entity, point or firing permission is cached. */
 final class SniperTargeting {
+    // Enough for a typical M700 aim plus a short ADS/volley wait. Never extends sight freshness.
+    private static final int FINISH_AIM_TICKS = 40;
     private long tick = -1;
     private UUID teamFocus, rival, assigned;
 
@@ -77,27 +79,44 @@ final class SniperTargeting {
                 && Perception.inView(look, delta) ? checkedBody.get() : null;
     }
 
-    private static PersonalThreat.Sight sample(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                                                LivingEntity enemy, long now) {
+    // Snipers run before ordinary phase.execute. A free marksman is not a spare watch gun;
+    // another member's plan must neither grant nor cancel his private firing authority.
+    static boolean free(Encounter e, Encounter.Member m, long now, TaczGunAdapter.State gun) {
+        return e.arena && !e.soloCaptain && !e.playerMode() && e.target != null && e.rival != null
+                && e.members.get(m.id) == m && m.local != null && gun != null && gun.gunId() != null
+                && !e.waiting() && !e.paused() && !e.withdrawing() && !e.reactingToFirstContact(now)
+                && now >= e.threatUntil && m.warned && m.peek == null && m.movement.canShoot()
+                && !e.conflict.evacuating(m.id) && !e.phase.needsFire(m.id)
+                && available(m, TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0, m.sniper.moving(), now)
+                && SniperPositioner.canAim(e, m, true, true, now)
+                && gun.canFire() && gun.shootCooldownMs() == 0 && gun.gunId().toString().equals(m.weapon)
+                && Perception.classify(m.weapon) == Role.SNIPER.defaultWeapon();
+    }
+
+    static boolean stationary(Pillager p) {
+        return p.isAlive() && !p.isNoAi() && TeamPhaseDirector.fit(p) && p.onGround() && !p.isSprinting()
+                && p.getNavigation().isDone() && p.getDeltaMovement().horizontalDistanceSqr() < .003;
+    }
+
+    private static PersonalThreat.Sight sample(ServerLevel level, Encounter e, Pillager p, LivingEntity enemy, long now) {
         int range = FireControl.range(Role.SNIPER, e.environment);
         if (!Perception.visible(level, e, p, enemy, range)) return null;
         double visibility = Perception.visibility(level, enemy);
         Vec3 point = detectablePoint(p.getViewVector(1F), enemy.getEyePosition().subtract(p.getEyePosition()),
                 p.distanceToSqr(enemy), visibility, range,
                 () -> FireControl.visiblePoint(level, e, p, enemy.getBoundingBox(), range, null));
-        if (point == null) return null;
-        var sight = new PersonalThreat.Sight(enemy, point, now, visibility, 0, false);
-        if (enemy.getUUID().equals(e.target)) return point.equals(enemy.getBoundingBox().getCenter()) ? sight : null;
-        // A probe never changes ownership or starts ADS. Only the selected marksman tracks speed.
-        return e.phase.mayDefend(level, e, m, p, now, sight) ? sight : null;
+        if (point == null || enemy.getUUID().equals(e.target) && !point.equals(enemy.getBoundingBox().getCenter()))
+            return null;
+        return new PersonalThreat.Sight(enemy, point, now, visibility, 0, false);
     }
 
     private static Row survey(ServerLevel level, Encounter e, Encounter.Member m, Pillager p,
-                              List<? extends LivingEntity> roster, long now) {
+                              List<? extends LivingEntity> roster, long now, boolean canSplit) {
         var contacts = new ArrayList<PersonalThreat.Sight>();
         Vec3 main = null;
         for (var enemy : roster) {
-            var seen = sample(level, e, m, p, enemy, now);
+            if (!canSplit && !enemy.getUUID().equals(e.target)) continue;
+            var seen = sample(level, e, p, enemy, now);
             if (seen == null) continue;
             contacts.add(seen);
             if (enemy.getUUID().equals(e.target)) main = seen.point();
@@ -116,20 +135,49 @@ final class SniperTargeting {
         return new Row(m.id, lanes);
     }
 
+    static Map<UUID, UUID> assignments(Encounter e, List<Row> rows, int liveSnipers, int enemies, long now) {
+        if (liveSnipers < 2 || enemies < 2 || e.target == null || e.rival == null) return Map.of();
+        var plan = allocate(e.target, rows);
+        // A partner cycling the bolt can erase the matching mid-ADS. When he returns,
+        // UUID ordering can also swap two equally good assignments. Prefer finishing a
+        // verified aim, but never lose a distinct target or drop an available primary.
+        var held = new HashMap<UUID, UUID>();
+        for (var row : rows) {
+            var m = e.members.get(row.shooter);
+            if (m == null) continue;
+            var id = m.sniper.targeting.recommendation(e, now - 1);
+            if (id != null && !id.equals(e.target) && m.defence.owns(id, now - 1)
+                    && now - m.defence.aimSince <= FINISH_AIM_TICKS
+                    && row.lanes.stream().anyMatch(l -> id.equals(l.target))) held.put(m.id, id);
+        }
+        if (plan.isEmpty()) return held; // only a previously raised, still visible secondary
+        if (plan.entrySet().containsAll(held.entrySet())) return plan;
+        var constrained = rows.stream().map(row -> {
+            var id = held.get(row.shooter);
+            return id == null ? row : new Row(row.shooter, row.lanes.stream().filter(l -> id.equals(l.target)).toList());
+        }).toList();
+        var stable = allocate(e.target, constrained);
+        return stable.size() == plan.size() && (!plan.containsValue(e.target) || stable.containsValue(e.target))
+                && stable.entrySet().containsAll(held.entrySet()) ? stable : plan;
+    }
+
     private static void distribute(ServerLevel level, Encounter e, long now) {
         var team = e.members.values().stream().filter(m -> m.role == Role.SNIPER && m.missingSince < 0).toList();
         if (team.size() < 2) return;
         var roster = CombatTarget.candidates(level, e);
         var rows = new ArrayList<Row>();
+        int live = 0;
         if (roster.size() >= 2) for (var m : team) {
             var p = SquadManager.loaded(level, e, m.id);
-            if (p == null || !p.isAlive() || p.isNoAi() || m.local == null || e.phase.occupied(m.id)) continue;
+            if (p == null || !p.isAlive() || p.isNoAi()) continue;
+            live++;
+            if (m.local == null || e.phase.occupied(m.id) || e.conflict.evacuating(m.id)) continue;
             var gun = TaczGunAdapter.snapshot(p).orElse(null);
             boolean loaded = TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0;
             if (available(m, loaded, m.sniper.moving() || p.isSprinting() || !p.getNavigation().isDone(), now))
-                rows.add(survey(level, e, m, p, roster, now));
+                rows.add(survey(level, e, m, p, roster, now, free(e, m, now, gun) && stationary(p)));
         }
-        var plan = allocate(e.target, rows);
+        var plan = assignments(e, rows, live, roster.size(), now);
         for (var m : team) m.sniper.targeting.remember(e, now, plan.get(m.id));
     }
 
@@ -145,14 +193,15 @@ final class SniperTargeting {
                 ? assigned : null;
     }
 
-    PersonalThreat.Sight select(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, boolean loaded) {
-        if (!e.arena || e.playerMode() || e.target == null || e.rival == null || e.waiting() || e.paused()
-                || e.withdrawing() || !e.phase.localRecovery() || now < e.threatUntil
-                || !available(m, loaded, m.sniper.moving(), now)) return null;
+    PersonalThreat.Sight select(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now,
+                                TaczGunAdapter.State gun) {
+        if (!free(e, m, now, gun) || !stationary(p)) return null;
         if (tick != now || !e.target.equals(teamFocus) || !e.rival.equals(rival)) distribute(level, e, now);
         var id = recommendation(e, now);
         if (id == null || id.equals(e.target) || !(level.getEntity(id) instanceof LivingEntity enemy)) return null;
-        var verified = sample(level, e, m, p, enemy, now);
+        var verified = sample(level, e, p, enemy, now);
+        // closeSight updates only this shooter's continuous track. It is not a team watch
+        // grant, and the secondary point must not overwrite the primary sight or reports.
         return verified == null ? null : m.defence.closeSight(enemy, verified.point(), verified.visibility(), now);
     }
 }
