@@ -26,7 +26,12 @@ final class StalemateBreaker {
     private UUID lastWalker, firstChoice;
     private String lastDenial;
     private long logAgain;
-    private record Sample(Vec3 anchor, float health, int shots) {}
+    final EndgameSearch search = new EndgameSearch();
+    private record Sample(Vec3 anchor, float health, int shots, int quiet) {}
+    private long scoutRetry;
+    private boolean scoutOnly;
+    private String source;
+    private int perimeterLeg;
     private final Map<UUID, Sample> samples = new HashMap<>();
     private long previous = -1, retryAt, offeredAt = -1, drivenAt = -1;
     private int idle, attempts;
@@ -47,7 +52,13 @@ final class StalemateBreaker {
         boolean combat = before != null && (health < before.health || shots > before.shots);
         if (combat) fronts.remove(id);
         if (moved || combat) reacted = true;
-        samples.put(id, new Sample(before == null || moved ? at : before.anchor, health, shots));
+        int quiet = moved || combat ? 0 : before == null ? 1 : Math.min(QUIET, before.quiet + 1);
+        samples.put(id, new Sample(before == null || moved ? at : before.anchor, health, shots, quiet));
+    }
+
+    boolean resting(UUID id) {
+        var sample = samples.get(id);
+        return sample != null && sample.quiet >= QUIET;
     }
 
     boolean due(long now, boolean active) {
@@ -82,8 +93,11 @@ final class StalemateBreaker {
     }
 
     static boolean available(Encounter.Member m, boolean fit, boolean locked, int rounds) {
-        return m.role != Role.SNIPER && m.role.defaultWeapon() != WeaponCategory.CLOSE
-                && fit && !m.wounded.active() && !m.needsDraw && m.reloadStarted < 0
+        return m.role != Role.SNIPER && m.role.defaultWeapon() != WeaponCategory.CLOSE && mobile(m, fit, locked, rounds);
+    }
+
+    static boolean mobile(Encounter.Member m, boolean fit, boolean locked, int rounds) {
+        return fit && !m.wounded.active() && !m.needsDraw && m.reloadStarted < 0
                 && !m.fieldReload.moving() && !locked && rounds > 0;
     }
 
@@ -91,9 +105,11 @@ final class StalemateBreaker {
         if (!p.isAlive() || p.isNoAi() || p.isOnFire() || p.isInWater() || p.isSprinting()
                 || e.conflict.evacuating(m.id) || e.phase.exposing(m.id) || e.phase.openReloading(m.id)) return false;
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
-        return TeamPhaseDirector.operable(m, gun) && gun.gunId().toString().equals(m.weapon)
-                && available(m, TeamPhaseDirector.fit(p), !TaczGunAdapter.unlocked(p) || gun.needsBolt()
-                || gun.bolting() || gun.reloading() || gun.drawCooldownMs() > 0, gun.loadedRounds());
+        if (!TeamPhaseDirector.operable(m, gun) || !gun.gunId().toString().equals(m.weapon)) return false;
+        boolean locked = !TaczGunAdapter.unlocked(p) || gun.needsBolt() || gun.bolting()
+                || gun.reloading() || gun.drawCooldownMs() > 0;
+        return m.role == Role.SNIPER ? SniperPositioner.canScout(e, m, TeamPhaseDirector.fit(p), locked, gun.loadedRounds())
+                : available(m, TeamPhaseDirector.fit(p), locked, gun.loadedRounds());
     }
 
     record Goal(int x, int z, double distance, double forward) {}
@@ -177,6 +193,10 @@ final class StalemateBreaker {
 
     void reset(ServerLevel level, Encounter e, long now) {
         if (owner != null) finish(level, e, now, "inactive");
+        search.reset();
+        perimeterLeg = 0;
+        scoutRetry = 0;
+        scoutOnly = false;
         samples.clear();
         fronts.clear();
         lastWalker = firstChoice = null;
@@ -188,34 +208,65 @@ final class StalemateBreaker {
     }
 
     void update(ServerLevel level, Encounter e, long now) {
-        if (!fighting(e)) { reset(level, e, now); return; }
+        var manager = SquadManager.get(level);
+        var rival = manager.squads.get(e.rival);
+        if (!fighting(e) || !manager.arena.fighting() || !EndgameSearch.opponent(e, rival)) {
+            reset(level, e, now);
+            return;
+        }
+        if (now != previous + 1) samples.clear();
+        search.observe(e, now);
         if (owner != null && (drivenAt < now - 1 || !e.members.containsKey(owner)
                 || SquadManager.loaded(level, e, owner) == null || e.members.get(owner).needsDraw))
             finish(level, e, now, "unavailable");
         if (offeredAt >= 0 && offeredAt < now) {
-            rejected(level, e, hadCandidate ? "no_safe_route" : "no_eligible_gunner");
+            if (!scoutOnly) rejected(level, e, hadCandidate ? "no_safe_route" : "no_eligible_gunner");
             offeredAt = -1;
         }
         samples.keySet().retainAll(e.members.keySet());
         fronts.keySet().retainAll(e.members.keySet());
         var point = direction(e, now);
-        boolean alive = false;
+        boolean alive = false, scout = false;
         for (var member : e.members.values()) {
             var actor = SquadManager.loaded(level, e, member.id);
             if (actor == null || !actor.isAlive()) { samples.remove(member.id); fronts.remove(member.id); continue; }
             alive = true;
             sample(member.id, actor.position(), actor.getHealth(), member.shots);
+            if (member.role == Role.SNIPER && resting(member.id) && TeamPhaseDirector.fit(actor)) scout = true;
             expireFront(e, member, point, now);
         }
-        if (!due(now, alive && (point != null || e.target != null && e.engagedSince >= 0))) return;
-        report = point;
+        boolean teamDue = due(now, alive);
+        // A moving searcher legitimately resets the *team* clock. It must not keep a stationary
+        // sniper at a blind perch indefinitely. Give one independent scout a checked walk instead.
+        if (!teamDue && !(scout && owner == null && idle == 0 && now >= scoutRetry && search.cold(e, now))) return;
+        scoutOnly = !teamDue;
+        if (scoutOnly) scoutRetry = now + RETRY;
+        var lead = search.lead(e, rival, now);
+        report = lead == null ? null : lead.point();
+        source = lead == null ? "NONE" : lead.source();
         if (report == null) { rejected(level, e, "no_direction"); return; }
         offeredAt = now;
         hadCandidate = false;
-        firstChoice = nextChoice(e, lastWalker, attempts, m -> {
+        firstChoice = choose(e, lastWalker, attempts, scoutOnly, m -> {
             var p = SquadManager.loaded(level, e, m.id);
-            return p != null && p.onGround() && ready(e, m, p) && HazardSensor.cool(level, p.blockPosition());
+            return (!scoutOnly || resting(m.id)) && p != null && p.onGround() && ready(e, m, p)
+                    && HazardSensor.cool(level, p.blockPosition());
         });
+    }
+
+    static UUID choose(Encounter e, UUID last, int attempt, boolean scoutOnly,
+                       java.util.function.Predicate<Encounter.Member> ready) {
+        // First try the original rotation. After a failed offer let a specialist try first on
+        // alternate retries, even when roster order puts every sniper before the blocked rifle.
+        boolean specialist = scoutOnly || attempt % 2 == 0;
+        for (int pass = 0; pass < (scoutOnly ? 1 : 2); pass++, specialist = !specialist) {
+            boolean sniper = specialist;
+            java.util.function.Predicate<Encounter.Member> eligible = m -> (m.role == Role.SNIPER) == sniper && ready.test(m);
+            UUID next = nextChoice(e, last, 1, eligible);
+            if (next != null) return next;
+            for (var m : e.members.values()) if (eligible.test(m)) return m.id;
+        }
+        return null;
     }
 
     boolean logDenial(String reason, long now) {
@@ -228,12 +279,26 @@ final class StalemateBreaker {
     private void rejected(ServerLevel level, Encounter e, String reason) {
         if (!logDenial(reason, previous)) return;
         TacticalTrace.log(level, e, null, "STALEMATE_BREAKER", "team", e.id, "idleTicks", idle,
-                "attempt", attempts, "target", report, "reason", reason, "retryAt", retryAt);
+                "attempt", attempts, "target", report, "source", source, "reason", reason, "retryAt", retryAt);
     }
 
     // Called after hazard, wounded and physical evacuation handling. An ineligible member simply
     // falls through (in particular to FieldReload); later members can take the same tick's offer.
     boolean execute(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
+        if (m.role == Role.SNIPER || scoutOnly) return false;
+        return drive(level, e, m, p, now, null);
+    }
+
+    CheckedWalk scoutWalk(UUID id) { return owns(id) ? walk : null; }
+
+    boolean offered(UUID id, long now) {
+        return owns(id) || offeredAt == now && owner == null && !reacted && (firstChoice == null || firstChoice.equals(id));
+    }
+
+    boolean drive(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, SniperCoordinator peers) {
+        boolean sniper = peers != null;
+        if (sniper != (m.role == Role.SNIPER) || scoutOnly && !owns(m.id) && !resting(m.id)) return false;
+        int clearance = sniper ? 8 : 2;
         if (!owns(m.id) && (offeredAt != now || owner != null || reacted)) return false;
         if (!owns(m.id) && firstChoice != null && !firstChoice.equals(m.id)) return false;
         firstChoice = null; // If this member cannot take it, later members may try in this same tick.
@@ -244,14 +309,14 @@ final class StalemateBreaker {
         var field = new CoverField(level, SquadManager.get(level).arena.terrain());
         if (owns(m.id)) {
             if (walk.arrived(p)) {
-                if (!CheckedWalk.safe(level, e, p, field, walk.goal(), now, 2)) {
+                if (!CheckedWalk.safe(level, e, p, field, walk.goal(), now, clearance)) {
                     finish(level, e, now, "unsafe_arrival");
                     return false;
                 }
                 finish(level, e, now, arrived(m.id, walk.start(), p.position(), report, now));
                 return true;
             }
-            if (!walk.owns(p) || !walk.valid(level, e, p, field, now, 2, MAX_PATH)
+            if (!walk.owns(p) || !walk.valid(level, e, p, field, now, clearance, MAX_PATH)
                     || !reserve(level, e, m, walk, now)) {
                 finish(level, e, now, "interrupted_or_unsafe");
                 return false;
@@ -261,14 +326,21 @@ final class StalemateBreaker {
         }
         if (!p.onGround() || !HazardSensor.cool(level, p.blockPosition())) return false;
         hadCandidate = true;
-        for (var g : landings(p.position(), report)) {
+        var approach = EndgameSearch.approach(e.anchor, p.position(), new EndgameSearch.Lead(report, source),
+                m.slot, perimeterLeg + Math.max(0, attempts - 1));
+        for (var g : landings(p.position(), approach.point())) {
             var goal = CheckedWalk.ground(level, e, g.x, g.z);
             if (goal == null) continue;
-            var route = CheckedWalk.find(level, e, p, field, goal, now, 2, MAX_PATH);
+            var feet = Vec3.atBottomCenterOf(goal);
+            if (sniper && (peers.conflicts(feet, approach.point(), p.getEyeHeight())
+                    || source.equals("REPORT") && feet.subtract(report).horizontalDistanceSqr() < 100)) continue;
+            var route = CheckedWalk.find(level, e, p, field, goal, now, clearance, MAX_PATH);
             if (route == null) continue;
-            if (m.peek != null) m.peek.cancel(level, e, m, p, now, "forced_advance", false);
-            if (!e.soloCaptain) e.phase.yieldToAdvance(level, e, m, p, now);
-            e.shortRange.release(m, p);
+            if (!sniper) {
+                if (m.peek != null) m.peek.cancel(level, e, m, p, now, "forced_advance", false);
+                if (!e.soloCaptain) e.phase.yieldToAdvance(level, e, m, p, now);
+                e.shortRange.release(m, p);
+            }
             OpenProne.release(p);
             CoverCoordinator.release(level, e, m, false, "forced_advance");
             if (!reserve(level, e, m, route, now)) return false;
@@ -281,12 +353,17 @@ final class StalemateBreaker {
             m.aimSince = -1;
             m.burst = 0;
             owner = m.id;
+            report = approach.point();
+            source = approach.source();
+            if (source.equals("PERIMETER")) perimeterLeg++;
             lastWalker = owner;
             lastDenial = null;
             walk = route;
             drivenAt = now;
             offeredAt = -1;
-            TacticalTrace.log(level, e, m, "STALEMATE_BREAKER", "team", e.id, "idleTicks", idle,
+            if (sniper) scoutRetry = now + QUIET;
+            TacticalTrace.log(level, e, m, scoutOnly ? "ENDGAME_SCOUT" : "STALEMATE_BREAKER", "team", e.id,
+                    "idleTicks", idle, "source", source, "channel", sniper ? "SNIPER" : "TEAM",
                     "attempt", attempts, "target", report, "from", route.start(), "goal", goal,
                     "role", m.role, "requested", DISTANCE, "planned", g.distance, "reason", "started");
             // Keep the pending clock until displacement is observed. A failed launch retries in 40t.
@@ -314,6 +391,7 @@ final class StalemateBreaker {
             m.nextMove = now;
         }
         TacticalTrace.log(level, e, m, "FORCED_ADVANCE", "team", e.id, "member", owner, "target", report,
+                "source", source, "scoutOnly", scoutOnly,
                 "from", walk.start(), "goal", walk.goal(), "requested", DISTANCE, "at", at,
                 "achieved", at == null ? null : at.subtract(walk.start()).horizontalDistance(), "reason", reason);
         if (idle >= QUIET) retryAt = now + RETRY;

@@ -94,7 +94,7 @@ final class SniperPositioner {
             if (peer == self || peer.role != Role.SNIPER || peer.missingSince >= 0
                     || !(level.getEntity(peer.id) instanceof Pillager ally) || !ally.isAlive()) continue;
             var sniper = peer.sniper;
-            var route = sniper.walk;
+            var route = sniper.walk != null ? sniper.walk : e.breaker.scoutWalk(peer.id);
             boolean reloading = peer.reloadStarted >= 0 || peer.fieldReload.moving();
             boolean active = route != null && now <= route.expires()
                     && route.owns(ally) && !route.arrived(ally);
@@ -165,6 +165,11 @@ final class SniperPositioner {
                 && now >= m.relocateUntil && now + 2 >= m.nextShot;
     }
 
+    static boolean canScout(Encounter e, Encounter.Member m, boolean fit, boolean locked, int rounds) {
+        return m.role == Role.SNIPER && StalemateBreaker.fighting(e) && !e.phase.occupied(m.id)
+                && m.sniper.walk == null && StalemateBreaker.mobile(m, fit, locked, rounds);
+    }
+
     void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
         // FieldReload.tick has already serviced any bolt request. Don't double-request it.
@@ -182,6 +187,21 @@ final class SniperPositioner {
         UUID victim = alternate == null ? e.target : alternate.target().getUUID();
         Vec3 target = alternate != null ? alternate.point() : clear ? m.sight : report(e, now);
         boolean switched = !Objects.equals(focus, victim) || personal != (alternate != null);
+        // Endgame search may offer one stationary sniper a checked scout walk when the
+        // rest of the team is already moving, or its clock has gone cold without a report.
+        // A real shot or pressure interrupts it; otherwise keep the breaker's route until done.
+        if (e.arena && e.breaker.offered(m.id, now)) {
+            if (clear || pressure) e.breaker.interrupt(level, e, m, p, now, "sniper_contact");
+            else {
+                var peers = surveyTeam(level, e, m, now);
+                boolean moving = e.breaker.owns(m.id);
+                if ((moving || !peers.holdPosition(false, false, now)) && e.breaker.drive(level, e, m, p, now, peers)) {
+                    if (!moving) departed = now;
+                    volley.resetWait();
+                    return;
+                }
+            }
+        }
         boolean changed = switched || pressure != threatened || target == null
                 || survey == null || survey.distanceToSqr(target) > 16;
         if (clear && (personal || victim.equals(targeting.recommendation(e, now))) && (switched || now >= nextTargetTrace)) {

@@ -48,7 +48,7 @@ final class GunnerBrain {
             e.breaker.interrupt(level, e, m, p, now, "conflict");
             return;
         }
-        if (e.arena && e.breaker.execute(level, e, m, p, now)) return;
+        if (e.arena && m.role != Role.SNIPER && e.breaker.execute(level, e, m, p, now)) return;
         if (m.fieldReload.tick(level, e, m, p, now)) {
             if (m.role == Role.SNIPER) m.sniper.cancel(m, p);
             return;
@@ -244,7 +244,8 @@ final class GunnerBrain {
             stop(m, p);
             m.nextMove = m.searchSince = now + 4L * m.slot;
         }
-        Vec3 waypoint = waypoint(e.anchor, rival.anchor, m.slot, m.searchLeg);
+        var probe = e.breaker.search.sweep(e, rival, m, now);
+        Vec3 waypoint = probe == null ? waypoint(e.anchor, rival.anchor, m.slot, m.searchLeg) : probe.point();
         look(p, waypoint.add(0, 1.5, 0));
         if (m.terrain.front.returning(m.terrain) && m.terrain.front.recover(level, e, m, p, now)) return;
         if (now < m.nextMove) return;
@@ -263,7 +264,8 @@ final class GunnerBrain {
             if (!m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
             return;
         }
-        if (now == m.searchSince) TacticalTrace.log(level, e, m, "SEARCH_ADVANCE", "leg", m.searchLeg, "goal", goal);
+        if (now == m.searchSince) TacticalTrace.log(level, e, m, "SEARCH_ADVANCE", "leg", m.searchLeg, "goal", goal,
+                "source", probe == null ? "SWEEP" : probe.source());
         m.nextMove = now + 10;
         boolean sent = m.terrain.search(level, e, m, p, goal, eye != null || !goal.equals(sweep));
         if ((!sent || m.terrain.stalledStation(goal)) && !m.terrain.front.recover(level, e, m, p, now)) stop(m, p);
