@@ -9,7 +9,15 @@ import net.minecraft.world.phys.Vec3;
 
 /** A single survey's view of friendly marksmen. Never holds entities or enemy observations. */
 record SniperCoordinator(List<Peer> peers) {
-    record Peer(Vec3 feet, Vec3 destination, long departed, boolean reloading) {
+    record Peer(Vec3 feet, Vec3 destination, long departed, boolean reloading, Vec3 direction) {
+        Peer(Vec3 feet, Vec3 destination, long departed, boolean reloading) {
+            this(feet, destination, departed, reloading, null);
+        }
+
+        Peer guarding(Vec3 direction) {
+            return new Peer(feet, destination, departed, reloading, direction);
+        }
+
         static Peer observed(Vec3 feet, Vec3 goal, long departed, boolean reloading, boolean wounded) {
             // An incapacitated ally is still a physical obstacle, not a moving partner.
             return new Peer(feet, wounded || reloading ? null : goal, departed, reloading && !wounded);
@@ -31,6 +39,10 @@ record SniperCoordinator(List<Peer> peers) {
         for (var peer : peers) {
             if (conflict(feet, peer.feet, target, eyeHeight)
                     || peer.destination != null && conflict(feet, peer.destination, target, eyeHeight)) return true;
+            if (peer.direction != null) {
+                var origin = peer.feet.add(0, eyeHeight, 0);
+                if (body(feet).clip(origin, origin.add(peer.direction)).isPresent()) return true;
+            }
         }
         return false;
     }
@@ -55,7 +67,8 @@ record SniperCoordinator(List<Peer> peers) {
         double bonus = 6;
         for (var peer : peers) {
             var station = peer.destination == null ? peer.feet : peer.destination;
-            var other = station.add(0, eyeHeight, 0).subtract(target).normalize();
+            var other = peer.direction == null ? station.add(0, eyeHeight, 0).subtract(target).normalize()
+                    : peer.direction.normalize().scale(-1);
             bonus = Math.min(bonus, 30 * bearing.distanceTo(other));
         }
         return bonus;
@@ -79,7 +92,12 @@ record SniperCoordinator(List<Peer> peers) {
 
         boolean defer(Encounter team, Encounter.Member self, long now, boolean lastRound,
                       Predicate<UUID> alive) {
-            if (team.target == null) return false;
+            return defer(team, self, team.target, now, lastRound, alive);
+        }
+
+        boolean defer(Encounter team, Encounter.Member self, UUID victim, long now, boolean lastRound,
+                      Predicate<UUID> alive) {
+            if (victim == null) return false;
             // A larger roster cannot keep extending one marksman's wait indefinitely.
             if (waitingSince >= 0 && now - waitingSince >= 16) {
                 resetWait();
@@ -88,7 +106,7 @@ record SniperCoordinator(List<Peer> peers) {
             for (var peer : team.members.values()) {
                 if (peer == self || peer.role != Role.SNIPER || peer.missingSince >= 0 || peer.wounded.active()) continue;
                 var volley = peer.sniper.volley;
-                if (!team.target.equals(volley.shotTarget) || now < volley.firedAt) continue;
+                if (!victim.equals(volley.shotTarget) || now < volley.firedAt) continue;
                 // Offset two imminent empty magazines, never postpone FieldReload itself.
                 int gap = lastRound && volley.spentLast ? 16 : 6;
                 if (now - volley.firedAt < gap && alive.test(peer.id)) {

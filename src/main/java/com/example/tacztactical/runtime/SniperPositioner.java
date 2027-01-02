@@ -22,6 +22,10 @@ final class SniperPositioner {
     private CheckedWalk walk;
     private long departed, nextCoordTrace;
     final SniperCoordinator.Volley volley = new SniperCoordinator.Volley();
+    final SniperTargeting targeting = new SniperTargeting();
+    private boolean personal;
+    private long nextTargetTrace;
+    boolean moving() { return walk != null; }
     private UUID focus;
     private Vec3 survey;
     private long nextSurvey, nextTrace;
@@ -94,8 +98,12 @@ final class SniperPositioner {
             boolean reloading = peer.reloadStarted >= 0 || peer.fieldReload.moving();
             boolean active = route != null && now <= route.expires()
                     && route.owns(ally) && !route.arrived(ally);
-            peers.add(SniperCoordinator.Peer.observed(ally.position(), active ? Vec3.atBottomCenterOf(route.goal()) : null,
-                    sniper.departed, reloading, peer.wounded.active()));
+            var observed = SniperCoordinator.Peer.observed(ally.position(), active ? Vec3.atBottomCenterOf(route.goal()) : null,
+                    sniper.departed, reloading, peer.wounded.active());
+            // Protect the friendly barrel direction, never copy its enemy position as a report.
+            if (sniper.personal && peer.aiming && !active && !reloading && !peer.wounded.active())
+                observed = observed.guarding(ally.getViewVector(1F).scale(FireControl.range(peer.role, e.environment)));
+            peers.add(observed);
         }
         return new SniperCoordinator(peers);
     }
@@ -103,7 +111,7 @@ final class SniperPositioner {
     private void traceTurn(ServerLevel level, Encounter e, Encounter.Member m, long now, String reason) {
         if (now < nextCoordTrace) return;
         nextCoordTrace = now + 8;
-        TacticalTrace.log(level, e, m, "SNIPER_TURN", "reason", reason, "target", e.target);
+        TacticalTrace.log(level, e, m, "SNIPER_TURN", "reason", reason, "target", focus);
     }
 
     private void choose(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now, Vec3 target,
@@ -146,6 +154,8 @@ final class SniperPositioner {
         if (walk != null) walk.stop(m, p);
         walk = null;
         survey = null;
+        if (personal) m.defence.aimSince = -1;
+        personal = false;
         volley.resetWait();
     }
 
@@ -156,21 +166,42 @@ final class SniperPositioner {
     }
 
     void tick(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
-        boolean clear = e.target != null && FireControl.clearShot(level, e, m, p, now);
-        Vec3 target = clear ? m.sight : report(e, now);
+        var gun = TaczGunAdapter.snapshot(p).orElse(null);
+        // FieldReload.tick has already serviced any bolt request. Don't double-request it.
+        boolean loaded = TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0;
         boolean pressure = TeamPhaseDirector.pinned(m, now) || now < m.hurtUntil;
-        boolean changed = !Objects.equals(focus, e.target) || pressure != threatened || target == null
+        // A move releases the lane. Don't cancel its checked route on that account alone.
+        // No enemy observation, aim, or shot during transit; resample after stopping.
+        if (walk != null && personal && !pressure && loaded && e.target != null && !e.withdrawing()
+                && e.phase.localRecovery() && now >= e.threatUntil && !walk.arrived(p) && walk.owns(p)
+                && (now + 2 < m.nextShot || gun.shootCooldownMs() > 0)
+                && walk.valid(level, e, p, new CoverField(level, SquadManager.get(level).arena.terrain()), now, 8, MAX_PATH))
+            return;
+        var alternate = targeting.select(level, e, m, p, now, loaded);
+        boolean clear = alternate != null || e.target != null && FireControl.clearShot(level, e, m, p, now);
+        UUID victim = alternate == null ? e.target : alternate.target().getUUID();
+        Vec3 target = alternate != null ? alternate.point() : clear ? m.sight : report(e, now);
+        boolean switched = !Objects.equals(focus, victim) || personal != (alternate != null);
+        boolean changed = switched || pressure != threatened || target == null
                 || survey == null || survey.distanceToSqr(target) > 16;
+        if (clear && (personal || victim.equals(targeting.recommendation(e, now))) && (switched || now >= nextTargetTrace)) {
+            nextTargetTrace = now + 60;
+            TacticalTrace.log(level, e, m, "SNIPER_TARGET", "victimAim", TacticalTrace.code(victim),
+                    "reason", alternate != null ? "split" : personal ? "return" : "primary",
+                    "targetDist", p.getEyePosition().distanceTo(target), "bearing",
+                    Math.toDegrees(Math.atan2(target.z - p.getZ(), target.x - p.getX())));
+        }
         if (changed) {
-            if (!Objects.equals(focus, e.target)) TeamPhaseDirector.lower(m, p);
-            focus = e.target;
+            if (switched) {
+                TeamPhaseDirector.lower(m, p);
+                if (personal || alternate != null) m.defence.aimSince = -1;
+            }
+            personal = alternate != null;
+            focus = victim;
             threatened = pressure;
             survey = target;
             nextSurvey = now;
         }
-        var gun = TaczGunAdapter.snapshot(p).orElse(null);
-        // FieldReload.tick has already serviced any bolt request. Don't double-request it.
-        boolean loaded = TeamPhaseDirector.operable(m, gun) && gun.loadedRounds() > 0;
         boolean ready = canAim(e, m, clear, loaded, now) && gun.shootCooldownMs() <= 0
                 && (gun.canFire() || p.isSprinting());
         if (!ready || changed) volley.resetWait();
@@ -186,22 +217,31 @@ final class SniperPositioner {
         if (target != null) GunnerBrain.look(p, target);
         if (ready) {
             GunnerBrain.stance(m, p, true, false);
-            if (m.aimSince < 0) m.aimSince = now;
+            if (alternate != null) {
+                m.aimSince = -1;
+                m.defence.raised(now);
+            } else if (m.aimSince < 0) m.aimSince = now;
             if (p.getDeltaMovement().horizontalDistanceSqr() < .003 && now >= m.nextShot) {
                 boolean last = gun.loadedRounds() == 1;
-                if (!pressure && volley.defer(e, m, now, last,
+                if (!pressure && volley.defer(e, m, victim, now, last,
                         id -> level.getEntity(id) instanceof Pillager ally && ally.isAlive())) {
                     traceTurn(level, e, m, now, last ? "last_round" : "follow_up");
                     return;
                 }
                 int before = m.shots;
-                UUID victim = e.target;
-                FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
+                if (alternate == null) {
+                    FireControl.fire(level, e, m, p, now, TacticAdvisor.advise(m.local.primary(now)), OrderType.HOLD, false);
+                } else {
+                    var result = FireControl.firePersonal(level, e, m, p, now, alternate);
+                    if (result == FireControl.Outcome.END || result == FireControl.Outcome.LAST_SHOT)
+                        m.defence.aimSince = -1;
+                }
                 volley.afterAttempt(victim, now, last, before, m.shots);
             }
             return;
         }
         TeamPhaseDirector.lower(m, p);
+        if (personal) m.defence.aimSince = -1;
         if (target != null && loaded && now >= nextSurvey) {
             survey = target;
             nextSurvey = now + 25;
