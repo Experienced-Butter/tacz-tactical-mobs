@@ -10,6 +10,7 @@ import com.example.tacztactical.core.team.TeamSnapshot.Destination;
 import com.example.tacztactical.core.team.TeamSnapshot.Member;
 
 import java.util.*;
+import java.util.function.Predicate;
 
 /** One unarmed leg. Deliberately has neither an Assignment nor a shot/sector receipt. */
 public final class RecoveryManeuverPolicy {
@@ -20,6 +21,22 @@ public final class RecoveryManeuverPolicy {
     /** Selection priority, never a fire or support order. */
     public enum Purpose { FORWARD, RELAY, REPOSITION, SEEK_COVER }
     public enum Outcome { RUN, RESAMPLE, STOP }
+
+    /** A non-firing move still accounts for the whole line. Rear casualties are not linked
+     * guns, cannot supply the quorum and have to be positively identified on every check. */
+    public record Roster(Set<UUID> line, Set<UUID> linked) {
+        public Roster {
+            line = Set.copyOf(line);
+            linked = Set.copyOf(linked);
+        }
+
+        public boolean complete(Set<UUID> currentLine, Predicate<UUID> settledCasualty) {
+            if (!line.equals(currentLine) || !line.containsAll(linked)) return false;
+            for (var id : line) if (!linked.contains(id) && !settledCasualty.test(id)) return false;
+            return true;
+        }
+    }
+
     public record Gate(TeamPhasePlanner.Status status, UUID captain, UUID focus, Set<UUID> linked,
                        boolean formal, boolean preparing, boolean cqb, boolean withdrawing,
                        boolean danger, boolean hasLane) {
