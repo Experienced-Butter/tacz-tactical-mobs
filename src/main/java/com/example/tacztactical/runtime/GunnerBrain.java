@@ -39,6 +39,10 @@ final class GunnerBrain {
         if (m.weapon == null) TaczGunAdapter.snapshot(p).filter(state -> state.gunId() != null)
                 .ifPresent(state -> FireControl.observeLoadout(level, e, m, state));
         if (m.role == Role.SNIPER && (e.withdrawing() || WoundedCombat.critical(p))) m.sniper.cancel(m, p);
+        // Only an established last stand can borrow the team's checked walk. On contact,
+        // rejection or interruption, defend/service the real weapon in this same tick.
+        if (e.arena && m.wounded.lastStand() && WoundedCombat.critical(p)
+                && e.breaker.execute(level, e, m, p, now)) return;
         if (m.wounded.tick(level, e, m, p, now)) {
             e.breaker.interrupt(level, e, m, p, now, "wounded");
             return;

@@ -97,19 +97,46 @@ final class StalemateBreaker {
     }
 
     static boolean mobile(Encounter.Member m, boolean fit, boolean locked, int rounds) {
-        return fit && !m.wounded.active() && !m.needsDraw && m.reloadStarted < 0
-                && !m.fieldReload.moving() && !locked && rounds > 0;
+        return fit && !m.wounded.active() && armed(m, locked, rounds);
     }
 
-    private static boolean ready(Encounter e, Encounter.Member m, Pillager p) {
+    private static boolean armed(Encounter.Member m, boolean locked, int rounds) {
+        return !m.needsDraw && m.reloadStarted < 0 && !m.fieldReload.moving() && !locked && rounds > 0;
+    }
+
+    // A cold, leaderless roster lacking ordinary walkers is not necessarily immobile.
+    // Never press a casualty into service while a healthy teammate remains, even if
+    // the latter is reloading. A last stand is not a retreat or a commanded rear post.
+    static boolean coldWalker(Encounter e, Encounter.Member m, long now, boolean fit, boolean locked, int rounds,
+                              java.util.function.Predicate<Encounter.Member> lastStand, boolean contact) {
+        if (!fighting(e) || e.captain != null || m.role == Role.SNIPER || contact || !armed(m, locked, rounds)
+                || now < m.nextShot || now < m.hurtUntil || now < e.threatUntil || now < m.relocateUntil
+                || m.sight != null && now - m.sightAt <= 10 || !e.breaker.search.cold(e, now)) return false;
+        if (fit && (m.wounded.active() || m.role.defaultWeapon() != WeaponCategory.CLOSE)) return false;
+        for (var other : e.members.values()) {
+            if (!lastStand.test(other) && (!fit || other.role.defaultWeapon() != WeaponCategory.CLOSE)) return false;
+        }
+        return true;
+    }
+
+    private static boolean ready(ServerLevel level, Encounter e, Encounter.Member m, Pillager p, long now) {
         if (!p.isAlive() || p.isNoAi() || p.isOnFire() || p.isInWater() || p.isSprinting()
                 || e.conflict.evacuating(m.id) || e.phase.exposing(m.id) || e.phase.openReloading(m.id)) return false;
         var gun = TaczGunAdapter.snapshot(p).orElse(null);
         if (!TeamPhaseDirector.operable(m, gun) || !gun.gunId().toString().equals(m.weapon)) return false;
         boolean locked = !TaczGunAdapter.unlocked(p) || gun.needsBolt() || gun.bolting()
                 || gun.reloading() || gun.drawCooldownMs() > 0;
-        return m.role == Role.SNIPER ? SniperPositioner.canScout(e, m, TeamPhaseDirector.fit(p), locked, gun.loadedRounds())
-                : available(m, TeamPhaseDirector.fit(p), locked, gun.loadedRounds());
+        boolean fit = TeamPhaseDirector.fit(p);
+        if (m.role == Role.SNIPER) return SniperPositioner.canScout(e, m, fit, locked, gun.loadedRounds());
+        if (available(m, fit, locked, gun.loadedRounds())) return true;
+        if (e.captain != null || !fit && !m.wounded.lastStand() || e.phase.occupied(m.id)
+                || !gun.canFire() || gun.shootCooldownMs() > 0) return false;
+        // Wounded defenders can see a shot before a team report exists. This veto is
+        // read-only: never copy hidden target coordinates into sight, lead or receipts.
+        var target = CombatTarget.resolve(level, e);
+        boolean contact = target != null && Perception.visible(level, e, p, target, FireControl.range(m.role, e.environment))
+                && Perception.inView(p.getViewVector(1), target.getEyePosition().subtract(p.getEyePosition()));
+        return coldWalker(e, m, now, fit, locked, gun.loadedRounds(), other -> other.wounded.lastStand(), contact);
     }
 
     record Goal(int x, int z, double distance, double forward) {}
@@ -249,7 +276,7 @@ final class StalemateBreaker {
         hadCandidate = false;
         firstChoice = choose(e, lastWalker, attempts, scoutOnly, m -> {
             var p = SquadManager.loaded(level, e, m.id);
-            return (!scoutOnly || resting(m.id)) && p != null && p.onGround() && ready(e, m, p)
+            return (!scoutOnly || resting(m.id)) && p != null && p.onGround() && ready(level, e, m, p, now)
                     && HazardSensor.cool(level, p.blockPosition());
         });
     }
@@ -302,7 +329,7 @@ final class StalemateBreaker {
         if (!owns(m.id) && (offeredAt != now || owner != null || reacted)) return false;
         if (!owns(m.id) && firstChoice != null && !firstChoice.equals(m.id)) return false;
         firstChoice = null; // If this member cannot take it, later members may try in this same tick.
-        if (!fighting(e) || !ready(e, m, p)) {
+        if (!fighting(e) || !ready(level, e, m, p, now)) {
             interrupt(level, e, m, p, now, "unfit_or_locked");
             return false;
         }
@@ -322,6 +349,8 @@ final class StalemateBreaker {
                 return false;
             }
             drivenAt = now;
+            if (m.wounded.lastStand() || m.role.defaultWeapon() == WeaponCategory.CLOSE)
+                p.getLookControl().setLookAt(report.x, report.y + 1.5, report.z, 30F, 25F);
             return true;
         }
         if (!p.onGround() || !HazardSensor.cool(level, p.blockPosition())) return false;
@@ -363,7 +392,8 @@ final class StalemateBreaker {
             offeredAt = -1;
             if (sniper) scoutRetry = now + QUIET;
             TacticalTrace.log(level, e, m, scoutOnly ? "ENDGAME_SCOUT" : "STALEMATE_BREAKER", "team", e.id,
-                    "idleTicks", idle, "source", source, "channel", sniper ? "SNIPER" : "TEAM",
+                    "idleTicks", idle, "source", source, "channel", sniper ? "SNIPER" : m.wounded.lastStand()
+                            ? "LAST_STAND" : m.role.defaultWeapon() == WeaponCategory.CLOSE ? "CLOSE_SEARCH" : "TEAM",
                     "attempt", attempts, "target", report, "from", route.start(), "goal", goal,
                     "role", m.role, "requested", DISTANCE, "planned", g.distance, "reason", "started");
             // Keep the pending clock until displacement is observed. A failed launch retries in 40t.

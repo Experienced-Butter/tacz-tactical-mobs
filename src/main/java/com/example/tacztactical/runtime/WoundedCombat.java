@@ -30,6 +30,7 @@ final class WoundedCombat {
     }
 
     boolean active() { return mode != Mode.NORMAL; }
+    boolean lastStand() { return mode == Mode.LAST_STAND; }
     boolean rear() { return mode == Mode.REAR_SUPPRESS || mode == Mode.STRANDED; }
     boolean defending() { return rear() || mode == Mode.LAST_STAND; }
 
